@@ -1,6 +1,6 @@
-"""EMA Hybrid A+B+C+D+E Quality V2.5 runtime wrapper.
+"""EMA Hybrid A+B+C+D+E Quality V2.6 runtime wrapper — 1H bias / 15M execution.
 
-A = EMA8/13 cross + 5M RSI/SMA confirmation
+A = EMA8/13 cross + 15M RSI/SMA confirmation
 B = precision pullback reclaim / strict micro BOS + 5M RSI/SMA confirmation
 C = Bollinger + MACD + KDJ trend-aligned reversal confirmation
 D = MA5/MA20 trend pullback + candle/volume confirmation
@@ -87,7 +87,7 @@ def _v25_runtime_text(text: str) -> str:
     cleaned = []
     for line in text.splitlines():
         plain = line.replace("`", "").strip()
-        # Legacy inherited HMA line. EMA Hybrid V2.5 no longer uses 4H/1H to decide entries.
+        # Legacy inherited HMA line. EMA Hybrid V2.6 uses 1H directional bias and 15M execution.
         if plain.startswith("4H ") and "1H Q" in plain:
             continue
         cleaned.append(line)
@@ -270,10 +270,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                f"15M Bias: LONG Close>SMA{self.strat.SMA_LEN} + RSI≥`{self.strat.BIAS_RSI_LONG_MIN:.0f}` "
+                f"1H Bias: LONG Close>SMA{self.strat.SMA_LEN} + RSI≥`{self.strat.BIAS_RSI_LONG_MIN:.0f}` "
                 f"+ SMA slope UP | SHORT Close<SMA{self.strat.SMA_LEN} + RSI≤`{self.strat.BIAS_RSI_SHORT_MAX:.0f}` "
                 "+ SMA slope DOWN\n"
-                f"A: EMA{self.strat.EMA_FAST}/{self.strat.EMA_SLOW} fresh cross + candle/spread + 5M SMA{self.strat.AB_SMA_LEN} + RSI{self.strat.AB_RSI_LEN}/RSI-SMA{self.strat.AB_RSI_SMA_LEN} confirm\n"
+                f"A: EMA{self.strat.EMA_FAST}/{self.strat.EMA_SLOW} fresh cross + candle/spread + 15M SMA{self.strat.AB_SMA_LEN} + RSI{self.strat.AB_RSI_LEN}/RSI-SMA{self.strat.AB_RSI_SMA_LEN} confirm\n"
                 f"E: MACD cross or confirmed divergence + Volume `≥{self.strat.E_VOLUME_RATIO_MIN:.2f}x` prior `{self.strat.E_VOLUME_LEN}`-bar avg + price action\n"
                 f"E Guard: ADX `≥{self.strat.E_ADX_MIN:.0f}` + CHOP `≤{self.strat.E_CHOP_MAX:.0f}` + 15M bias alignment\n"
                 f"C: BOLL({self.strat.BOLL_LEN},{self.strat.BOLL_STD:g}) band re-entry + MACD({self.strat.MACD_FAST},{self.strat.MACD_SLOW},{self.strat.MACD_SIGNAL}) momentum + "
@@ -284,10 +284,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"B Confirm: existing B1/B2 precision gates + 5M SMA{self.strat.AB_SMA_LEN} + RSI{self.strat.AB_RSI_LEN}/RSI-SMA{self.strat.AB_RSI_SMA_LEN} momentum\n"
                 f"B1 Reclaim: close beyond EMA13 `≥{self.strat.B1_RECLAIM_BUFFER_ATR:.2f} ATR` + entry `≤{self.strat.B1_MAX_ENTRY_ATR:.2f} ATR` | ADX `≥{self.strat.B1_ADX_MIN:.0f}` (if <`{self.strat.B1_ADX_FREEPASS:.0f}` must rise) | CHOP `≤{self.strat.B1_CHOP_MAX:.0f}`\n"
                 f"B2 Micro BOS: break `≥{self.strat.MICRO_BOS_BREAK_ATR:.2f} ATR` + ADX `≥{self.strat.MICRO_BOS_ADX_MIN:.0f}` rising + CHOP `≤{self.strat.MICRO_BOS_CHOP_MAX:.0f}` + entry `≤{self.strat.B2_MAX_ENTRY_ATR:.2f} ATR`\n"
-                "Priority: `A > E > C > D > B` when multiple setups fire on the same 5M close\n"
+                "Priority: `A > E > C > D > B` when multiple setups fire on the same 15M close\n"
                 f"SL Gate: `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%` | Structure buffer `{self.strat.SL_BUFFER_ATR:.2f} ATR`\n"
                 f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
-                f"TP2: next 5M liquidity/swing with room `≥{self.strat.TP2_MIN_RR:.1f}R`\n"
+                f"TP2: next 15M liquidity/swing with room `≥{self.strat.TP2_MIN_RR:.1f}R`\n"
                 f"XAU/XAG same-direction guard: `{'ON' if self.METAL_CORR_GUARD else 'OFF'}`\n"
                 "Telegram: Entry + Setup A/B/C/D/E + TP1 + TP2/SL/TP1_LOCK alerts\n"
                 "Entry delivery: guaranteed photo → text fallback → recovery alert if post-order delivery is missing\n"
