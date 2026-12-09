@@ -5,8 +5,8 @@ Extends V2.4 A/B/C/D with:
   MACD cross and confirmed MACD divergence variants.
 - Setup A/B confirmation: 5M price SMA14 + RSI14 + SMA14(RSI) momentum layer.
 
-Priority: A > E > C > D > B on the same closed 5M candle.
-All engines remain aligned with the existing 15M directional bias.
+Priority: A > E > C > D > B on the same closed 15M candle.
+All engines use a 1H directional bias and execute on 15M.
 """
 from __future__ import annotations
 
@@ -255,6 +255,19 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
         if e_view is not None:
             return e_view
         return base_view
+
+
+    # MTF routing: 1H determines directional bias; 15M is the sole execution
+    # timeframe. The inherited strategy engine is reused by routing its bias
+    # input from df1h and its trigger/structure input from df15.
+    def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False):
+        return super().generate_entry(df4h, df1h, df1h, df15, has_open_position)
+
+    def entry_status(self, df4h, df1h, df15, df5):
+        status = super().entry_status(df4h, df1h, df1h, df15)
+        status = status.replace("15M Bias", "1H Bias").replace("15M BULL", "1H BULL").replace("15M BEAR", "1H BEAR").replace("15M NEUTRAL", "1H NEUTRAL").replace("15M WARMUP", "1H WARMUP")
+        status = status.replace("5M", "15M")
+        return status
 
     def entry_status(self, df4h, df1h, df15, df5):
         base_text = super().entry_status(df4h, df1h, df15, df5)
