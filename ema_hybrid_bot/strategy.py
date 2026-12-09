@@ -92,6 +92,10 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
 
     ADX_MIN = float(os.getenv("EMA_5M_ADX_MIN", "15"))
     CHOP_MAX = float(os.getenv("EMA_5M_CHOP_MAX", "60"))
+    SETUP_A_RSI_LONG_MIN = float(os.getenv("EMA_A_RSI_LONG_MIN", "45"))
+    SETUP_A_RSI_SHORT_MAX = float(os.getenv("EMA_A_RSI_SHORT_MAX", "55"))
+    SETUP_A_RSI_LEN = int(os.getenv("EMA_A_RSI_LEN", "14"))
+    SETUP_A_RSI_SMA_LEN = int(os.getenv("EMA_A_RSI_SMA_LEN", "14"))
     MICRO_BOS_ADX_MIN = float(os.getenv("EMA_5M_MICRO_BOS_ADX_MIN", "18"))
     MICRO_BOS_CHOP_MAX = float(os.getenv("EMA_5M_MICRO_BOS_CHOP_MAX", "55"))
     MICRO_BOS_BREAK_ATR = float(os.getenv("EMA_5M_MICRO_BOS_BREAK_ATR", "0.10"))
@@ -131,6 +135,8 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         c = d["close"].astype(float)
         d["ema_fast"] = self._ema(c, self.EMA_FAST)
         d["ema_slow"] = self._ema(c, self.EMA_SLOW)
+        d["rsi14"] = self._rsi(c, self.SETUP_A_RSI_LEN)
+        d["rsi_sma14"] = d["rsi14"].rolling(self.SETUP_A_RSI_SMA_LEN, min_periods=self.SETUP_A_RSI_SMA_LEN).mean()
         d["atr"] = self._atr(d, self.cfg.atr_len)
         return d
 
@@ -209,8 +215,20 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         short_spread_prev = slow_prev - fast_prev
         long_spread_expanding = long_spread_now > 0 and long_spread_now > long_spread_prev
         short_spread_expanding = short_spread_now > 0 and short_spread_now > short_spread_prev
-        setup_a_long = cross_up and bull_candle and long_spread_expanding
-        setup_a_short = cross_down and bear_candle and short_spread_expanding
+        rsi_now = float(r.rsi14) if pd.notna(r.rsi14) else float("nan")
+        rsi_prev = float(p.rsi14) if pd.notna(p.rsi14) else float("nan")
+        rsi_sma_now = float(r.rsi_sma14) if pd.notna(r.rsi_sma14) else float("nan")
+        rsi_ready = all(pd.notna(x) for x in (r.rsi14, p.rsi14, r.rsi_sma14))
+        setup_a_rsi_long = (
+            rsi_ready and rsi_now >= self.SETUP_A_RSI_LONG_MIN
+            and rsi_now > rsi_sma_now and rsi_now > rsi_prev
+        )
+        setup_a_rsi_short = (
+            rsi_ready and rsi_now <= self.SETUP_A_RSI_SHORT_MAX
+            and rsi_now < rsi_sma_now and rsi_now < rsi_prev
+        )
+        setup_a_long = cross_up and bull_candle and long_spread_expanding and setup_a_rsi_long
+        setup_a_short = cross_down and bear_candle and short_spread_expanding and setup_a_rsi_short
 
         # Setup B — true EMA13 +/- ATR zone + trend/slope + reclaim or strict micro BOS.
         atr = max(float(r.atr), 1e-12)
@@ -258,7 +276,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             if setup_a_long and quality_ok:
                 return TriggerView(
                     Side.LONG, True, adx, chop, "A_EMA_CROSS", "EMA5M_CROSS_UP",
-                    "5M READY LONG: A cross + bullish candle + spread expanding",
+                    "5M READY LONG: A cross + bullish candle + spread expanding + RSI14>=45 above RSI-SMA14 and rising",
                 )
             if reclaim_long and quality_ok:
                 return TriggerView(
@@ -278,7 +296,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
                 )
             raw = "EMA_CROSS" if cross_up else "PULLBACK_RECLAIM" if reclaim_long else "WAIT"
             if cross_up and not setup_a_long:
-                raw = "EMA_CROSS_CONFIRM"
+                raw = "EMA_CROSS_RSI_FILTERED" if not setup_a_rsi_long else "EMA_CROSS_CONFIRM"
             suffix = " FILTERED" if raw != "WAIT" and not quality_ok else ""
             return TriggerView(
                 Side.LONG, False, adx, chop, "NONE", "NONE",
@@ -288,7 +306,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         if setup_a_short and quality_ok:
             return TriggerView(
                 Side.SHORT, True, adx, chop, "A_EMA_CROSS", "EMA5M_CROSS_DOWN",
-                "5M READY SHORT: A cross + bearish candle + spread expanding",
+                "5M READY SHORT: A cross + bearish candle + spread expanding + RSI14<=55 below RSI-SMA14 and falling",
             )
         if reclaim_short and quality_ok:
             return TriggerView(
@@ -308,7 +326,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             )
         raw = "EMA_CROSS" if cross_down else "PULLBACK_RECLAIM" if reclaim_short else "WAIT"
         if cross_down and not setup_a_short:
-            raw = "EMA_CROSS_CONFIRM"
+            raw = "EMA_CROSS_RSI_FILTERED" if not setup_a_rsi_short else "EMA_CROSS_CONFIRM"
         suffix = " FILTERED" if raw != "WAIT" and not quality_ok else ""
         return TriggerView(
             Side.SHORT, False, adx, chop, "NONE", "NONE",
@@ -425,7 +443,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             f"A+B QUALITY V2.1 | 15M Bias={side} Close={bias.close:.6g} SMA{self.SMA_LEN}={bias.sma14:.6g} "
             f"RSI{self.RSI_LEN}={bias.rsi:.1f} Slope={bias.slope:.6g} | "
             f"5M={trigger.reason} ADX={trigger.adx:.1f} CHOP={trigger.chop:.1f}{sl_note} | "
-            f"A=EMA{self.EMA_FAST}/{self.EMA_SLOW} Cross+confirm+spread | "
+            f"A=EMA{self.EMA_FAST}/{self.EMA_SLOW} Cross+confirm+spread+RSI{self.SETUP_A_RSI_LEN}>={self.SETUP_A_RSI_LONG_MIN:.0f}/<={self.SETUP_A_RSI_SHORT_MAX:.0f}+RSI-SMA{self.SETUP_A_RSI_SMA_LEN}+momentum | "
             f"B1=EMA13 reclaim ADX>={self.ADX_MIN:.0f}/CHOP<={self.CHOP_MAX:.0f} | "
             f"B2=MicroBOS break>={self.MICRO_BOS_BREAK_ATR:.2f}ATR + ADX>={self.MICRO_BOS_ADX_MIN:.0f} rising + CHOP<={self.MICRO_BOS_CHOP_MAX:.0f} + spread | "
             f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% | Schedule={sched}"
