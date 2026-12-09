@@ -1,10 +1,6 @@
-# Unified trading-bot image — ALL systems baked in, chosen by env MODE:
-#   MODE=ema_hybrid -> EMA Hybrid Pro (production default)
-#   MODE=dual       -> DUAL ENTRY PRECISION V1.4
-#   MODE=regime     -> Signal Regime Bias bot (legacy)
-#   MODE=htf        -> HTF pullback bot
-#   MODE=tpc        -> Trend Pullback Continuation / HMA bot
-# /app/main.py is the launcher; MODE selects the runtime.
+# Minimal production image for EMA Hybrid Pro A-E.
+# The retained hma_bot and signal_regime_bot files are compatibility modules
+# imported by EMA Hybrid's inherited OKX / Telegram execution runtime.
 FROM python:3.11-slim
 
 WORKDIR /app
@@ -13,19 +9,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc g++ \
     && rm -rf /var/lib/apt/lists/*
 
-# Superset of the trading systems' dependencies.
-COPY signal_regime_bot/requirements.txt .
+COPY signal_regime_bot/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY signal_regime_bot/ signal_regime_bot/
-COPY dual_entry_v14/ dual_entry_v14/
-COPY htf_bot/ htf_bot/
 COPY hma_bot/ hma_bot/
 COPY ema_hybrid_bot/ ema_hybrid_bot/
 COPY launcher.py main.py
 
-# Railway can override MODE explicitly for another runtime. If it is omitted,
-# this image must run the EMA Hybrid bot rather than silently starting DUAL.
 ENV MODE=ema_hybrid
 
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s \

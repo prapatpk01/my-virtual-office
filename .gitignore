@@ -1,13 +1,11 @@
 __pycache__/
-*.pyc
+*.py[cod]
 *.bak
 *.bak2
 *.bak3
 .env
 .DS_Store
-app/vo-config.json
-app/default-office-config.json.bak
-lessons_state.json
 
-# Trading bot runtime state (per-symbol SymbolState, journal, trade log)
+# Trading bot runtime state and local logs
 state/
+*.log
