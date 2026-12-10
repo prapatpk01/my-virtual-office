@@ -175,6 +175,29 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             )
         return blocked
 
+    async def _manage(self, symbol: str, st: dict):
+        pos = st.get("pos") or {}
+        side_txt = str(pos.get("side") or "").lower()
+        if side_txt in {"long", "short"}:
+            try:
+                df5, df15, _df1h, _df4h = await self._entry_frames(symbol)
+                side = setup_e.Side.LONG if side_txt == "long" else setup_e.Side.SHORT
+                warning, detail = self.strat.position_reversal_state(df5, df15, side)
+                if warning and not pos.get("ema_mtf_reversal_warned"):
+                    pos["ema_mtf_reversal_warned"] = True
+                    self._save_state()
+                    await self.tg.send_text(
+                        f"⚠️ *MTF REVERSAL WARNING — {symbol.split('/')[0]} {side_txt.upper()}*\\n"
+                        f"15M rejection + 5M momentum reversal confirmed.\\n{detail}\\n"
+                        "Position remains open; existing exchange SL/TP protection is unchanged. Review the position."
+                    )
+                elif not warning and pos.get("ema_mtf_reversal_warned"):
+                    pos.pop("ema_mtf_reversal_warned", None)
+                    self._save_state()
+            except Exception as exc:
+                _LOG.warning("[%s] MTF position guard unavailable: %s", symbol, exc)
+        return await super()._manage(symbol, st)
+
     async def _build_stats_report(self) -> str:
         """Add Setup C/D/E attribution to the existing A/B advanced stats."""
         report = await super()._build_stats_report()
