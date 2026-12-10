@@ -183,15 +183,26 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 df5, df15, _df1h, _df4h = await self._entry_frames(symbol)
                 side = setup_e.Side.LONG if side_txt == "long" else setup_e.Side.SHORT
                 warning, detail = self.strat.position_reversal_state(df5, df15, side)
-                if warning and not pos.get("ema_mtf_reversal_warned"):
-                    pos["ema_mtf_reversal_warned"] = True
-                    self._save_state()
-                    await self.tg.send_text(
-                        f"⚠️ *MTF REVERSAL WARNING — {symbol.split('/')[0]} {side_txt.upper()}*\\n"
-                        f"15M rejection + 5M momentum reversal confirmed.\\n{detail}\\n"
-                        "Position remains open; existing exchange SL/TP protection is unchanged. Review the position."
-                    )
-                elif not warning and pos.get("ema_mtf_reversal_warned"):
+                if warning:
+                    # Confirm both timeframe signals, then close only this position via reduce-only.
+                    live_amount = await self.client.fetch_position_amount(symbol, side_txt)
+                    if live_amount > 0:
+                        ticker = await self.client.fetch_ticker(symbol)
+                        exit_price = float((ticker or {}).get("last") or 0.0)
+                        if exit_price > 0:
+                            close_side = "sell" if side_txt == "long" else "buy"
+                            order = await self.client.create_order(
+                                symbol, close_side, live_amount, pos_side=side_txt, reduce_only=True
+                            )
+                            row = self._paper_trade_finalize(symbol, pos, order, "EARLY_REVERSAL")
+                            await self._send_exit_alert(symbol, pos, "EARLY_REVERSAL", exit_price, row)
+                            self._save_state()
+                            _LOG.warning(
+                                "[%s] EARLY_REVERSAL close side=%s amount=%.8g price=%.8g | %s",
+                                symbol, side_txt, live_amount, exit_price, detail,
+                            )
+                            return await self._report_close(symbol, st, hint="EARLY_REVERSAL")
+                elif pos.get("ema_mtf_reversal_warned"):
                     pos.pop("ema_mtf_reversal_warned", None)
                     self._save_state()
             except Exception as exc:
