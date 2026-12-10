@@ -58,15 +58,17 @@ def _trend_divergence(frame: pd.DataFrame, side: str, lookback: int, min_move: f
     half = max(4, lookback // 2)
     old, new = recent.iloc[:-half], recent.iloc[-half:]
     old_rsi, new_rsi = recent_rsi.iloc[:-half], recent_rsi.iloc[-half:]
+    # For a LONG position, look for bearish divergence (higher price high,
+    # weaker RSI). For a SHORT position, look for bullish divergence.
     if side == "long":
-        price_extends = float(new["low"].min()) < float(old["low"].min()) - min_move
-        rsi_fails = float(new_rsi.min()) > float(old_rsi.min())
+        price_extends = float(new["high"].max()) > float(old["high"].max()) + min_move
+        rsi_fails = float(new_rsi.max()) < float(old_rsi.max())
         ok = price_extends and rsi_fails
-        return ok, f"bullish divergence={'YES' if ok else 'NO'}"
-    price_extends = float(new["high"].max()) > float(old["high"].max()) + min_move
-    rsi_fails = float(new_rsi.max()) < float(old_rsi.max())
+        return ok, f"bearish divergence={'YES' if ok else 'NO'}"
+    price_extends = float(new["low"].min()) < float(old["low"].min()) - min_move
+    rsi_fails = float(new_rsi.min()) > float(old_rsi.min())
     ok = price_extends and rsi_fails
-    return ok, f"bearish divergence={'YES' if ok else 'NO'}"
+    return ok, f"bullish divergence={'YES' if ok else 'NO'}"
 
 
 def _momentum_reversal(frame: pd.DataFrame, side: str, cfg: GuardConfig) -> tuple[bool, str]:
