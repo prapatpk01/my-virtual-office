@@ -258,75 +258,6 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
 
 
 
-    # ------------------------------------------------------------------
-    # MTF protection: 15M spike rejection + 5M micro reversal
-    # ------------------------------------------------------------------
-    SPIKE_ATR_MULT = float(os.getenv("EMA_SPIKE_ATR_MULT", "2.4"))
-    SPIKE_WICK_RATIO = float(os.getenv("EMA_SPIKE_WICK_RATIO", "0.58"))
-    MICRO_REVERSAL_RSI_LONG = float(os.getenv("EMA_5M_REVERSAL_RSI_LONG", "44"))
-    MICRO_REVERSAL_RSI_SHORT = float(os.getenv("EMA_5M_REVERSAL_RSI_SHORT", "56"))
-
-    def _protection_15m(self, frame: pd.DataFrame, side) -> tuple[bool, str]:
-        """Block only an oversized rejection candle against the intended entry."""
-        if frame is None or len(frame) < 25:
-            return False, "15M spike guard warmup"
-        d = frame.copy()
-        high = d["high"].astype(float)
-        low = d["low"].astype(float)
-        op = d["open"].astype(float)
-        close = d["close"].astype(float)
-        tr = pd.concat([high-low, (high-close.shift()).abs(), (low-close.shift()).abs()], axis=1).max(axis=1)
-        atr = tr.rolling(14, min_periods=14).mean()
-        r = d.iloc[-1]
-        rng = max(float(r["high"])-float(r["low"]), 1e-12)
-        body_top = max(float(r["open"]), float(r["close"]))
-        body_bottom = min(float(r["open"]), float(r["close"]))
-        upper_wick = max(0.0, float(r["high"])-body_top) / rng
-        lower_wick = max(0.0, body_bottom-float(r["low"])) / rng
-        atr_now = float(atr.iloc[-1]) if pd.notna(atr.iloc[-1]) else 0.0
-        if atr_now <= 0:
-            return False, "15M spike guard warmup"
-        spike = rng >= self.SPIKE_ATR_MULT * atr_now
-        # Reject only when the large candle shows rejection against the proposed side.
-        rejected_long = side == Side.LONG and upper_wick >= self.SPIKE_WICK_RATIO and float(r["close"]) < float(r["open"])
-        rejected_short = side == Side.SHORT and lower_wick >= self.SPIKE_WICK_RATIO and float(r["close"]) > float(r["open"])
-        blocked = spike and (rejected_long or rejected_short)
-        return blocked, (f"15M SPIKE-REJECTION BLOCK range={rng/atr_now:.2f}ATR "
-                        f"wick={max(upper_wick, lower_wick):.0%}" if blocked else "15M spike guard pass")
-
-    def _micro_reversal_5m(self, frame: pd.DataFrame, side) -> tuple[bool, str]:
-        """Require a multi-factor, two-close 5M reversal before blocking an entry."""
-        if frame is None or len(frame) < 60:
-            return False, "5M reversal guard warmup"
-        c = frame["close"].astype(float)
-        ema13 = c.ewm(span=13, adjust=False).mean()
-        delta = c.diff()
-        gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        rsi = 100 - 100/(1 + gain/loss.replace(0, 1e-12))
-        macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
-        signal = macd.ewm(span=9, adjust=False).mean()
-        hist = macd - signal
-        if side == Side.LONG:
-            blocked = (c.iloc[-1] < ema13.iloc[-1] and c.iloc[-2] < ema13.iloc[-2]
-                       and rsi.iloc[-1] < self.MICRO_REVERSAL_RSI_LONG
-                       and hist.iloc[-1] < hist.iloc[-2] < 0)
-            label = "LONG"
-        else:
-            blocked = (c.iloc[-1] > ema13.iloc[-1] and c.iloc[-2] > ema13.iloc[-2]
-                       and rsi.iloc[-1] > self.MICRO_REVERSAL_RSI_SHORT
-                       and hist.iloc[-1] > hist.iloc[-2] > 0)
-            label = "SHORT"
-        return bool(blocked), (f"5M MICRO-REVERSAL BLOCK {label} RSI={rsi.iloc[-1]:.1f}"
-                               if blocked else "5M reversal guard pass")
-
-    def position_reversal_state(self, frame5: pd.DataFrame, frame15: pd.DataFrame, side) -> tuple[bool, str]:
-        """Two-timeframe warning state; does not force-close a live position."""
-        b5, m5 = self._micro_reversal_5m(frame5, side)
-        b15, m15 = self._protection_15m(frame15, Side.SHORT if side == Side.LONG else Side.LONG)
-        return (b5 and b15), f"{m15} | {m5}"
-
-
     # MTF routing: 1H determines directional bias; 15M is the sole execution
     # timeframe. The inherited strategy engine is reused by routing its bias
     # input from df1h and its trigger/structure input from df15.
@@ -336,31 +267,9 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
         bias = self._bias15(df1h)
         if bias.side is None:
             return None
-        spike_block, spike_reason = self._protection_15m(df15, bias.side)
-        if spike_block:
-            return None
-        micro_block, micro_reason = self._micro_reversal_5m(df5, bias.side)
-        if micro_block:
-            return None
-        signal = super().generate_entry(df4h, df1h, df1h, df15, has_open_position)
-        if signal is not None:
-            signal.reason += f" | MTF GUARD PASS: {spike_reason}; {micro_reason}"
-        return signal
+        return super().generate_entry(df4h, df1h, df1h, df15, has_open_position)
 
     def entry_status(self, df4h, df1h, df15, df5):
-        status = super().entry_status(df4h, df1h, df1h, df15)
-        status = status.replace("15M Bias", "1H Bias").replace("15M BULL", "1H BULL").replace("15M BEAR", "1H BEAR").replace("15M NEUTRAL", "1H NEUTRAL").replace("15M WARMUP", "1H WARMUP")
-        status = status.replace("5M", "15M")
-        return status
-
-    def entry_status(self, df4h, df1h, df15, df5):
-        base_text = super().entry_status(df4h, df1h, df15, df5)
-        base_text = base_text.replace("A+B QUALITY V2.1", "A+B+C+D+E QUALITY V2.5", 1)
-        return (
-            base_text
-            + f" | A/B Confirm=Price-SMA{self.AB_SMA_LEN}+RSI{self.AB_RSI_LEN}/RSI-SMA{self.AB_RSI_SMA_LEN}"
-            + f" | E=MACD+Volume>={self.E_VOLUME_RATIO_MIN:.2f}x+PriceAction"
-            + f" ADX>={self.E_ADX_MIN:.0f} CHOP<={self.E_CHOP_MAX:.0f} DivLB={self.E_DIV_LOOKBACK}"
-            + f" | SpikeGuard15M={self.SPIKE_ATR_MULT:.1f}ATR/Wick{self.SPIKE_WICK_RATIO:.0%}"
-            + f" | MicroReversal5M=2 closes EMA13 + RSI/MACD
-        )
+        base_text = super().entry_status(df4h, df1h, df1h, df15)
+        base_text = base_text.replace("15M Bias", "1H Bias").replace("15M BULL", "1H BULL").replace("15M BEAR", "1H BEAR").replace("15M NEUTRAL", "1H NEUTRAL").replace("15M WARMUP", "1H WARMUP")
+        return base_text.replace("5M", "15M", 1) + " | SpikeReversalGuard=external module (15M divergence+volume / 5M momentum)"

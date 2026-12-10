@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 import main_core as core
 import strategy_e as setup_e
+from spike_reversal_guard import analyze_spike_reversal
 from entry_alert_guard import EntryAlertGuardMixin
 
 _LOG = core._LOG
@@ -111,6 +112,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self.strat = setup_e.EMAHybridProStrategy(self.cfg.strategy_config())
         self._install_client_await_compat()
         self.strat.correlation_guard = self._metal_correlation_blocked
+        self._cooldown_seconds = max(60, int(os.getenv('EMA_SYMBOL_COOLDOWN_MINUTES', '30')) * 60)
+        self._cooldown_path = os.path.join(self.cfg.state_dir, 'symbol_cooldowns.json')
+        self._symbol_cooldowns = self._load_symbol_cooldowns()
 
     def _install_client_await_compat(self) -> None:
         """Wrap legacy sync helpers so awaited EMA lifecycle code is safe."""
@@ -142,10 +146,48 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 pass
         return frames
 
+    def _load_symbol_cooldowns(self) -> dict:
+        import json
+        try:
+            with open(self._cooldown_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return {str(k): float(v) for k, v in data.items()}
+        except (FileNotFoundError, OSError, ValueError, TypeError):
+            return {}
+
+    def _save_symbol_cooldowns(self) -> None:
+        import json
+        os.makedirs(self.cfg.state_dir, exist_ok=True)
+        tmp = self._cooldown_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self._symbol_cooldowns, f, separators=(",", ":"))
+        os.replace(tmp, self._cooldown_path)
+
+    def _symbol_cooldown_remaining(self, symbol: str) -> int:
+        import time
+        expiry = float(self._symbol_cooldowns.get(symbol) or 0.0)
+        remaining = int(expiry - time.time())
+        if remaining <= 0 and symbol in self._symbol_cooldowns:
+            self._symbol_cooldowns.pop(symbol, None)
+            self._save_symbol_cooldowns()
+        return max(0, remaining)
+
+    async def _report_close(self, symbol: str, st: dict, hint=None):
+        import time
+        # Set cooldown on every completed close path, including exchange-side SL/TP.
+        self._symbol_cooldowns[symbol] = time.time() + self._cooldown_seconds
+        self._save_symbol_cooldowns()
+        return await super()._report_close(symbol, st, hint=hint)
+
     def _metal_correlation_blocked(self, symbol: str, side) -> bool:
         """Do not add XAU and XAG in the same direction at the same time."""
         if not self.METAL_CORR_GUARD:
             return False
+
+        remaining = self._symbol_cooldown_remaining(symbol)
+        if remaining > 0:
+            self._view[symbol] = f"COOLDOWN | re-entry blocked {remaining // 60}m {remaining % 60}s"
+            return True
 
         root = str(symbol).split("/")[0].upper()
         if root not in {"XAU", "XAG"}:
@@ -182,7 +224,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             try:
                 df5, df15, _df1h, _df4h = await self._entry_frames(symbol)
                 side = setup_e.Side.LONG if side_txt == "long" else setup_e.Side.SHORT
-                warning, detail = self.strat.position_reversal_state(df5, df15, side)
+                guard = analyze_spike_reversal(df15, df5, side_txt)
+                warning, detail = bool(guard["confirmed"]), str(guard["detail"])
                 if warning:
                     # Confirm both timeframe signals, then close only this position via reduce-only.
                     live_amount = await self.client.fetch_position_amount(symbol, side_txt)
@@ -206,7 +249,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     pos.pop("ema_mtf_reversal_warned", None)
                     self._save_state()
             except Exception as exc:
-                _LOG.warning("[%s] MTF position guard unavailable: %s", symbol, exc)
+                _LOG.warning("[%s] standalone spike-reversal guard unavailable: %s", symbol, exc)
         return await super()._manage(symbol, st)
 
     async def _build_stats_report(self) -> str:
