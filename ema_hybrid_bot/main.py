@@ -181,13 +181,13 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     def _metal_correlation_blocked(self, symbol: str, side) -> bool:
         """Do not add XAU and XAG in the same direction at the same time."""
-        if not self.METAL_CORR_GUARD:
-            return False
-
         remaining = self._symbol_cooldown_remaining(symbol)
         if remaining > 0:
             self._view[symbol] = f"COOLDOWN | re-entry blocked {remaining // 60}m {remaining % 60}s"
             return True
+
+        if not self.METAL_CORR_GUARD:
+            return False
 
         root = str(symbol).split("/")[0].upper()
         if root not in {"XAU", "XAG"}:
