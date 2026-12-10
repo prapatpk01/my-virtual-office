@@ -336,10 +336,10 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
         bias = self._bias15(df1h)
         if bias.side is None:
             return None
-        spike_block, spike_reason = self._protection_15m(df15, bias.side)
+        spike_block, _spike_reason = self._protection_15m(df15, bias.side)
         if spike_block:
             return None
-        micro_block, micro_reason = self._micro_reversal_5m(df5, bias.side)
+        micro_block, _micro_reason = self._micro_reversal_5m(df5, bias.side)
         if micro_block:
             return None
         return super().generate_entry(df4h, df1h, df1h, df15, has_open_position)
@@ -359,5 +359,5 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
             + f" | E=MACD+Volume>={self.E_VOLUME_RATIO_MIN:.2f}x+PriceAction"
             + f" ADX>={self.E_ADX_MIN:.0f} CHOP<={self.E_CHOP_MAX:.0f} DivLB={self.E_DIV_LOOKBACK}"
             + f" | SpikeGuard15M={self.SPIKE_ATR_MULT:.1f}ATR/Wick{self.SPIKE_WICK_RATIO:.0%}"
-            + f" | MicroReversal5M=2 closes EMA13 + RSI/MACD
+            + f" | MicroReversal5M=2 closes EMA13 + RSI/MACD"
         )
