@@ -105,7 +105,7 @@ async def _await_if_needed(value):
 
 
 class Bot(base.Bot):
-    TP1_R = float(os.getenv("EMA_ADV_TP1_R", "1.0"))
+    TP1_R = float(os.getenv("EMA_ADV_TP1_R", "1.22"))
     TP1_TRIM_PCT = float(os.getenv("EMA_ADV_TP1_TRIM_PCT", "0.60"))
     TP1_LOCK_R = float(os.getenv("EMA_ADV_TP1_LOCK_R", "0.15"))
 
@@ -342,7 +342,7 @@ class Bot(base.Bot):
                     trim_msg = f"trimmed `{trimmed:.8g}`" if trimmed > 0 else "partial trim skipped (minimum lot)"
                     setup = _setup_label_from_trigger(str(pos.get("trigger") or ""))
                     await self.tg.send_text(
-                        f"✅ *{symbol.split('/')[0]} TP1 reached* `{self.TP1_R:.1f}R`\n"
+                        f"✅ *{symbol.split('/')[0]} TP1 reached* `{self.TP1_R:.2f}R`\n"
                         f"Setup Engine: `{setup}`\n"
                         f"Trigger: `{str(pos.get('trigger') or '—')}`\n"
                         f"{trim_msg} | remaining `{live_amount:.8g}`\n"
@@ -503,8 +503,8 @@ class Bot(base.Bot):
                 "B: Pullback to EMA13 → reclaim / micro BOS\n"
                 f"5M Quality: ADX `≥{self.strat.ADX_MIN:.0f}` | CHOP `≤{self.strat.CHOP_MAX:.0f}`\n"
                 f"SL: `5M structure + {self.strat.SL_BUFFER_ATR:.2f} ATR`\n"
-                f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
-                f"TP2: `next 5M liquidity/swing target` with room `≥{self.strat.TP2_MIN_RR:.1f}R`\n"
+                f"TP1: `+{self.TP1_R:.2f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
+                f"TP2: `next 15M liquidity/swing target` with room `≥{self.strat.TP2_MIN_RR:.2f}R`\n"
                 "Telegram: Entry + Setup Engine + TP1 + TP2/SL/TP1_LOCK alerts\n"
                 "PAPER entries: `24/7` | LIVE entries: `24/5` | Open positions managed: `24/7`"
             )
