@@ -323,7 +323,7 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
     def position_reversal_state(self, frame5: pd.DataFrame, frame15: pd.DataFrame, side) -> tuple[bool, str]:
         """Two-timeframe warning state; does not force-close a live position."""
         b5, m5 = self._micro_reversal_5m(frame5, side)
-        b15, m15 = self._protection_15m(frame15, Side.SHORT if side == Side.LONG else Side.LONG)
+        b15, m15 = self._protection_15m(frame15, side)
         return (b5 and b15), f"{m15} | {m5}"
 
 
@@ -342,10 +342,7 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
         micro_block, micro_reason = self._micro_reversal_5m(df5, bias.side)
         if micro_block:
             return None
-        signal = super().generate_entry(df4h, df1h, df1h, df15, has_open_position)
-        if signal is not None:
-            signal.reason += f" | MTF GUARD PASS: {spike_reason}; {micro_reason}"
-        return signal
+        return super().generate_entry(df4h, df1h, df1h, df15, has_open_position)
 
     def entry_status(self, df4h, df1h, df15, df5):
         status = super().entry_status(df4h, df1h, df1h, df15)
