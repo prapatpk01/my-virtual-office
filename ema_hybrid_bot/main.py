@@ -121,7 +121,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     session.now_ny.isoformat(),
                 )
                 await self.tg.send_text(
-                    "🟢 *Commodity Entry Session — ACTIVE*\\n"
+                    "🟢 *Commodity Entry Session — ACTIVE*\n"
                     "XAU / XAG / CL entries enabled. Crypto remains 24/7; "
                     "all open positions are managed 24/7."
                 )
@@ -132,9 +132,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     next_open,
                 )
                 await self.tg.send_text(
-                    "😴 *Commodity Entry Session — PAUSED*\\n"
-                    "New XAU / XAG / CL entries are paused for the FX weekend.\\n"
-                    "Crypto entries and management of all open positions continue 24/7.\\n"
+                    "😴 *Commodity Entry Session — PAUSED*\n"
+                    "New XAU / XAG / CL entries are paused for the FX weekend.\n"
+                    "Crypto entries and management of all open positions continue 24/7.\n"
                     f"Commodity entries resume: `{next_open}`."
                 )
 
