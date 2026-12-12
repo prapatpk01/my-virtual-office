@@ -106,17 +106,6 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     # Apply the FX 24/5 calendar only to commodity symbols. Crypto remains 24/7.
     COMMODITY_SESSION_ROOTS = {"XAU", "XAG", "CL"}
 
-    def __init__(self):
-        super().__init__()
-        self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
-            "1", "true", "yes", "on",
-        }
-        try:
-            self.fx_preopen_hours = max(0, min(int(os.getenv("FX_PREOPEN_HOURS", "4")), 23))
-        except (TypeError, ValueError):
-            self.fx_preopen_hours = 4
-        self._fx_session_status = None
-
     async def _look_for_entry(self, symbol: str, st: dict):
         """Gate only new commodity entries; crypto scans remain 24/7."""
         root = str(symbol).split("/")[0].upper()
@@ -163,6 +152,14 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     def __init__(self):
         super().__init__()
+        self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        try:
+            self.fx_preopen_hours = max(0, min(int(os.getenv("FX_PREOPEN_HOURS", "4")), 23))
+        except (TypeError, ValueError):
+            self.fx_preopen_hours = 4
+        self._fx_session_status = None
         self._ema_alert_logger = _LOG
         self.strat = setup_e.EMAHybridProStrategy(self.cfg.strategy_config())
         self._install_client_await_compat()
