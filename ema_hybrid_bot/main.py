@@ -22,6 +22,7 @@ import main_core as core
 import strategy_e as setup_e
 from spike_reversal_guard import analyze_spike_reversal
 from entry_alert_guard import EntryAlertGuardMixin
+from fx_session import fx_entry_session, format_next_open
 
 _LOG = core._LOG
 
@@ -102,6 +103,60 @@ core._ema_runtime_text = _v25_runtime_text
 
 
 class Bot(EntryAlertGuardMixin, core.Bot):
+    # Apply the FX 24/5 calendar only to commodity symbols. Crypto remains 24/7.
+    COMMODITY_SESSION_ROOTS = {"XAU", "XAG", "CL"}
+
+    def __init__(self):
+        super().__init__()
+        self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        try:
+            self.fx_preopen_hours = max(0, min(int(os.getenv("FX_PREOPEN_HOURS", "4")), 23))
+        except (TypeError, ValueError):
+            self.fx_preopen_hours = 4
+        self._fx_session_status = None
+
+    async def _look_for_entry(self, symbol: str, st: dict):
+        """Gate only new commodity entries; crypto scans remain 24/7."""
+        root = str(symbol).split("/")[0].upper()
+        if not self.fx_24_5_enabled or root not in self.COMMODITY_SESSION_ROOTS:
+            return await super()._look_for_entry(symbol, st)
+
+        session = fx_entry_session(preopen_hours=self.fx_preopen_hours)
+        if self._fx_session_status != session.status:
+            self._fx_session_status = session.status
+            if session.entries_allowed:
+                _LOG.info(
+                    "[COMMODITY SESSION] new entries enabled now_ny=%s",
+                    session.now_ny.isoformat(),
+                )
+                await self.tg.send_text(
+                    "🟢 *Commodity Entry Session — ACTIVE*\\n"
+                    "XAU / XAG / CL entries enabled. Crypto remains 24/7; "
+                    "all open positions are managed 24/7."
+                )
+            else:
+                next_open = format_next_open(session)
+                _LOG.info(
+                    "[COMMODITY SESSION] new entries paused until %s",
+                    next_open,
+                )
+                await self.tg.send_text(
+                    "😴 *Commodity Entry Session — PAUSED*\\n"
+                    "New XAU / XAG / CL entries are paused for the FX weekend.\\n"
+                    "Crypto entries and management of all open positions continue 24/7.\\n"
+                    f"Commodity entries resume: `{next_open}`."
+                )
+
+        if not session.entries_allowed:
+            self._view[symbol] = (
+                f"COMMODITY SESSION CLOSED | no new {root} entries | "
+                f"resume {format_next_open(session)} | positions managed 24/7"
+            )
+            return
+
+        return await super()._look_for_entry(symbol, st)
     METAL_CORR_GUARD = os.getenv("EMA_METAL_CORR_GUARD", "true").strip().lower() in {
         "1", "true", "yes", "on",
     }
