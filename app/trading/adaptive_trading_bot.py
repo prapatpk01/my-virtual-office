@@ -19,8 +19,8 @@ import os
 import sys
 import time
 
-TP1_R = float(os.getenv("SMC_TP1_R", "1.0"))
-TP2_R = float(os.getenv("SMC_TP2_R", "2.0"))
+TP1_R = float(os.getenv("SMC_TP1_R", "1.12"))
+TP2_R = float(os.getenv("SMC_TP2_R", "1.68"))
 BE_LOCK_R = float(os.getenv("SMC_BE_LOCK_R", "0.10"))
 RISK_USDT = float(os.getenv("MOM_RISK_USDT", "5.0"))
 MIN_SL_PCT = float(os.getenv("SMC_MIN_SL_PCT", "0.0025"))
