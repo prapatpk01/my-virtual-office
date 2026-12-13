@@ -595,6 +595,16 @@ async def main() -> None:
             await reconcile_live_position(symbol, bot, 0.0)
 
     last_1m_bar: dict[str, object] = {}
+    # Routine Railway View Logs status is throttled; strategy checks still run on every closed M1 candle.
+    last_status_log: dict[str, float] = {}
+    status_log_interval = max(60, int(os.getenv("STATUS_LOG_INTERVAL_SECONDS", "300")))
+
+    def log_status(symbol: str, message: str, *args) -> None:
+        now = time.monotonic()
+        if now - last_status_log.get(symbol, 0.0) >= status_log_interval:
+            logger.info(message, *args)
+            last_status_log[symbol] = now
+
     disabled: set[str] = set()
     tf_cache: dict[tuple[str, str], list] = {}
     tf_bucket: dict[tuple[str, str], int] = {}
@@ -661,8 +671,8 @@ async def main() -> None:
                     closed_4h = await get_closed_cached(symbol, "4h", 90, 4 * 60 * 60)
                     indicators = compute(closed_1m, closed_5m, closed_15m, closed_4h)
                     if not indicators:
-                        logger.info(
-                            "[%s] WAIT MTF warmup | M1=%d M5=%d M15=%d H4=%d",
+                        log_status(
+                            symbol, "[%s] WAIT MTF warmup | M1=%d M5=%d M15=%d H4=%d",
                             symbol, len(closed_1m), len(closed_5m), len(closed_15m), len(closed_4h),
                         )
                         continue
@@ -670,19 +680,22 @@ async def main() -> None:
                     if not bot.position_open:
                         base = symbol.split("/")[0].upper()
                         if base in {"XAU", "XAG"} and not fx_open(now_utc):
-                            logger.info("[%s] SLEEP_MODE FX closed", symbol)
+                            log_status(symbol, "[%s] SLEEP_MODE FX closed", symbol)
                             continue
                         if symbol in blocked_external:
                             logger.warning("[%s] WAIT external live position not safely adopted", symbol)
                             continue
                         if sum(int(item.position_open) for item in bots.values()) >= max_positions:
-                            logger.info("[%s] WAIT max positions", symbol)
+                            log_status(symbol, "[%s] WAIT max positions", symbol)
                             continue
 
                     event = bot.on_bar(indicators, price=live_price)
                     if event:
                         record_event(event)
-                    logger.info("[%s] %s", symbol, display_payload(event) if event else bot.last_signal)
+                    if event:
+                        logger.info("[%s] %s", symbol, display_payload(event))
+                    else:
+                        log_status(symbol, "[%s] %s", symbol, bot.last_signal)
 
                 except ccxt.BadSymbol as error:
                     disabled.add(symbol)
