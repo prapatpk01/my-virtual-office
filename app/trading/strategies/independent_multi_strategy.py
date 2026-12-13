@@ -356,6 +356,8 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         # Keep the SentinelV9 key so the existing lifecycle/recovery router
         # resolves open positions to this strategy instance after deployment.
         self.name = f"SentinelV9({symbol})"
+        # Human-facing label is separate from the stable key used by recovery.
+        self.display_name = f"IndependentMultiStrategy({symbol})"
         self.modules = [
             TrendStrategyModule(), RangeStrategyModule(),
             BreakoutStrategyModule(), SMCICTStrategyModule(),
@@ -382,6 +384,21 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             return {"direction": "short", "label": "LH_LL_BOS" if bos_down else "LH_LL"}
         return {"direction": "neutral", "label": "MIXED"}
 
+    def _ms_hold(self, price, reason, analysis=None, extra=None):
+        meta = {
+            "strategy": "SENTINEL_V9",  # stable position/recovery key
+            "engine": "INDEPENDENT_MULTI_STRATEGY",
+            "architecture": "INDEPENDENT_TREND_RANGE_BREAKOUT_SMC__ARBITER",
+            "version": self.VERSION,
+            "entry_tf": "5m_closed",
+            "mtf_used": "1h_15m_5m_closed",
+            "analysis_15m": analysis or self._latest_analysis or {},
+            "hold_reason": reason,
+        }
+        if extra:
+            meta.update(extra)
+        return self._hold(price, reason, meta)
+
     async def analyze(self, candles, current_price, mtf_candles=None):
         mtf = mtf_candles or {}
         c15 = self._closed_candle_series(candles, self.FIFTEEN_MIN_MS)
@@ -389,60 +406,85 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         c1h = self._closed_candle_series(mtf.get("1h", []), 60 * 60_000)
         self._latest_15m, self._latest_5m = c15, c5
         px = _f(current_price)
+
         if self._open_position is not None:
-            return self._hold(px, f"managing open {self._open_position} position", {"strategy": "SENTINEL_V9"})
+            return self._ms_hold(px, f"managing open {self._open_position} position")
+        warmup = {"1h": len(c1h), "15m": len(c15), "5m": len(c5),
+                  "required": {"1h": 30, "15m": 55, "5m": 35}}
         if len(c15) < 55 or len(c5) < 35 or len(c1h) < 30:
-            return self._hold(px, "waiting for closed 1H/15M/5M warmup", {"strategy": "SENTINEL_V9"})
+            return self._ms_hold(px, "WARMUP_INSUFFICIENT_CLOSED_CANDLES",
+                                 extra={"warmup": warmup})
+
         bar5_ts = int(self._bar_ts(c5[-1]))
         if self._last_5m_evaluated_ts == bar5_ts:
-            return self._hold(px, "5M bar already evaluated", {"strategy": "SENTINEL_V9"})
+            return self._ms_hold(px, "SAME_CLOSED_5M_BAR_CACHED")
         self._last_5m_evaluated_ts = bar5_ts
         bar15_ts = int(self._bar_ts(c15[-1]))
         if self._last_entry_15m_ts == bar15_ts:
-            return self._hold(px, "one entry per closed 15M bar", {"strategy": "SENTINEL_V9"})
+            return self._ms_hold(px, "ONE_ENTRY_PER_CLOSED_15M_BAR")
         if self._last_exit_5m_ts is not None and bar5_ts - self._last_exit_5m_ts < self.EXIT_COOLDOWN_5M_BARS * self.FIVE_MIN_MS:
-            return self._hold(px, "post-exit 5M cooldown", {"strategy": "SENTINEL_V9"})
+            return self._ms_hold(px, "POST_EXIT_5M_COOLDOWN")
 
         atr15 = self.atr(c15, 14)
         atr5 = self.atr(c5, 14)
         if not (np.isfinite(atr15[-1]) and np.isfinite(atr5[-1])):
-            return self._hold(px, "ATR warmup", {"strategy": "SENTINEL_V9"})
+            return self._ms_hold(px, "ATR_WARMUP")
         structure = self._structure_snapshot(c15)
+        hclose = _ohlc(c1h)[3]
+        ema8, ema13 = self_ema(hclose, 8), self_ema(hclose, 13)
+        rsi1h = self_rsi(hclose, 14)
+        smarsi1h = self_sma(rsi1h, 7)
+        h1_diag = {
+            "ema8": float(ema8[-1]), "ema13": float(ema13[-1]),
+            "rsi": float(rsi1h[-1]), "smarsi": float(smarsi1h[-1]),
+            "bias": "BULLISH" if ema8[-1] > ema13[-1] else "BEARISH" if ema8[-1] < ema13[-1] else "FLAT",
+        }
         ctx = {
             "c15": c15, "c5": c5, "h1": c1h, "price": px,
             "atr15": float(atr15[-1]), "atr5": float(atr5[-1]),
             "structure15": structure,
         }
-        candidates, module_errors = [], {}
+        candidates, module_errors, module_status = [], {}, {}
         for module in self.modules:
             try:
                 candidate = module.evaluate(ctx)
                 if candidate:
                     candidates.append(candidate)
+                    module_status[module.name] = (
+                        f"{candidate['direction'].upper()}:{candidate['confidence']:.2f}:"
+                        f"{candidate['setup']}"
+                    )
+                else:
+                    module_status[module.name] = "NO_SETUP"
             except Exception as exc:
-                module_errors[module.name] = str(exc)[:120]
+                module_errors[module.name] = str(exc)[:160]
+                module_status[module.name] = "ERROR"
         selected, arb = self.arbiter.choose(candidates)
         analysis = {
-            "ready": True, "direction": selected["direction"] if selected else "neutral",
+            "ready": True,
+            "direction": selected["direction"] if selected else "neutral",
             "selected_setup": selected["setup"] if selected else None,
             "selected_score": round(selected["arbiter_confidence"], 3) if selected else None,
             "score_threshold": self.arbiter.min_confidence,
-            "trend": structure["label"], "structure": structure["label"],
+            "trend": h1_diag["bias"], "structure": structure["label"],
             "location": selected["module"] if selected else "NO_SETUP",
-            "components": {"independent_candidates": len(candidates)},
+            "htf_1h": h1_diag,
+            "module_status": module_status,
             "module_candidates": [
                 {"module": c["module"], "direction": c["direction"],
-                 "confidence": round(c["confidence"], 3), "setup": c["setup"]}
+                 "confidence": round(c["confidence"], 3), "setup": c["setup"],
+                 "trigger": c["trigger"], "rr": c["rr"]}
                 for c in candidates
             ],
-            "arbiter": arb, "module_errors": module_errors,
+            "arbiter": arb, "arbiter_reason": arb.get("reason", "SELECTED" if selected else "NO_SIGNAL"),
+            "module_errors": module_errors,
+            "candles": {"1h": len(c1h), "15m": len(c15), "5m": len(c5)},
+            "atr": {"15m": float(atr15[-1]), "5m": float(atr5[-1])},
         }
         self._latest_analysis = analysis
         if not selected:
-            return self._hold(px, arb["reason"], {
-                "strategy": "SENTINEL_V9", "version": self.VERSION,
-                "analysis_15m": analysis,
-            })
+            return self._ms_hold(px, arb["reason"], analysis)
+
         direction = selected["direction"]
         entry, stop, risk = selected["entry"], selected["stop_loss"], selected["risk"]
         rr = float(selected["rr"])
@@ -455,12 +497,13 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         setup5 = {
             "market_ready": True, "trigger": selected["trigger"],
             "trigger_candidate": selected["trigger"], "blocks": [],
-            "adx": None, "chop": None, "atr_ratio": None,
             "sl_atr": round(risk / max(float(atr5[-1]), 1e-12), 2),
             "reason": selected["trigger"],
         }
         meta = {
-            "strategy": "SENTINEL_V9", "version": self.VERSION,
+            "strategy": "SENTINEL_V9",  # stable position/recovery key
+            "engine": "INDEPENDENT_MULTI_STRATEGY",
+            "version": self.VERSION,
             "architecture": "INDEPENDENT_TREND_RANGE_BREAKOUT_SMC__ARBITER",
             "entry_tf": "5m_closed", "mtf_used": "1h_15m_5m_closed",
             "analysis_15m": analysis, "setup_5m": setup5,
