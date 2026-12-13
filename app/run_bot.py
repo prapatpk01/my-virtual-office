@@ -725,8 +725,14 @@ async def main() -> None:
                                 now_mono = time.monotonic()
                                 if (signature != last_signal_signature.get(symbol)
                                         and now_mono - last_signal_sent.get(symbol, 0.0) >= signal_alert_cooldown):
-                                    blockers = indicators.get("blockers_long" if bias == "LONG" else "blockers_short") or []
+                                    blockers = list(indicators.get("blockers_long" if bias == "LONG" else "blockers_short") or [])
                                     trend = indicators.get("trend") or {}
+                                    # Match the alert's quality gate to the bot's adaptive entry gate.
+                                    quality_score = float(quality.get("score", 0) or 0)
+                                    quality_required = float(bot._required_quality())
+                                    if quality_score < quality_required:
+                                        blockers = [b for b in blockers if not str(b).startswith("QUALITY_")]
+                                        blockers.append(f"QUALITY_{quality_score:.0f}<{quality_required:.0f}")
                                     signal_payload = {
                                         "symbol": symbol, "direction": bias,
                                         "signal_label": f"{symbol.split('/')[0]} {bias} SETUP WATCH (PAPER)",
@@ -746,10 +752,12 @@ async def main() -> None:
                                         f"M5 AMD: {amd_phase} · IFVG: {'VALID' if ifvg.get('valid') else 'WAIT'}\n"
                                         f"Micro: {micro.get('reason','WAIT')} · BOS {int(bool(micro.get('confirmed')))} · "
                                         f"Pullback {int(bool(micro.get('entry_ready')))}\n"
-                                        f"Momentum: {float(quality.get('score',0)):.0f}/100 · "
-                                        f"RSI {qparts.get('rsi_sma',0)} MACD {qparts.get('macd_hist',0)} "
-                                        f"ADX {qparts.get('adx',0)} BB {qparts.get('bollinger',0)}\n"
-                                        f"Blockers: {', '.join(str(x) for x in blockers[:4]) or 'NONE'}\n"
+                                        f"Momentum: {quality_score:.0f}/100 · Quality min {quality_required:.0f}\\n"
+                                        f"M5 RSI {float(quality.get('rsi5', 0)):.1f} vs SMA {float(quality.get('rsi5_sma', 0)):.1f} · "
+                                        f"RSI score {float(qparts.get('rsi_sma', 0)):.0f}/35\\n"
+                                        f"MACD {float(qparts.get('macd_hist', 0)):.0f}/25 · "
+                                        f"ADX {float(qparts.get('adx', 0)):.0f}/20 · BB {float(qparts.get('bollinger', 0)):.0f}/20\\n"
+                                        f"Blockers: {', '.join(str(x) for x in blockers[:4]) or 'NONE'}\\n"
                                         "No order placed. Waiting for full entry confirmation."
                                     )
                                     image_path = f"/tmp/adaptive_smc_watch_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
