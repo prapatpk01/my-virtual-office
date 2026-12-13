@@ -21,6 +21,7 @@ import pandas as pd
 
 from config import Config
 import strategy as S
+from fx_session import fx_entry_session, format_next_open
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "signal_regime_bot"))
 from exchange_client import ExchangeClient
@@ -33,9 +34,14 @@ except Exception:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S", stream=sys.stdout, force=True)
 logger = logging.getLogger("precision_structure")
 _TF_MIN = 15
+_COMMODITY_ROOTS = {"XAU", "XAG", "CL"}
 
 def _sym(symbol: str) -> str:
     return symbol.split("/")[0]
+
+def _market_root(symbol: str) -> str:
+    """Normalize OKX symbols such as XAU/USDT:USDT or CL-USDT."""
+    return str(symbol).upper().replace(":", "/").replace("-", "/").split("/")[0]
 
 def _ohlcv_to_df(raw: list) -> pd.DataFrame:
     if not raw:
@@ -180,6 +186,24 @@ class Bot:
         self._view[symbol] = f"15M={len(df15)} 1H={len(df1h)} 4H={len(df4h)}"
 
     async def _look_for_entry(self, symbol, st):
+        # Session gate applies ONLY to new commodity entries. Crypto stays 24/7.
+        # _process() routes existing positions to _manage() before reaching here,
+        # so open positions continue to be monitored and managed around the clock.
+        root = _market_root(symbol)
+        fx_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+        if fx_enabled and root in _COMMODITY_ROOTS:
+            try:
+                preopen_hours = int(os.getenv("FX_PREOPEN_HOURS", "4"))
+            except (TypeError, ValueError):
+                preopen_hours = 4
+            session = fx_entry_session(preopen_hours=preopen_hours)
+            if not session.entries_allowed:
+                next_open = format_next_open(session)
+                self._view[symbol] = (
+                    f"COMMODITY SESSION CLOSED | no new {root} entries | "
+                    f"resume {next_open} | positions managed 24/7"
+                )
+                return
         df15, df1h, df4h = await self._frames(symbol)
         self._set_view(symbol, df15, df1h, df4h)
 
