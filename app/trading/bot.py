@@ -700,14 +700,14 @@ class TradingBot:
                         logger.info(
                             "[WARMUP] %s %s signal on %s suppressed — %d scan(s) left "
                             "before entries are allowed post-restart",
-                            strategy.name, signal.type.value.upper(), strategy.symbol,
+                            getattr(strategy, "display_name", strategy.name), signal.type.value.upper(), strategy.symbol,
                             self._warmup_ticks_remaining,
                         )
                     else:
                         await self._maybe_notify(signal, sig_dict, strategy.name, candles)
 
             except Exception as e:
-                logger.error("Strategy %s error: %s", strategy.name, e)
+                logger.error("Strategy %s error: %s", getattr(strategy, "display_name", strategy.name), e)
                 new_signals.append({
                     "strategy": strategy.name,
                     "symbol":   strategy.symbol,
@@ -1068,19 +1068,19 @@ class TradingBot:
                 action = strategy._drift_detector.highest_severity_action()
                 if action in (DriftAction.RETRAIN, DriftAction.PAUSE):
                     logger.warning(
-                        "[%s] Drift detected: action=%s", strategy.name, action.value
+                        "[%s] Drift detected: action=%s", getattr(strategy, "display_name", strategy.name), action.value
                     )
                     if self.telegram:
                         try:
                             self.telegram.notify(
-                                f"⚠️ *Drift Alert* [{strategy.name}]\n"
+                                f"⚠️ *Drift Alert* [{getattr(strategy, 'display_name', strategy.name)}]\n"
                                 f"Action: *{action.value.upper()}*\n"
                                 f"Model performance has degraded — review trading conditions."
                             )
                         except Exception:
                             pass
             except Exception as e:
-                logger.debug("Drift check failed [%s]: %s", strategy.name, e)
+                logger.debug("Drift check failed [%s]: %s", getattr(strategy, "display_name", strategy.name), e)
 
     # ------------------------------------------------------------------
     # Signal execution
