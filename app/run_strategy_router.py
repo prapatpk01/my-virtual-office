@@ -51,8 +51,7 @@ def _build_config() -> dict:
     logger.warning(
         "[PRODUCTION CONFIG] Independent Multi-Strategy v%s | symbols=%s | scan=%ss closed-bars-only | "
         "4 independent modules: TREND/RANGE/BREAKOUT/SMC-ICT | Arbiter conflict-aware | "
-        "5M execution ADX>=12 CHOP<64 ATRx>=0.65 | anti-chase<=0.30ATR | "
-        "SL structure+0.18ATR min0.90 max1.80ATR natural-risk>=0.40%% | "
+        "1H EMA8/13 RSI/SMARSI + 15M structure + 5M execution | "
         "TP1=1R close50%% lock+0.15R | TP2 dynamic1.5-2.5R fallback2R",
         IndependentMultiStrategy.VERSION, config["symbols"], config["interval"],
     )
@@ -78,7 +77,8 @@ def _context_from_v9_meta(meta: dict) -> dict:
     s = meta.get("setup_5m") or {}
     return {
         "entry_engine": "INDEPENDENT_MULTI_STRATEGY+ARBITER",
-        "setup_engine": str(meta.get("setup_family") or a.get("selected_setup") or "UNKNOWN"),
+        "setup_engine": str(meta.get("selected_strategy") or meta.get("setup_family") or a.get("selected_setup") or "UNKNOWN"),
+        "setup_family": str(meta.get("setup_family") or "UNKNOWN"),
         "execution_engine": str(meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
         "setup_score": meta.get("setup_score") if meta.get("setup_score") is not None else a.get("selected_score"),
         "tp2_r": meta.get("tp2_r_dynamic") or meta.get("rr_ratio"),
@@ -96,6 +96,9 @@ def _context_lines(ctx: dict) -> list[str]:
             setup += f" · score {float(score):.2f}"
         except (TypeError, ValueError):
             pass
+    family = str(ctx.get("setup_family") or "")
+    if family:
+        setup += f" / {family}"
     return [
         f"🧩 Selected Strategy Module : `{setup}`",
         f"⚡ 5M Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
@@ -523,7 +526,7 @@ logger.warning(
     "[PRODUCTION] Independent Multi-Strategy v%s active | legacy Sentinel modules retained for rollback | "
     "4 independent modules -> Arbiter -> existing execution/risk/position lifecycle | TG OPEN/TP1/TP2/SL/CLOSE enabled | "
     "existing Sentinel positions mapped to the compatible lifecycle manager",
-    SentinelV9Strategy.VERSION,
+    IndependentMultiStrategy.VERSION,
 )
 
 
