@@ -27,6 +27,8 @@ class TelegramNotifier:
         self.chat_id = chat_id
         self._conflict_count = 0
         self._conflict_backoff_until = 0.0
+        self._network_failures = 0
+        self._last_network_warning = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -137,10 +139,30 @@ class TelegramNotifier:
                             )
                             return []
 
+                        if r.status == 429:
+                            body = await r.json(content_type=None)
+                            retry_after = int(
+                                ((body.get("parameters") or {}).get("retry_after")) or 5
+                            )
+                            retry_after = max(1, min(retry_after, 300))
+                            logger.warning(
+                                "[TG] getUpdates rate limited (429); retrying in %ss",
+                                retry_after,
+                            )
+                            await asyncio.sleep(retry_after)
+                            return []
+
+                        if r.status >= 500:
+                            body = await r.text()
+                            await self._backoff_network(
+                                f"Telegram HTTP {r.status}: {body[:160]}"
+                            )
+                            return []
+
                         if r.status != 200:
                             body = await r.text()
                             logger.warning("[TG] getUpdates %s: %s", r.status, body[:200])
-                            await asyncio.sleep(3)
+                            await asyncio.sleep(5)
                             return []
 
                         data = await r.json()
@@ -150,17 +172,38 @@ class TelegramNotifier:
 
                         self._conflict_count = 0
                         self._conflict_backoff_until = 0.0
+                        self._network_failures = 0
                         result = data.get("result", [])
                         return result if isinstance(result, list) else []
 
             except asyncio.TimeoutError:
+                # A long-poll timeout is expected when no Telegram command arrives.
                 return []
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
-                logger.warning("[TG] getUpdates failed: %s", e)
-                await asyncio.sleep(3)
+            except (aiohttp.ClientError, OSError) as e:
+                await self._backoff_network(str(e))
                 return []
+            except Exception as e:
+                await self._backoff_network(f"{type(e).__name__}: {e}")
+                return []
+
+    async def _backoff_network(self, detail: str) -> None:
+        """Back off transient Telegram/network failures without stopping trading."""
+        self._network_failures = min(self._network_failures + 1, 8)
+        delay = min(60, 3 * (2 ** (self._network_failures - 1)))
+        now = asyncio.get_running_loop().time()
+        # Log the first failure and then at most once per 30 seconds.
+        if now - self._last_network_warning >= 30 or self._last_network_warning == 0:
+            logger.warning(
+                "[TG] Telegram connection unavailable (%s). "
+                "Retry in %ss (consecutive failures=%s); trading loop is unaffected.",
+                detail[:180],
+                delay,
+                self._network_failures,
+            )
+            self._last_network_warning = now
+        await asyncio.sleep(delay)
 
     # ── Formatted alerts ──────────────────────────────────────────────────────
 
