@@ -358,7 +358,9 @@ async def main() -> None:
                 url, data=b"".join(parts), method="POST",
                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
             )
-        with urllib.request.urlopen(request, timeout=20) as response:
+        # Give Telegram long-poll requests enough time to return normally.
+        socket_timeout = 25 if method == "getUpdates" else 20
+        with urllib.request.urlopen(request, timeout=socket_timeout) as response:
             result = json.loads(response.read().decode())
         if not result.get("ok"):
             raise RuntimeError(result.get("description", "Telegram failed"))
@@ -464,10 +466,27 @@ async def main() -> None:
         if not telegram_enabled:
             return
         try:
-            result = await asyncio.to_thread(
-                telegram_api, "getUpdates", {"timeout": 0, "offset": update_offset}
-            )
-            for update in result.get("result", []):
+            # Retry transient TCP resets/timeouts without advancing update_offset.
+            result = None
+            for attempt in range(3):
+                try:
+                    result = await asyncio.to_thread(
+                        telegram_api, "getUpdates",
+                        {"timeout": 10, "offset": update_offset},
+                    )
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as poll_error:
+                    if attempt == 2:
+                        raise
+                    delay = (1, 2)[attempt]
+                    logger.warning(
+                        "Telegram polling connection failed (attempt %d/3): %s; retrying in %ss",
+                        attempt + 1, poll_error, delay,
+                    )
+                    await asyncio.sleep(delay)
+            for update in (result or {}).get("result", []):
                 update_offset = max(update_offset, int(update.get("update_id", 0)) + 1)
                 message = update.get("message") or {}
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
