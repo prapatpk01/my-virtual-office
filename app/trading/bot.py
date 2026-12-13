@@ -1591,16 +1591,50 @@ class TradingBot:
                     try:
                         from .chart_renderer import render_entry_chart
                         chart_kwargs = self._chart_ma_kwargs(strategy_inst)
+                        _chart_entry = float(order.price or entry_px or price)
+                        _chart_sl = float(sl_p) if sl_p else None
+                        _chart_tp1 = float(meta.get("tp1_price")) if meta.get("tp1_price") else None
+                        _chart_risk = abs(_chart_entry - _chart_sl) if _chart_sl else 0.0
+                        _chart_analysis = meta.get("analysis_15m") or {}
+                        _chart_h1 = _chart_analysis.get("htf_1h") or {}
+                        _chart_context = []
+                        if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY":
+                            _chart_context = [
+                                f"MODULE: {meta.get('selected_strategy', 'N/A')}  |  "
+                                f"ARBITER: {float(meta.get('strategy_confidence') or 0):.2f}",
+                                f"SETUP: {meta.get('setup_family', 'N/A')}",
+                                f"TRIGGER: {meta.get('entry_trigger', 'N/A')}",
+                                f"1H: {_chart_h1.get('bias', 'N/A')}  "
+                                f"EMA8/13 {_chart_h1.get('ema8', 0):,.4f}/"
+                                f"{_chart_h1.get('ema13', 0):,.4f}  "
+                                f"RSI/SMARSI {_chart_h1.get('rsi', 0):.1f}/"
+                                f"{_chart_h1.get('smarsi', 0):.1f}",
+                                f"15M STRUCTURE: {_chart_analysis.get('structure', 'N/A')}  |  "
+                                f"5M EXECUTION: CLOSED CANDLES",
+                            ]
                         chart_path = render_entry_chart(
-                            chart_candles, sym, direction, order.price,
-                            sl=sl_p, tp=tp_p, strategy=strategy_name,
+                            chart_candles, sym, direction, _chart_entry,
+                            sl=sl_p, tp=tp_p,
+                            strategy=(
+                                f"Independent Multi-Strategy / {meta.get('selected_strategy')}"
+                                if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
+                                else strategy_name
+                            ),
                             macro_bias=macro_info.get("bias", ""),
                             dir_label=dir_label,
+                            tf_label="5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
+                            else chart_kwargs.pop("tf_label", None),
                             t1_pct=(
-                                abs(float(meta.get("tp1_price")) - float(order.price or entry_px or price))
-                                / max(float(order.price or entry_px or price), 1e-12)
-                                if meta.get("tp1_price") else None
+                                abs(_chart_tp1 - _chart_entry) / max(_chart_entry, 1e-12)
+                                if _chart_tp1 is not None else None
                             ),
+                            t1_trim_pct=float(meta.get("tp1_close_pct", 0.40)),
+                            t1_lock_pct=(
+                                float(meta.get("tp1_lock_r", 0.0)) * _chart_risk
+                                / max(_chart_entry, 1e-12)
+                                if _chart_risk > 0 else 0.003
+                            ),
+                            context_lines=_chart_context,
                             **chart_kwargs,
                         )
                     except Exception as e:
