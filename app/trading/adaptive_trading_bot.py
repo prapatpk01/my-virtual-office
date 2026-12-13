@@ -109,7 +109,7 @@ class TradingBot:
             if position_raw:
                 allowed = {field.name for field in fields(Position)}
                 self.position = Position(**{k:v for k,v in position_raw.items() if k in allowed})
-            self.cooldown_remaining = int(raw.get("cooldown_remaining", 0))
+            self.cooldown_remaining = min(COOLDOWN_BARS, max(0, int(raw.get("cooldown_remaining", 0))))
             self.blocked_amd_cycle_id = str(raw.get("blocked_amd_cycle_id", "") or "")
             self.recent_outcomes = [str(x) for x in raw.get("recent_outcomes", [])][-3:]
             self.symbol_pause_until = float(raw.get("symbol_pause_until", 0.0) or 0.0)
