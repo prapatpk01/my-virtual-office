@@ -40,8 +40,7 @@ class _Module:
     def evaluate(self, ctx):
         raise NotImplementedError
 
-    @staticmethod
-    def candidate(ctx, direction, confidence, setup, trigger, rr, evidence, stop=None):
+    def candidate(self, ctx, direction, confidence, setup, trigger, rr, evidence, stop=None):
         c5, price, atr5 = ctx["c5"], ctx["price"], ctx["atr5"]
         if len(c5) < 12 or atr5 <= 0:
             return None
@@ -458,7 +457,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
                     module_status[module.name] = "NO_SETUP"
             except Exception as exc:
                 module_errors[module.name] = str(exc)[:160]
-                module_status[module.name] = "ERROR"
+                module_status[module.name] = f"ERROR:{str(exc)[:100]}"
         selected, arb = self.arbiter.choose(candidates)
         analysis = {
             "ready": True,
