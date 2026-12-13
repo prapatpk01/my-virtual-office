@@ -237,7 +237,9 @@ def _momentum_quality(c5m,direction):
 
     # RSI/SMA = 35 points, evaluated exclusively on closed M5 candles.
     rsi_ok=(r5[-1]>rs5[-1] and r5[-1]<70) if long else (r5[-1]<rs5[-1] and r5[-1]>30)
-    rsi_points=35.0 if rsi_ok else 0.0; score+=rsi_points; parts["rsi_sma"]=rsi_points
+    rsi_soft=(r5[-1]>r5[-2]) if long else (r5[-1]<r5[-2])
+    rsi_points=35.0 if rsi_ok else 25.0 if rsi_soft else 0.0
+    score+=rsi_points; parts["rsi_sma"]=rsi_points
 
     # MACD histogram slope = 25 points.
     macd_ok=(mh[-1]>mh[-2] and mh[-2]>=mh[-3]) if long else (mh[-1]<mh[-2] and mh[-2]<=mh[-3])
