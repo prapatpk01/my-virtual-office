@@ -93,7 +93,7 @@ class TradingBot:
             if runner is not None and hasattr(runner, "logger"):
                 runner.logger = logging.getLogger("adaptive_smc_v8_0")
             if runner is not None and hasattr(runner, "BUILD_ID"):
-                runner.BUILD_ID = "adaptive-smc-v8.0-2026-12-13"
+                runner.BUILD_ID = "adaptive-smc-v8.2-2026-12-13"
         except Exception:
             pass
 
