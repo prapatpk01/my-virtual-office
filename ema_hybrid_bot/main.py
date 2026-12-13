@@ -106,6 +106,19 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     # Apply the FX 24/5 calendar only to commodity symbols. Crypto remains 24/7.
     COMMODITY_SESSION_ROOTS = {"XAU", "XAG", "CL"}
 
+    async def _handle_cmd(self, cmd):
+        """Refresh trade statistics from the configured source on demand."""
+        if cmd == "/restats":
+            await self.tg.send_text(
+                "🔄 *Refreshing trade statistics*\\n"
+                + ("Source: OKX trade history (fresh query)." if not self.cfg.paper
+                   else "Source: PAPER trade journal.")
+            )
+            report = await self._build_stats_report()
+            await self.tg.send_text(report)
+            return
+        return await super()._handle_cmd(cmd)
+
     async def _look_for_entry(self, symbol: str, st: dict):
         """Gate only new commodity entries; crypto scans remain 24/7."""
         root = str(symbol).split("/")[0].upper()
