@@ -166,7 +166,8 @@ def _structure_15m(candles):
     elif h2<h1 and l2<l1:state,bias="LH/LL","SHORT"
     else:state,bias="TRANSITION","NEUTRAL"
     bos_up=c[-1]>h2; bos_down=c[-1]<l2; cu=bias=="SHORT" and bos_up; cd=bias=="LONG" and bos_down
-    return {"state":state,"bias":bias,"last_swing_high":h2,"last_swing_low":l2,"bos_up":bos_up,"bos_down":bos_down,"choch_up":cu,"choch_down":cd,"allow_long":bias=="LONG" or cu,"allow_short":bias=="SHORT" or cd}
+    # A confirmed break of the latest swing is actionable during transition too.
+    return {"state":state,"bias":bias,"last_swing_high":h2,"last_swing_low":l2,"bos_up":bos_up,"bos_down":bos_down,"choch_up":cu,"choch_down":cd,"allow_long":bias=="LONG" or bos_up,"allow_short":bias=="SHORT" or bos_down}
 
 
 def _amd_5m(candles):
@@ -201,7 +202,7 @@ def _ifvg_5m(candles,direction):
             rs=[j for j in range(max(inv+1,len(c)-8),len(c))
                 if l[j]<=zh+tol and c[j]>zh and c[j]>o[j]]
             if not rs:continue
-            j=rs[-1]
+            j=rs[0]
         else:
             if l[i]<=h[i-2]:continue
             zl,zh=h[i-2],l[i]; inv=next((j for j in range(i+1,len(c)) if c[j]<zl),None)
@@ -210,7 +211,7 @@ def _ifvg_5m(candles,direction):
             rs=[j for j in range(max(inv+1,len(c)-8),len(c))
                 if h[j]>=zl-tol and c[j]<zl and c[j]<o[j]]
             if not rs:continue
-            j=rs[-1]
+            j=rs[0]
         candidates.append({"valid":True,"direction":direction,"zone_low":zl,"zone_high":zh,"fvg_index":i,"invert_index":inv,"retest_index":j,"age":len(c)-1-j,"atr":atr})
     return candidates[-1] if candidates else {"valid":False,"direction":direction,"atr":atr}
 
@@ -311,6 +312,20 @@ def compute(c5m,c15m=None,c1h=None):
         structural=max(float(amd["manipulation_high"]),float(micro["swing"]))
         sl=structural+.15*a5; cycle=amd.get("short_cycle_id","")
 
+    long_blockers=[]; short_blockers=[]
+    if trend.get("bias")!="LONG": long_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
+    if not structure.get("allow_long"): long_blockers.append("M15_"+str(structure.get("state","UNKNOWN")))
+    if not amd.get("long_ready"): long_blockers.append("AMD_"+str(amd.get("phase","WAIT")))
+    if not il.get("valid"): long_blockers.append("NO_IFVG_LONG")
+    if not ml.get("entry_ready"): long_blockers.append("MICRO_"+str(ml.get("reason","WAIT")))
+    if not ql.get("pass"): long_blockers.append("KDJ_VETO_LONG" if ql.get("veto") else f"QUALITY_{ql.get('score',0):.0f}")
+    if trend.get("bias")!="SHORT": short_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
+    if not structure.get("allow_short"): short_blockers.append("M15_"+str(structure.get("state","UNKNOWN")))
+    if not amd.get("short_ready"): short_blockers.append("AMD_"+str(amd.get("phase","WAIT")))
+    if not is_.get("valid"): short_blockers.append("NO_IFVG_SHORT")
+    if not ms1.get("entry_ready"): short_blockers.append("MICRO_"+str(ms1.get("reason","WAIT")))
+    if not qs.get("pass"): short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
+
     trigger=(f"1H EMA8/13 + RSI/SMARSI {trend['bias']} → M15 {structure['state']} "
              f"BOS/CHOCH → M5 AMD {amd['phase']} → IFVG REJECTION → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
     return {"schema":ENGINE_SCHEMA,"timeframe":"5M_ENTRY_V8_1","open":o5[-1],"high":h5[-1],"low":l5[-1],
@@ -332,6 +347,8 @@ def compute(c5m,c15m=None,c1h=None):
             "runner_momentum_long":bool(ql.get("score",0)>=65 and not ql.get("veto")),
             "runner_momentum_short":bool(qs.get("score",0)>=65 and not qs.get("veto")),
             "sl":sl,"long_signal":long_sig,"short_signal":short_sig,"direction":d,"trigger":trigger,
+            "blockers_long":long_blockers,"blockers_short":short_blockers,
+            "ifvg_valid_long":bool(il.get("valid")),"ifvg_valid_short":bool(is_.get("valid")),
             "runner_exit_long":bool(structure.get("choch_down")),
             "runner_exit_short":bool(structure.get("choch_up"))}
 
