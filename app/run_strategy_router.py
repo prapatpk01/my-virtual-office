@@ -1,18 +1,9 @@
-"""Canonical production router for Sentinel V9 — Scored Setup Execution.
+"""Production router: independent Trend/Range/Breakout/SMC modules + Arbiter.
 
-Production is rolled back to the original V9 trading logic. V10/V10.1/V10.2
-strategy sources remain untouched for later comparison or rollback.
-
-V9 entry path:
-- 15M scored PB/LQ/BO/REV analysis (Pine-v6.2-inspired).
-- 5M Sentinel price-action execution.
-- V8.1-derived fee-aware structure risk / anti-chase.
-- TP1 +1R close 50%, runner SL +0.15R.
-- TP2 dynamic 1.5..2.5R from structure/Fib, fallback 2R.
-
-Telegram lifecycle attribution is retained for new V9 trades. Positions opened
-by V10 or older Sentinel versions are mapped to the V9 lifecycle manager so a
-deploy cannot orphan an existing position.
+Only the signal-generation layer is replaced. The established Sentinel V9
+position lifecycle remains responsible for execution synchronization, partial
+TP, runner stop, hard SL/TP, recovery, journal and Telegram notifications.
+Legacy strategy files remain available for rollback/comparison.
 """
 from __future__ import annotations
 
@@ -63,7 +54,7 @@ def _build_config() -> dict:
         "5M execution ADX>=12 CHOP<64 ATRx>=0.65 | anti-chase<=0.30ATR | "
         "SL structure+0.18ATR min0.90 max1.80ATR natural-risk>=0.40%% | "
         "TP1=1R close50%% lock+0.15R | TP2 dynamic1.5-2.5R fallback2R",
-        SentinelV9Strategy.VERSION, config["symbols"], config["interval"],
+        IndependentMultiStrategy.VERSION, config["symbols"], config["interval"],
     )
     return config
 
@@ -360,12 +351,12 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
     if "SentinelV9" in str(strategy or "") or "SentinelV9" in text:
         text = text.replace(
             "🏁 Exit : trend flip (EMA cross-back / close past EMA)",
-            "🧠 15M : V9 scored PB/LQ/BO/REV (Trend/Quality/Structure/Location/Momentum)\n"
-            "⚡ Entry : confirmed 5M price action\n"
-            "🛑 SL : 5M structure + 0.18 ATR (0.90–1.80 ATR; natural risk ≥0.40%)\n"
-            "🎯 TP1 : +1.0R close 50% → runner SL +0.15R\n"
-            "🎯 TP2 : dynamic 1.5–2.5R from 15M structure/Fib; fallback 2R\n"
-            "🏁 Exit : existing closed-bar technical exit + hard SL/TP lifecycle",
+            "🧠 Signal : independent Trend / Range / Breakout / SMC-ICT modules + Arbiter\n"
+            "⚡ MTF : 1H EMA8/13 + RSI/SMARSI · 15M structure · 5M execution\n"
+            "🛑 SL : existing fee-aware 5M structure risk manager\n"
+            "🎯 TP1 : existing +1R partial / runner lock lifecycle\n"
+            "🎯 TP2 : module-specific RR proposal\n"
+            "🏁 Exit : existing technical exit + hard SL/TP lifecycle",
         )
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         if ctx:
@@ -531,7 +522,7 @@ signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 logger.warning(
     "[PRODUCTION] Independent Multi-Strategy v%s active | legacy Sentinel modules retained for rollback | "
     "4 independent modules -> Arbiter -> existing execution/risk/position lifecycle | TG OPEN/TP1/TP2/SL/CLOSE enabled | "
-    "existing older/V10 positions mapped to V9 lifecycle manager",
+    "existing Sentinel positions mapped to the compatible lifecycle manager",
     SentinelV9Strategy.VERSION,
 )
 
