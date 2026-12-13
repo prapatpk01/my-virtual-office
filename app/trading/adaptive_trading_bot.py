@@ -147,9 +147,11 @@ class TradingBot:
         if reason=="PAUSE": return f"SMC V8.0 · {s} · 3-LOSS PAUSE · WAIT"
         tss=str(i.get("tss_bias","NEUTRAL")); st=str(i.get("structure","UNKNOWN")); amd=str(i.get("amd_phase","WAIT"))
         ml=i.get("micro_long") or {}; ms=i.get("micro_short") or {}; ql=i.get("quality_long") or {}; qs=i.get("quality_short") or {}
-        return (f"SMC V8.0 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
+        blockers=i.get("blockers_long") if tss=="LONG" else i.get("blockers_short") if tss=="SHORT" else (i.get("blockers_long") or [])
+        gate="PASS" if not blockers else "BLOCK "+"/".join(str(x) for x in blockers[:3])
+        return (f"SMC V8.2 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
                 f"Q L={float(ql.get('score',0)):.0f}/S={float(qs.get('score',0)):.0f} · "
-                f"PB L={int(bool(ml.get('entry_ready')))}/S={int(bool(ms.get('entry_ready')))} · WAIT")
+                f"PB L={int(bool(ml.get('entry_ready')))}/S={int(bool(ms.get('entry_ready')))} · {gate} · WAIT")
 
     def _build(self, i: Dict, direction: str, trigger: str, live_price: float):
         quality_data=i.get("quality_long") if direction=="LONG" else i.get("quality_short")
