@@ -1,0 +1,485 @@
+"""Independent four-module multi-strategy engine with a conflict-aware Arbiter.
+
+This module intentionally subclasses SentinelV9Strategy so the production
+router keeps its existing position lifecycle (TP1 partial, runner lock, hard
+SL/TP, recovery and Telegram attribution). Only signal generation is replaced.
+All inputs are closed candles; no exchange/order/risk-management code lives here.
+"""
+from __future__ import annotations
+
+import os
+import numpy as np
+
+from .sentinel_v9_strategy import SentinelV9Strategy
+from .base import Signal, SignalType
+
+
+def _f(value, default=0.0):
+    try:
+        x = float(value)
+        return x if np.isfinite(x) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _ohlc(candles):
+    return (
+        [_f(c.open) for c in candles],
+        [_f(c.high) for c in candles],
+        [_f(c.low) for c in candles],
+        [_f(c.close) for c in candles],
+        [_f(getattr(c, "volume", 0.0)) for c in candles],
+    )
+
+
+class _Module:
+    name = "BASE"
+    weight_env = "MS_WEIGHT_BASE"
+    default_weight = 1.0
+
+    def evaluate(self, ctx):
+        raise NotImplementedError
+
+    @staticmethod
+    def candidate(ctx, direction, confidence, setup, trigger, rr, evidence, stop=None):
+        c5, price, atr5 = ctx["c5"], ctx["price"], ctx["atr5"]
+        if len(c5) < 12 or atr5 <= 0:
+            return None
+        op, hi, lo, cl, vol = _ohlc(c5)
+        if stop is None:
+            if direction == "long":
+                stop = min(lo[-8:-1]) - 0.15 * atr5
+            else:
+                stop = max(hi[-8:-1]) + 0.15 * atr5
+        risk = abs(price - stop)
+        # Keep the existing Sentinel fee-aware stop envelope; no ZIP risk
+        # manager, leverage, sizing, or order settings are imported.
+        min_risk = max(0.90 * atr5, 0.0040 * price)
+        max_risk = 1.80 * atr5
+        if min_risk > max_risk:
+            return None
+        risk = min(max(risk, min_risk), max_risk)
+        stop = price - risk if direction == "long" else price + risk
+        if risk <= 0:
+            return None
+        return {
+            "module": self.name, "direction": direction,
+            "confidence": max(0.0, min(0.99, float(confidence))),
+            "entry": float(price), "stop_loss": float(stop),
+            "risk": float(risk), "rr": float(rr),
+            "setup": setup, "trigger": trigger, "evidence": evidence,
+        }
+
+
+class TrendStrategyModule(_Module):
+    name, weight_env, default_weight = "TREND", "MS_WEIGHT_TREND", 1.0
+
+    def evaluate(self, ctx):
+        h1, c15, c5 = ctx["h1"], ctx["c15"], ctx["c5"]
+        if len(h1) < 40 or len(c15) < 35 or len(c5) < 25:
+            return None
+        _, _, _, hclose, _ = _ohlc(h1)
+        _, _, _, mclose, _ = _ohlc(c15)
+        op, hi, lo, cl, vol = _ohlc(c5)
+        e8, e13 = self_ema(hclose, 8), self_ema(hclose, 13)
+        rsi = self_rsi(hclose, 14)
+        rsi_sma = self_sma(rsi, 7)
+        if not all(np.isfinite(x) for x in (e8[-1], e13[-1], rsi[-1], rsi_sma[-1])):
+            return None
+        direction = None
+        if e8[-1] > e13[-1] and rsi[-1] > 50 and rsi[-1] > rsi_sma[-1]:
+            direction = "long"
+        elif e8[-1] < e13[-1] and rsi[-1] < 50 and rsi[-1] < rsi_sma[-1]:
+            direction = "short"
+        if not direction:
+            return None
+        structure = ctx["structure15"]
+        if structure["direction"] not in (direction, "neutral"):
+            return None
+        ema9 = self_ema(cl, 9)
+        atr5 = ctx["atr5"]
+        bullish, bearish = cl[-1] > op[-1], cl[-1] < op[-1]
+        if direction == "long":
+            pullback = lo[-1] <= ema9[-1] + 0.25 * atr5 and cl[-1] > ema9[-1] and bullish
+            micro = cl[-1] > max(hi[-4:-1]) and bullish
+        else:
+            pullback = hi[-1] >= ema9[-1] - 0.25 * atr5 and cl[-1] < ema9[-1] and bearish
+            micro = cl[-1] < min(lo[-4:-1]) and bearish
+        if not (pullback or micro):
+            return None
+        conf = 0.62 + 0.08 * int(pullback) + 0.07 * int(micro)
+        conf += 0.04 if structure["direction"] == direction else 0.0
+        return self.candidate(
+            ctx, direction, conf, "TREND_PULLBACK" if pullback else "TREND_MICRO_BOS",
+            "PULLBACK_RECLAIM" if pullback else "MICRO_BOS_PULLBACK", 2.0,
+            {"1h_ema8": round(float(e8[-1]), 6), "1h_ema13": round(float(e13[-1]), 6),
+             "rsi": round(float(rsi[-1]), 2), "smarsi": round(float(rsi_sma[-1]), 2),
+             "structure15": structure["label"]},
+        )
+
+
+class RangeStrategyModule(_Module):
+    name, weight_env, default_weight = "RANGE", "MS_WEIGHT_RANGE", 0.9
+
+    def evaluate(self, ctx):
+        c15, c5 = ctx["c15"], ctx["c5"]
+        if len(c15) < 35 or len(c5) < 20:
+            return None
+        _, hi15, lo15, cl15, _ = _ohlc(c15)
+        op, hi, lo, cl, vol = _ohlc(c5)
+        atr15 = ctx["atr15"]
+        if atr15 <= 0:
+            return None
+        top, bottom = max(hi15[-32:-1]), min(lo15[-32:-1])
+        width = top - bottom
+        width_atr = width / atr15
+        if not (2.0 <= width_atr <= 7.0):
+            return None
+        location = (ctx["price"] - bottom) / max(width, 1e-12)
+        bullish, bearish = cl[-1] > op[-1], cl[-1] < op[-1]
+        lower_reject = lo[-1] < bottom + 0.22 * width and cl[-1] > op[-1] and cl[-1] > lo[-1] + 0.55 * (hi[-1] - lo[-1])
+        upper_reject = hi[-1] > top - 0.22 * width and cl[-1] < op[-1] and cl[-1] < lo[-1] + 0.45 * (hi[-1] - lo[-1])
+        if location <= 0.28 and lower_reject and bullish:
+            return self.candidate(
+                ctx, "long", 0.70 + max(0.0, 0.28 - location) * 0.4,
+                "RANGE_LOW_REJECTION", "RANGE_RECLAIM", 1.6,
+                {"range_width_atr": round(width_atr, 2), "location": round(location, 3)},
+                stop=bottom - 0.15 * atr15,
+            )
+        if location >= 0.72 and upper_reject and bearish:
+            return self.candidate(
+                ctx, "short", 0.70 + max(0.0, location - 0.72) * 0.4,
+                "RANGE_HIGH_REJECTION", "RANGE_REJECTION", 1.6,
+                {"range_width_atr": round(width_atr, 2), "location": round(location, 3)},
+                stop=top + 0.15 * atr15,
+            )
+        return None
+
+
+class BreakoutStrategyModule(_Module):
+    name, weight_env, default_weight = "BREAKOUT", "MS_WEIGHT_BREAKOUT", 1.0
+
+    def evaluate(self, ctx):
+        c15, c5 = ctx["c15"], ctx["c5"]
+        if len(c15) < 45 or len(c5) < 25:
+            return None
+        op15, hi15, lo15, cl15, v15 = _ohlc(c15)
+        op, hi, lo, cl, vol = _ohlc(c5)
+        atr15, atr5 = ctx["atr15"], ctx["atr5"]
+        if atr15 <= 0 or atr5 <= 0:
+            return None
+        prior_high, prior_low = max(hi15[-21:-1]), min(lo15[-21:-1])
+        compression = (max(hi15[-13:-1]) - min(lo15[-13:-1])) / atr15
+        if compression > _env_float("MS_BREAKOUT_COMPRESSION_ATR", 4.5):
+            return None
+        vavg = float(np.mean(vol[-21:-1])) if len(vol) >= 21 else 0.0
+        vr = vol[-1] / max(vavg, 1e-12)
+        body = abs(cl[-1] - op[-1])
+        if cl15[-1] > prior_high and cl[-1] > max(hi[-5:-1]) and cl[-1] > op[-1] and body >= 0.25 * atr5:
+            return self.candidate(
+                ctx, "long", min(0.92, 0.66 + min(vr, 2.0) * 0.08),
+                "BREAKOUT_BOS_RETEST", "BOS_RETEST", 2.2,
+                {"compression_atr": round(compression, 2), "volume_ratio": round(vr, 2)},
+            )
+        if cl15[-1] < prior_low and cl[-1] < min(lo[-5:-1]) and cl[-1] < op[-1] and body >= 0.25 * atr5:
+            return self.candidate(
+                ctx, "short", min(0.92, 0.66 + min(vr, 2.0) * 0.08),
+                "BREAKDOWN_BOS_RETEST", "BOS_RETEST", 2.2,
+                {"compression_atr": round(compression, 2), "volume_ratio": round(vr, 2)},
+            )
+        return None
+
+
+class SMCICTStrategyModule(_Module):
+    name, weight_env, default_weight = "SMC_ICT", "MS_WEIGHT_SMC", 1.1
+
+    def evaluate(self, ctx):
+        c5 = ctx["c5"]
+        if len(c5) < 35:
+            return None
+        op, hi, lo, cl, vol = _ohlc(c5)
+        atr = ctx["atr5"]
+        if atr <= 0:
+            return None
+        # Accumulation/compression immediately before the liquidity raid.
+        acc_hi, acc_lo = max(hi[-20:-8]), min(lo[-20:-8])
+        accumulation_atr = (acc_hi - acc_lo) / atr
+        if accumulation_atr > _env_float("MS_SMC_ACCUMULATION_ATR", 4.0):
+            return None
+        # Sweep must be recent, confirmed by a close back inside the range.
+        long_sweep = any(lo[i] < min(lo[max(0, i-8):i]) and cl[i] > min(lo[max(0, i-8):i])
+                         for i in range(max(8, len(c5)-8), len(c5)-2))
+        short_sweep = any(hi[i] > max(hi[max(0, i-8):i]) and cl[i] < max(hi[max(0, i-8):i])
+                          for i in range(max(8, len(c5)-8), len(c5)-2))
+        # Inverted FVG: prior opposite-direction imbalance is reclaimed, then
+        # the latest closed candle retests the flipped boundary with rejection.
+        bullish_ifvg = False
+        bearish_ifvg = False
+        for i in range(max(2, len(c5)-14), len(c5)-2):
+            # Bearish FVG becomes support after close above its upper edge.
+            bear_gap_low, bear_gap_high = hi[i], lo[i-2]
+            if bear_gap_high > bear_gap_low and cl[i+1] > bear_gap_high:
+                bullish_ifvg = (
+                    long_sweep and lo[-1] <= bear_gap_high + 0.12 * atr
+                    and cl[-1] > bear_gap_high and cl[-1] > op[-1]
+                    and cl[-1] > max(hi[-5:-1])
+                )
+            # Bullish FVG becomes resistance after close below its lower edge.
+            bull_gap_low, bull_gap_high = hi[i-2], lo[i]
+            if bull_gap_high > bull_gap_low and cl[i+1] < bull_gap_low:
+                bearish_ifvg = (
+                    short_sweep and hi[-1] >= bull_gap_low - 0.12 * atr
+                    and cl[-1] < bull_gap_low and cl[-1] < op[-1]
+                    and cl[-1] < min(lo[-5:-1])
+                )
+        if bullish_ifvg:
+            return self.candidate(
+                ctx, "long", 0.82, "SMC_SWEEP_IFVG_RETEST",
+                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.4,
+                {"accumulation_atr": round(accumulation_atr, 2), "sweep": "sell-side",
+                 "ifvg": "bearish-gap flipped to support"},
+            )
+        if bearish_ifvg:
+            return self.candidate(
+                ctx, "short", 0.82, "SMC_SWEEP_IFVG_RETEST",
+                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.4,
+                {"accumulation_atr": round(accumulation_atr, 2), "sweep": "buy-side",
+                 "ifvg": "bullish-gap flipped to resistance"},
+            )
+        return None
+
+
+class Arbiter:
+    """Scores independent candidates and resolves directional conflicts."""
+    MODULES = {
+        "TREND": ("MS_WEIGHT_TREND", 1.0),
+        "RANGE": ("MS_WEIGHT_RANGE", 0.9),
+        "BREAKOUT": ("MS_WEIGHT_BREAKOUT", 1.0),
+        "SMC_ICT": ("MS_WEIGHT_SMC", 1.1),
+    }
+
+    def __init__(self):
+        self.min_confidence = _env_float("MS_ARB_MIN_CONFIDENCE", 0.56)
+        self.conflict_ratio = _env_float("MS_ARB_CONFLICT_RATIO", 1.20)
+        self.confluence_bonus = _env_float("MS_ARB_CONFLUENCE_BONUS", 0.035)
+
+    def choose(self, candidates):
+        if not candidates:
+            return None, {"reason": "NO_MODULE_CANDIDATE", "scores": {}}
+        side_scores = {"long": 0.0, "short": 0.0}
+        side_weights = {"long": 0.0, "short": 0.0}
+        for c in candidates:
+            env, default = self.MODULES[c["module"]]
+            weight = max(0.01, _env_float(env, default))
+            side_scores[c["direction"]] += weight * c["confidence"]
+            side_weights[c["direction"]] += weight
+        normalized = {
+            side: side_scores[side] / side_weights[side] if side_weights[side] else 0.0
+            for side in ("long", "short")
+        }
+        active = [s for s in ("long", "short") if side_weights[s] > 0]
+        if len(active) == 2:
+            hi, lo = max(normalized.values()), min(normalized.values())
+            if lo <= 0 or hi / max(lo, 1e-12) < self.conflict_ratio:
+                return None, {"reason": "DIRECTION_CONFLICT", "scores": normalized}
+        direction = max(active, key=lambda s: normalized[s])
+        same = [c for c in candidates if c["direction"] == direction]
+        score = normalized[direction] + self.confluence_bonus * max(0, len(same)-1)
+        score = min(0.99, score)
+        if score < self.min_confidence:
+            return None, {"reason": "BELOW_ARB_MIN_CONFIDENCE", "scores": normalized, "confidence": score}
+        winner = max(same, key=lambda c: (
+            c["confidence"] * max(0.01, _env_float(self.MODULES[c["module"]][0], self.MODULES[c["module"]][1])),
+            c["rr"],
+        ))
+        out = dict(winner)
+        out["arbiter_confidence"] = score
+        out["confluence"] = [c["module"] for c in same]
+        return out, {"reason": "SELECTED", "scores": normalized, "confidence": score,
+                     "confluence": out["confluence"]}
+
+
+def _env_float(name, default):
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def self_ema(values, period):
+    arr = np.asarray(values, dtype=float)
+    out = np.full(len(arr), np.nan)
+    if len(arr) < period:
+        return out
+    out[period-1] = np.mean(arr[:period])
+    k = 2.0 / (period + 1)
+    for i in range(period, len(arr)):
+        out[i] = arr[i] * k + out[i-1] * (1-k)
+    return out
+
+
+def self_sma(values, period):
+    arr = np.asarray(values, dtype=float)
+    out = np.full(len(arr), np.nan)
+    for i in range(period-1, len(arr)):
+        w = arr[i-period+1:i+1]
+        if np.all(np.isfinite(w)):
+            out[i] = np.mean(w)
+    return out
+
+
+def self_rsi(values, period=14):
+    arr = np.asarray(values, dtype=float)
+    out = np.full(len(arr), np.nan)
+    if len(arr) <= period:
+        return out
+    delta = np.diff(arr)
+    gains = np.maximum(delta, 0.0)
+    losses = np.maximum(-delta, 0.0)
+    ag, al = np.mean(gains[:period]), np.mean(losses[:period])
+    for i in range(period, len(arr)):
+        if i > period:
+            ag = (ag * (period-1) + gains[i-1]) / period
+            al = (al * (period-1) + losses[i-1]) / period
+        rs = ag / al if al > 1e-12 else 100.0
+        out[i] = 100.0 - 100.0 / (1.0 + rs)
+    return out
+
+
+class IndependentMultiStrategy(SentinelV9Strategy):
+    """One symbol-level strategy wrapper; four modules vote independently."""
+    VERSION = "MS1.0"
+    entry_tf = "5m"
+
+    def __init__(self, symbol: str, **kwargs):
+        super().__init__(symbol, **kwargs)
+        # Keep the SentinelV9 key so the existing lifecycle/recovery router
+        # resolves open positions to this strategy instance after deployment.
+        self.name = f"SentinelV9({symbol})"
+        self.modules = [
+            TrendStrategyModule(), RangeStrategyModule(),
+            BreakoutStrategyModule(), SMCICTStrategyModule(),
+        ]
+        self.arbiter = Arbiter()
+        self._latest_analysis = {}
+
+    def _structure_snapshot(self, candles):
+        if len(candles) < 12:
+            return {"direction": "neutral", "label": "INSUFFICIENT"}
+        highs, lows = self._pivot_points(candles, 2)
+        if len(highs) < 2 or len(lows) < 2:
+            return {"direction": "neutral", "label": "RANGE"}
+        hh = highs[-1][1] > highs[-2][1]
+        hl = lows[-1][1] > lows[-2][1]
+        lh = highs[-1][1] < highs[-2][1]
+        ll = lows[-1][1] < lows[-2][1]
+        close = float(candles[-1].close)
+        bos_up = close > highs[-1][1]
+        bos_down = close < lows[-1][1]
+        if bos_up or (hh and hl):
+            return {"direction": "long", "label": "HH_HL_BOS" if bos_up else "HH_HL"}
+        if bos_down or (lh and ll):
+            return {"direction": "short", "label": "LH_LL_BOS" if bos_down else "LH_LL"}
+        return {"direction": "neutral", "label": "MIXED"}
+
+    async def analyze(self, candles, current_price, mtf_candles=None):
+        mtf = mtf_candles or {}
+        c15 = self._closed_candle_series(candles, self.FIFTEEN_MIN_MS)
+        c5 = self._closed_candle_series(mtf.get("5m", []), self.FIVE_MIN_MS)
+        c1h = self._closed_candle_series(mtf.get("1h", []), 60 * 60_000)
+        self._latest_15m, self._latest_5m = c15, c5
+        px = _f(current_price)
+        if self._open_position is not None:
+            return self._hold(px, f"managing open {self._open_position} position", {"strategy": "SENTINEL_V9"})
+        if len(c15) < 55 or len(c5) < 35 or len(c1h) < 30:
+            return self._hold(px, "waiting for closed 1H/15M/5M warmup", {"strategy": "SENTINEL_V9"})
+        bar5_ts = int(self._bar_ts(c5[-1]))
+        if self._last_5m_evaluated_ts == bar5_ts:
+            return self._hold(px, "5M bar already evaluated", {"strategy": "SENTINEL_V9"})
+        self._last_5m_evaluated_ts = bar5_ts
+        bar15_ts = int(self._bar_ts(c15[-1]))
+        if self._last_entry_15m_ts == bar15_ts:
+            return self._hold(px, "one entry per closed 15M bar", {"strategy": "SENTINEL_V9"})
+        if self._last_exit_5m_ts is not None and bar5_ts - self._last_exit_5m_ts < self.EXIT_COOLDOWN_5M_BARS * self.FIVE_MIN_MS:
+            return self._hold(px, "post-exit 5M cooldown", {"strategy": "SENTINEL_V9"})
+
+        atr15 = self.atr(c15, 14)
+        atr5 = self.atr(c5, 14)
+        if not (np.isfinite(atr15[-1]) and np.isfinite(atr5[-1])):
+            return self._hold(px, "ATR warmup", {"strategy": "SENTINEL_V9"})
+        structure = self._structure_snapshot(c15)
+        ctx = {
+            "c15": c15, "c5": c5, "h1": c1h, "price": px,
+            "atr15": float(atr15[-1]), "atr5": float(atr5[-1]),
+            "structure15": structure,
+        }
+        candidates, module_errors = [], {}
+        for module in self.modules:
+            try:
+                candidate = module.evaluate(ctx)
+                if candidate:
+                    candidates.append(candidate)
+            except Exception as exc:
+                module_errors[module.name] = str(exc)[:120]
+        selected, arb = self.arbiter.choose(candidates)
+        analysis = {
+            "ready": True, "direction": selected["direction"] if selected else "neutral",
+            "selected_setup": selected["setup"] if selected else None,
+            "selected_score": round(selected["arbiter_confidence"], 3) if selected else None,
+            "score_threshold": self.arbiter.min_confidence,
+            "trend": structure["label"], "structure": structure["label"],
+            "location": selected["module"] if selected else "NO_SETUP",
+            "components": {"independent_candidates": len(candidates)},
+            "module_candidates": [
+                {"module": c["module"], "direction": c["direction"],
+                 "confidence": round(c["confidence"], 3), "setup": c["setup"]}
+                for c in candidates
+            ],
+            "arbiter": arb, "module_errors": module_errors,
+        }
+        self._latest_analysis = analysis
+        if not selected:
+            return self._hold(px, arb["reason"], {
+                "strategy": "SENTINEL_V9", "version": self.VERSION,
+                "analysis_15m": analysis,
+            })
+        direction = selected["direction"]
+        entry, stop, risk = selected["entry"], selected["stop_loss"], selected["risk"]
+        rr = float(selected["rr"])
+        target = entry + rr * risk if direction == "long" else entry - rr * risk
+        tp1 = entry + self.TP1_R * risk if direction == "long" else entry - self.TP1_R * risk
+        self._open_position = direction
+        self._pending_entry = True
+        self._entry_price, self._entry_sl, self._entry_tp = entry, stop, target
+        self._initial_risk, self._tp1_done = risk, False
+        setup5 = {
+            "market_ready": True, "trigger": selected["trigger"],
+            "trigger_candidate": selected["trigger"], "blocks": [],
+            "adx": None, "chop": None, "atr_ratio": None,
+            "sl_atr": round(risk / max(float(atr5[-1]), 1e-12), 2),
+            "reason": selected["trigger"],
+        }
+        meta = {
+            "strategy": "SENTINEL_V9", "version": self.VERSION,
+            "architecture": "INDEPENDENT_TREND_RANGE_BREAKOUT_SMC__ARBITER",
+            "entry_tf": "5m_closed", "mtf_used": "1h_15m_5m_closed",
+            "analysis_15m": analysis, "setup_5m": setup5,
+            "setup_family": selected["setup"], "setup_score": selected["arbiter_confidence"],
+            "selected_strategy": selected["module"], "strategy_confidence": selected["arbiter_confidence"],
+            "strategy_candidates": analysis["module_candidates"],
+            "arbiter": arb, "entry_trigger": selected["trigger"],
+            "stop_loss": round(stop, 8), "take_profit": round(target, 8),
+            "tp1_price": round(tp1, 8), "rr_ratio": rr,
+            "tp2_r_dynamic": rr, "tp2_source": f"{selected['module']}_MODULE",
+            "tp1_r": self.TP1_R, "tp1_close_pct": self.TP1_CLOSE_PCT,
+            "tp1_lock_r": self.TP1_LOCK_R, "module_evidence": selected["evidence"],
+        }
+        confidence = float(selected["arbiter_confidence"])
+        sig_type = SignalType.BUY if direction == "long" else SignalType.SELL
+        reason = (
+            f"{direction.upper()} {selected['module']}/{selected['setup']} "
+            f"via Arbiter {confidence:.2f} | {selected['trigger']} | "
+            f"confluence={','.join(selected['confluence']) or selected['module']} "
+            f"SL={risk / max(entry, 1e-12) * 100:.2f}% TP={rr:.2f}R"
+        )
+        return Signal(sig_type, self.symbol, entry, 0.0, reason, confidence, meta)
