@@ -1,9 +1,10 @@
 """Adaptive SMC MTF V8.0 indicator engine.
 
 Pipeline (closed candles only):
-  1H  Trend direction (EMA20/50 + HMA16 slope)
-  15M Market Structure + AMD
-  5M  Momentum quality + IFVG -> micro BOS -> pullback
+  1H  Trend direction (EMA8/13 + RSI14/SMARSI14)
+  15M Market Structure (HH/HL, LH/LL, BOS/CHOCH)
+  5M  Accumulation -> liquidity sweep -> distribution -> IFVG rejection
+      -> micro BOS -> pullback
   
   
 
@@ -142,14 +143,18 @@ def _pivots(values,kind,left=2,right=2):
 
 
 def _trend_1h(candles):
+    """1H directional filter: EMA8/13 alignment plus RSI(14) vs its SMA(14)."""
     c=_series(candles,"close",4)
-    if len(c)<55:return {"bias":"NEUTRAL","score":0.0}
-    e20=ema(c,20); e50=ema(c,50); h=_hma(c,16); span=min(3,len(c)-1)
-    lv=sum((c[-1]>e20[-1]>e50[-1],e20[-1]>e20[-1-span],h[-1]>h[-2]))
-    sv=sum((c[-1]<e20[-1]<e50[-1],e20[-1]<e20[-1-span],h[-1]<h[-2]))
-    bias="LONG" if lv>=2 and lv>sv else "SHORT" if sv>=2 and sv>lv else "NEUTRAL"
-    score=min(100.0,55+15*max(lv,sv)) if bias!="NEUTRAL" else 40+5*max(lv,sv)
-    return {"bias":bias,"score":score,"close":c[-1],"ema20":e20[-1],"ema50":e50[-1],"hma16":h[-1],"long_votes":lv,"short_votes":sv}
+    if len(c)<35:return {"bias":"NEUTRAL","score":0.0}
+    e8=ema(c,8); e13=ema(c,13); r=_rsi(c,14); rs=_sma(r,14)
+    long_ok=e8[-1]>e13[-1] and c[-1]>e8[-1] and r[-1]>50.0 and r[-1]>rs[-1]
+    short_ok=e8[-1]<e13[-1] and c[-1]<e8[-1] and r[-1]<50.0 and r[-1]<rs[-1]
+    bias="LONG" if long_ok else "SHORT" if short_ok else "NEUTRAL"
+    spread=abs(e8[-1]-e13[-1])/max(abs(c[-1]),1e-12)*10000.0
+    rsi_edge=abs(r[-1]-rs[-1])
+    score=min(100.0,60.0+min(spread,20.0)+min(rsi_edge,20.0)) if bias!="NEUTRAL" else 40.0
+    return {"bias":bias,"score":score,"close":c[-1],"ema8":e8[-1],"ema13":e13[-1],
+            "rsi14":r[-1],"smarsi14":rs[-1],"long_ok":long_ok,"short_ok":short_ok}
 
 
 def _structure_15m(candles):
@@ -164,7 +169,7 @@ def _structure_15m(candles):
     return {"state":state,"bias":bias,"last_swing_high":h2,"last_swing_low":l2,"bos_up":bos_up,"bos_down":bos_down,"choch_up":cu,"choch_down":cd,"allow_long":bias=="LONG" or cu,"allow_short":bias=="SHORT" or cd}
 
 
-def _amd_15m(candles):
+def _amd_5m(candles):
     o=_series(candles,"open",1); h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
     if len(c)<40:return {"phase":"WAIT","long_ready":False,"short_ready":False}
     _,atr=_atr(candles); a0,a1=len(c)-26,len(c)-7; hi=max(h[a0:a1]); lo=min(l[a0:a1]); width=hi-lo
@@ -192,14 +197,18 @@ def _ifvg_5m(candles,direction):
             if h[i]>=l[i-2]:continue
             zl,zh=h[i],l[i-2]; inv=next((j for j in range(i+1,len(c)) if c[j]>zh),None)
             if inv is None or inv>=len(c)-1:continue
-            rs=[j for j in range(max(inv+1,len(c)-8),len(c)) if l[j]<=zh+tol and c[j]>=zl]
+            # Fresh bullish rejection: trade back into the zone, then close above it.
+            rs=[j for j in range(max(inv+1,len(c)-8),len(c))
+                if l[j]<=zh+tol and c[j]>zh and c[j]>o[j]]
             if not rs:continue
             j=rs[-1]
         else:
             if l[i]<=h[i-2]:continue
             zl,zh=h[i-2],l[i]; inv=next((j for j in range(i+1,len(c)) if c[j]<zl),None)
             if inv is None or inv>=len(c)-1:continue
-            rs=[j for j in range(max(inv+1,len(c)-8),len(c)) if h[j]>=zl-tol and c[j]<=zh]
+            # Fresh bearish rejection: trade back into the zone, then close below it.
+            rs=[j for j in range(max(inv+1,len(c)-8),len(c))
+                if h[j]>=zl-tol and c[j]<zl and c[j]<o[j]]
             if not rs:continue
             j=rs[-1]
         candidates.append({"valid":True,"direction":direction,"zone_low":zl,"zone_high":zh,"fvg_index":i,"invert_index":inv,"retest_index":j,"age":len(c)-1-j,"atr":atr})
@@ -270,13 +279,13 @@ def _runner_trails(c5m, atr5):
 
 
 def compute(c5m,c15m=None,c1h=None):
-    """Build V8 signals using only closed 1H, 15M and 5M candles."""
+    """Build V8.1 signals using only closed 1H, 15M and 5M candles."""
     if c15m is None or c1h is None:return {}
     if len(c5m)<70 or len(c15m)<50 or len(c1h)<60:return {}
 
     trend=_trend_1h(c1h)
     structure=_structure_15m(c15m)
-    amd=_amd_15m(c15m)
+    amd=_amd_5m(c5m)
     il=_ifvg_5m(c5m,"LONG"); is_=_ifvg_5m(c5m,"SHORT")
     ml=_micro_confirm(c5m,"LONG",il); ms1=_micro_confirm(c5m,"SHORT",is_)
     ql=_momentum_quality(c5m,"LONG"); qs=_momentum_quality(c5m,"SHORT")
@@ -302,14 +311,14 @@ def compute(c5m,c15m=None,c1h=None):
         structural=max(float(amd["manipulation_high"]),float(micro["swing"]))
         sl=structural+.15*a5; cycle=amd.get("short_cycle_id","")
 
-    trigger=(f"1H {trend['bias']} → M15 {structure['state']} + AMD {amd['phase']} → "
-             f"M5 Q {quality.get('score',0):.0f} → IFVG → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
-    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_ENTRY_V8","open":o5[-1],"high":h5[-1],"low":l5[-1],
+    trigger=(f"1H EMA8/13 + RSI/SMARSI {trend['bias']} → M15 {structure['state']} "
+             f"BOS/CHOCH → M5 AMD {amd['phase']} → IFVG REJECTION → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
+    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_ENTRY_V8_1","open":o5[-1],"high":h5[-1],"low":l5[-1],
             "close":c5[-1],"volume":v5[-1],"atr5":a5,"m15_close":c15[-1],"m15_ema20":e15[-1],
             "trend_bias":trend.get("bias","NEUTRAL"),"trend_score":float(trend.get("score",0)),
             "trend":trend,"tss_bias":trend.get("bias","NEUTRAL"),"tss_score":float(trend.get("score",0)),
             "structure":structure.get("state","UNKNOWN"),"structure_bias":structure.get("bias","NEUTRAL"),
-            "m15":structure,"amd_phase":amd.get("phase","WAIT"),"amd":amd,
+            "m15":structure,"amd_timeframe":"5M","amd_phase":amd.get("phase","WAIT"),"amd":amd,
             "amd_cycle_id":cycle,"ifvg_long":il,"ifvg_short":is_,"micro_long":ml,"micro_short":ms1,
             "quality_long":ql,"quality_short":qs,"quality_score":float(quality.get("score",0) or 0),
             "quality_pass":bool(quality.get("pass")),"quality_veto":bool(quality.get("veto")),
