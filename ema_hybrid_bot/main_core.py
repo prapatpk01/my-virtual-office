@@ -272,6 +272,29 @@ class Bot(base.Bot):
         if changed:
             self._save_state()
 
+    async def _close_market(self, symbol: str, st: dict, why: str):
+        """Close a position and persist its PAPER result before clearing state."""
+        pos = st.get("pos") or {}
+        side = str(pos.get("side") or "").lower()
+        if side not in ("long", "short"):
+            return await super()._close_market(symbol, st, why)
+
+        close_side = "sell" if side == "long" else "buy"
+        amount = float(pos.get("amount") or 0.0)
+        if amount <= 0:
+            return await super()._close_market(symbol, st, why)
+
+        order = await self.client.create_order(
+            symbol, close_side, amount, pos_side=side, reduce_only=True
+        )
+        row = self._paper_trade_finalize(symbol, pos, order, str(why)) if self.cfg.paper else None
+        if self.cfg.paper:
+            await self._send_exit_alert(
+                symbol, pos, str(why), float(getattr(order, "avg_price", 0.0) or getattr(order, "price", 0.0) or pos.get("entry") or 0.0), row
+            )
+        self._save_state()
+        return await self._report_close(symbol, st, hint=why)
+
     async def _manage(self, symbol: str, st: dict):
         pos = st.get("pos") or {}
         side = str(pos.get("side") or "").lower()
