@@ -364,6 +364,18 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         self.arbiter = Arbiter()
         self._latest_analysis = {}
 
+    def cancel_pending_entry(self, reason: str = ""):
+        """Rollback the optimistic entry state when no order was opened."""
+        if not self._pending_entry:
+            return
+        self._open_position = None
+        self._pending_entry = False
+        self._entry_price = None
+        self._entry_sl = None
+        self._entry_tp = None
+        self._initial_risk = None
+        self._tp1_done = False
+
     def _structure_snapshot(self, candles):
         if len(candles) < 12:
             return {"direction": "neutral", "label": "INSUFFICIENT"}
