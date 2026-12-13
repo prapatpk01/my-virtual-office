@@ -166,6 +166,7 @@ def render_entry_chart(
     t1_pct: Optional[float] = None,
     t1_trim_pct: float = 0.40,
     t1_lock_pct: float = 0.003,
+    context_lines: Optional[list[str]] = None,
 ) -> Optional[str]:
     if not _CHARTS_AVAILABLE:
         logger.debug("mplfinance/matplotlib unavailable — skipping chart render")
@@ -506,6 +507,8 @@ def render_entry_chart(
             legend_lines.append(f"Macro: {macro_bias}")
         if indicator_status:
             legend_lines.append(indicator_status)
+        if context_lines:
+            legend_lines.extend(str(line) for line in context_lines if line)
 
         price_axis.text(
             0.01,
