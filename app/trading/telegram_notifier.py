@@ -100,21 +100,51 @@ class TelegramNotifier:
                 pass
 
     def notify_photo(self, photo_path: str, caption: str = ""):
-        """Fire-and-forget photo send (with optional caption) from any thread.
-        Falls back to a text-only message if the photo send fails."""
+        """Send a rendered chart with its entry caption; fall back to text if unavailable."""
         if not self._enabled:
+            logger.warning("Telegram photo skipped: notifier is disabled")
             return
-        if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._send_photo(photo_path, caption), self._loop)
-        else:
+        if not photo_path or not os.path.isfile(photo_path):
+            logger.warning("Telegram chart missing (%s); sending caption as text", photo_path)
+            self.notify(caption)
+            return
+
+        def _track(future):
             try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    loop.create_task(self._send_photo(photo_path, caption))
+                sent = future.result()
+                if sent:
+                    logger.info("Telegram chart photo sent successfully: %s", os.path.basename(photo_path))
                 else:
-                    loop.run_until_complete(self._send_photo(photo_path, caption))
+                    logger.warning("Telegram chart photo send returned false: %s", os.path.basename(photo_path))
+            except Exception as exc:
+                logger.warning("Telegram chart photo task failed for %s: %s",
+                               os.path.basename(photo_path), exc)
+
+        try:
+            if self._loop and self._loop.is_running():
+                future = asyncio.run_coroutine_threadsafe(
+                    self._send_photo(photo_path, caption), self._loop
+                )
+                future.add_done_callback(_track)
+                logger.info("Telegram chart photo queued: %s", os.path.basename(photo_path))
+                return
+
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                task = loop.create_task(self._send_photo(photo_path, caption))
+                task.add_done_callback(_track)
+                logger.info("Telegram chart photo queued: %s", os.path.basename(photo_path))
+            else:
+                sent = loop.run_until_complete(self._send_photo(photo_path, caption))
+                logger.info("Telegram chart photo %s: %s",
+                            "sent successfully" if sent else "send failed",
+                            os.path.basename(photo_path))
+        except Exception as exc:
+            logger.warning("Could not queue Telegram chart %s: %s", photo_path, exc)
+            try:
+                self.notify(caption)
             except Exception:
-                pass
+                logger.exception("Text fallback failed after chart queue error")
 
     def notify_signal(self, signal_dict: dict):
         sig_type = signal_dict.get("type", "hold")
@@ -444,6 +474,8 @@ class TelegramNotifier:
                             # Fall back to text-only so the alert isn't lost
                             await self._send(caption or "(chart failed to send)")
                             return False
+                        logger.info("Telegram sendPhoto accepted by Telegram for %s",
+                                    os.path.basename(photo_path))
                         return True
         except Exception as e:
             logger.warning("Telegram sendPhoto error: %s", e)
