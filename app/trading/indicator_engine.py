@@ -143,12 +143,12 @@ def _pivots(values,kind,left=2,right=2):
 
 
 def _trend_1h(candles):
-    """1H directional filter: EMA8/13 alignment plus RSI(14) vs its SMA(14)."""
+    """1H directional filter: EMA8/13 alignment, close vs EMA8, and RSI(14) vs SMARSI(14)."""
     c=_series(candles,"close",4)
     if len(c)<35:return {"bias":"NEUTRAL","score":0.0}
     e8=ema(c,8); e13=ema(c,13); r=_rsi(c,14); rs=_sma(r,14)
-    long_ok=e8[-1]>e13[-1] and c[-1]>e8[-1] and r[-1]>50.0 and r[-1]>rs[-1]
-    short_ok=e8[-1]<e13[-1] and c[-1]<e8[-1] and r[-1]<50.0 and r[-1]<rs[-1]
+    long_ok=e8[-1]>e13[-1] and c[-1]>e8[-1] and r[-1]>rs[-1]
+    short_ok=e8[-1]<e13[-1] and c[-1]<e8[-1] and r[-1]<rs[-1]
     bias="LONG" if long_ok else "SHORT" if short_ok else "NEUTRAL"
     spread=abs(e8[-1]-e13[-1])/max(abs(c[-1]),1e-12)*10000.0
     rsi_edge=abs(r[-1]-rs[-1])
