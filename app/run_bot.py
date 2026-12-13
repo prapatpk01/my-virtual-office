@@ -36,7 +36,7 @@ logging.basicConfig(
     stream=sys.stdout,
     force=True,
 )
-logger = logging.getLogger("adaptive_smc_v7")
+logger = logging.getLogger("adaptive_smc_v8")
 
 
 def env_bool(key: str, default: bool = False) -> bool:
@@ -127,7 +127,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
 
     if order_type.startswith("OPEN_"):
         return "\n".join([
-            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V7 {direction} — {symbol}",
+            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V8 {direction} — {symbol}",
             f"Mode: {mode} | Entry TF: M5 CLOSED",
             f"1H Trend: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
             f"M15 Structure: {payload.get('structure','-')}",
@@ -159,7 +159,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V7 Stats", "",
+        "📊 Adaptive SMC MTF V8 Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure + AMD → M5 Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
@@ -338,7 +338,7 @@ async def main() -> None:
                 url, data=urllib.parse.urlencode(fields).encode(), method="POST"
             )
         else:
-            boundary = "----AdaptiveSMCV7" + uuid.uuid4().hex
+            boundary = "----AdaptiveSMCV8" + uuid.uuid4().hex
             parts = []
             for key, value in fields.items():
                 parts += [
@@ -350,7 +350,7 @@ async def main() -> None:
                 image = handle.read()
             parts += [
                 f"--{boundary}\r\n".encode(),
-                b'Content-Disposition: form-data; name="photo"; filename="adaptive_smc_v7.png"\r\n',
+                b'Content-Disposition: form-data; name="photo"; filename="adaptive_smc_v8.png"\r\n',
                 b"Content-Type: image/png\r\n\r\n", image, b"\r\n",
                 f"--{boundary}--\r\n".encode(),
             ]
@@ -432,7 +432,7 @@ async def main() -> None:
         # Notify only after paper acceptance / live exchange execution succeeds.
         if telegram_enabled:
             if order_type.startswith("OPEN_"):
-                image_path = f"/tmp/adaptive_smc_v7_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+                image_path = f"/tmp/adaptive_smc_v8_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
                 if chart(latest_candles.get(str(payload.get("symbol")), []), payload, image_path):
                     queue.put_nowait({
                         "kind": "photo", "path": image_path,
@@ -485,7 +485,7 @@ async def main() -> None:
                     save_json(stats_meta_path, {"started_at": stats_started_at})
                     queue.put_nowait({
                         "kind": "text",
-                        "text": "♻️ Adaptive SMC V7 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
+                        "text": "♻️ Adaptive SMC V8 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
                     })
         except Exception as error:
             logger.warning("Telegram polling: %s", error)
