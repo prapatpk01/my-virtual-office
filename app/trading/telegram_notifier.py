@@ -152,7 +152,7 @@ class TelegramNotifier:
 
     def build_order_caption(self, symbol: str, side: str, amount: float,
                             price: float, strategy: str, paper: bool,
-                            sl: float = None, tp: float = None,
+                            sl: float = None, tp: float = None, tp1: float = None, tp1: float = None,
                             macro_score: float = None, macro_bias: str = None,
                             selected_strategy: str = None, strategy_confidence: float = None,
                             regime: str = None, direction: str = None,
@@ -170,14 +170,16 @@ class TelegramNotifier:
         lines.append(f"📍 Entry : `{price:,.4f}`")
         if sl:
             lines.append(f"🛑 SL : `{sl:,.4f}`  (`{(sl - price) / price * 100:+.2f}%`)")
-        # Target = the 0.8R trail trigger (locks SL to BE+0.5R), else the hard TP.
+        if tp1:
+            lines.append(f"🎯 TP1 : `{tp1:,.4f}`  (partial close / lock SL)")
+        # TP2 is the final hard target; TP1 is the partial target above.
         if sl and trail_trigger_r and trail_sl_r:
             r = abs(price - sl)
             tgt = price + trail_trigger_r * r if is_long else price - trail_trigger_r * r
             lines.append(f"🎯 Target : `{tgt:,.4f}`  (`{trail_trigger_r:.1f}R` → SL→BE+{trail_sl_r:.1f}R)")
         elif sl and tp:
             rr = abs(tp - price) / abs(price - sl) if abs(price - sl) > 0 else 0
-            lines.append(f"🎯 TP : `{tp:,.4f}`  (`{rr:.1f}R`)")
+            lines.append(f"🎯 TP2 : `{tp:,.4f}`  (`{rr:.1f}R`)")
         lines.append("🏁 Exit : trend flip (EMA cross-back / close past EMA)")
         # Size / margin / fee
         if notional is not None:
@@ -220,7 +222,7 @@ class TelegramNotifier:
         with the order details as caption; otherwise sends text only."""
         caption = self.build_order_caption(
             symbol, side, amount, price, strategy, paper,
-            sl=sl, tp=tp, macro_score=macro_score, macro_bias=macro_bias,
+            sl=sl, tp=tp, tp1=tp1, macro_score=macro_score, macro_bias=macro_bias,
             selected_strategy=selected_strategy, strategy_confidence=strategy_confidence,
             regime=regime, direction=direction, early_trend=early_trend,
             reason=reason, fee=fee, notional=notional, margin=margin,
