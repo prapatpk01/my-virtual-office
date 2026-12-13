@@ -1,14 +1,13 @@
-"""Adaptive SMC MTF V7.0 runner.
+"""Adaptive SMC MTF V8.0 runner.
 
 Closed-candle decision pipeline:
-  4H  TSS-style direction filter
-  15M Market Structure
-  5M  AMD (Accumulation -> Manipulation -> Distribution)
-  1M  IFVG precision execution
+  1H  Trend direction
+  15M Market Structure + AMD
+  5M  Momentum quality + IFVG -> micro BOS -> pullback/entry
 
-The loop polls every INTERVAL_SECONDS, but a new entry decision is evaluated only
-once per newly closed 1M candle. Higher-timeframe candle sets are cached and only
-refreshed when their own time bucket advances.
+No 1M market data is requested. Entry decisions are evaluated once per newly
+closed 5M candle; live price polling remains available for position management.
+Higher-timeframe candle sets are cached and refreshed on their own time buckets.
 """
 from __future__ import annotations
 
@@ -30,14 +29,14 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v7.0-2026-08-29"
+BUILD_ID = "adaptive-smc-v8.0-2026-12-13"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     stream=sys.stdout,
     force=True,
 )
-logger = logging.getLogger("adaptive_smc_v7")
+logger = logging.getLogger("adaptive_smc_v8")
 
 
 def env_bool(key: str, default: bool = False) -> bool:
@@ -128,12 +127,12 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
 
     if order_type.startswith("OPEN_"):
         return "\n".join([
-            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V7 {direction} — {symbol}",
-            f"Mode: {mode} | Execution: M1 CLOSED",
-            f"4H TSS: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
+            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V8 {direction} — {symbol}",
+            f"Mode: {mode} | Entry TF: M5 CLOSED",
+            f"1H Trend: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
             f"M15 Structure: {payload.get('structure','-')}",
             f"M5 AMD: {payload.get('amd_phase','-')}",
-            f"M1 IFVG: {float(payload.get('ifvg_low',0)):,.4f} – {float(payload.get('ifvg_high',0)):,.4f}",
+            f"M5 IFVG: {float(payload.get('ifvg_low',0)):,.4f} – {float(payload.get('ifvg_high',0)):,.4f}",
             f"Trigger: {payload.get('trigger', '-')}",
             "",
             f"Entry: {float(payload.get('entry',0)):,.4f}",
@@ -160,14 +159,14 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V7 Stats", "",
+        "📊 Adaptive SMC MTF V8 Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
-        "Pipeline: 4H TSS → M15 Structure → M5 AMD → M1 IFVG",
-        "Signals: CLOSED candles only · M1 execution cadence",
-        "4H: EMA20/50 + HMA16 trend-tunnel approximation",
+        "Pipeline: 1H Trend → M15 Structure + AMD → M5 Momentum + IFVG/BOS/Pullback",
+        "Signals: CLOSED candles only · M5 entry cadence",
+        "1H: EMA20/50 + HMA16 trend direction",
         "M15: HH/HL · LH/LL · BOS/CHOCH",
         "M5: Accumulation → liquidity sweep → Distribution",
-        "M1: inverted FVG + fresh retest/rejection",
+        "M5: inverted FVG + fresh retest/rejection + Micro BOS + Pullback",
         f"Risk: TP1 {TP1_R:g}R 50% → BE+{BE_LOCK_R:g}R · TP2 {TP2_R:g}R closes remaining",
         "Early runner exit: M15 CHOCH or opposite M5 distribution after TP1",
         f"Stats since: {started}", "",
@@ -193,7 +192,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
             f"SL    : {p.sl:,.4f}{' (LOCK)' if p.be_moved else ''}",
             f"TP1   : {p.tp1:,.4f} {'✅' if p.tp1_hit else ''}",
             f"TP2   : {p.tp2:,.4f} {'✅' if p.tp2_hit else ''}",
-            f"4H/M15/M5: {p.tss_bias or '-'} / {p.structure or '-'} / {p.amd_phase or '-'}",
+            f"1H/M15/M5: {p.tss_bias or '-'} / {p.structure or '-'} / {p.amd_phase or '-'}",
             f"IFVG  : {p.ifvg_low:,.4f} – {p.ifvg_high:,.4f}",
             f"Held  : {duration(time.time() - p.opened_at)}", "",
         ]
@@ -219,16 +218,16 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         "BY STRATEGY", "――――――――――――――――",
     ]
 
-    current_closed = [t for t in closed if t.get("style") == "SMC_MTF_V1"]
-    current_partials = [t for t in partials if t.get("style") == "SMC_MTF_V1"]
+    current_closed = [t for t in closed if t.get("style") in {"SMC_MTF_V1", "SMC_MTF_V2"}]
+    current_partials = [t for t in partials if t.get("style") in {"SMC_MTF_V1", "SMC_MTF_V2"}]
     current_wins = sum(float(t.get("pnl", 0)) > 0 for t in current_closed)
     current_wr = 100 * current_wins / len(current_closed) if current_closed else 0.0
     current_pnl = sum(float(t.get("pnl", 0)) for t in current_closed + current_partials)
-    lines.append(f"SMC_MTF_V1 {len(current_closed):>2} closes · {current_wr:.0f}%WR · ${current_pnl:+.2f}")
+    lines.append(f"SMC_MTF_V2 {len(current_closed):>2} closes · {current_wr:.0f}%WR · ${current_pnl:+.2f}")
 
-    old = [t for t in closed + partials if t.get("style") != "SMC_MTF_V1"]
+    old = [t for t in closed + partials if t.get("style") not in {"SMC_MTF_V1", "SMC_MTF_V2"}]
     if old:
-        old_closed = [t for t in closed if t.get("style") != "SMC_MTF_V1"]
+        old_closed = [t for t in closed if t.get("style") not in {"SMC_MTF_V1", "SMC_MTF_V2"}]
         old_pnl = sum(float(t.get("pnl", 0)) for t in old)
         lines += ["", f"PRESERVED/RECOVERED: {len(old_closed)} closes · ${old_pnl:+.2f}"]
 
@@ -244,7 +243,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
 
 
 def chart(candles, payload: dict, path: str) -> bool:
-    """M1 execution chart for Telegram. EMA20 is visual context only."""
+    """M5 entry chart for Telegram. EMA20 is visual context only."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -277,7 +276,7 @@ def chart(candles, payload: dict, path: str) -> bool:
         ))
         volume_axis.bar(idx, v, width=0.7, color=color)
 
-    axis.plot(e20, label="M1 EMA20 (visual)", linewidth=1.2)
+    axis.plot(e20, label="M5 EMA20 (visual)", linewidth=1.2)
     levels = (
         ("entry", "ENTRY"), ("sl", "SL"), ("tp1", "TP1"), ("tp2", "TP2"),
         ("ifvg_low", "IFVG LOW"), ("ifvg_high", "IFVG HIGH"),
@@ -297,8 +296,8 @@ def chart(candles, payload: dict, path: str) -> bool:
     axis.grid(alpha=0.2)
     volume_axis.grid(alpha=0.15)
     axis.set_title(
-        f"{payload.get('symbol')} {payload.get('direction')} | Adaptive SMC V7 | "
-        f"4H {payload.get('tss_bias')} · M15 {payload.get('structure')} · M5 {payload.get('amd_phase')}"
+        f"{payload.get('symbol')} {payload.get('direction')} | Adaptive SMC V8 | "
+        f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
     fig.tight_layout()
     fig.savefig(path, dpi=150)
@@ -339,7 +338,7 @@ async def main() -> None:
                 url, data=urllib.parse.urlencode(fields).encode(), method="POST"
             )
         else:
-            boundary = "----AdaptiveSMCV7" + uuid.uuid4().hex
+            boundary = "----AdaptiveSMCV8" + uuid.uuid4().hex
             parts = []
             for key, value in fields.items():
                 parts += [
@@ -351,7 +350,7 @@ async def main() -> None:
                 image = handle.read()
             parts += [
                 f"--{boundary}\r\n".encode(),
-                b'Content-Disposition: form-data; name="photo"; filename="adaptive_smc_v7.png"\r\n',
+                b'Content-Disposition: form-data; name="photo"; filename="adaptive_smc_v8.png"\r\n',
                 b"Content-Type: image/png\r\n\r\n", image, b"\r\n",
                 f"--{boundary}--\r\n".encode(),
             ]
@@ -433,7 +432,7 @@ async def main() -> None:
         # Notify only after paper acceptance / live exchange execution succeeds.
         if telegram_enabled:
             if order_type.startswith("OPEN_"):
-                image_path = f"/tmp/adaptive_smc_v7_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+                image_path = f"/tmp/adaptive_smc_v8_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
                 if chart(latest_candles.get(str(payload.get("symbol")), []), payload, image_path):
                     queue.put_nowait({
                         "kind": "photo", "path": image_path,
@@ -457,7 +456,7 @@ async def main() -> None:
     def record_event(event: dict | None) -> None:
         if not event:
             return
-        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v7"})
+        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8"})
         save_json(ledger_path, trades[-2000:])
 
     async def poll_commands():
@@ -486,7 +485,7 @@ async def main() -> None:
                     save_json(stats_meta_path, {"started_at": stats_started_at})
                     queue.put_nowait({
                         "kind": "text",
-                        "text": "♻️ Adaptive SMC V7 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
+                        "text": "♻️ Adaptive SMC V8 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
                     })
         except Exception as error:
             logger.warning("Telegram polling: %s", error)
@@ -572,17 +571,17 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V7 | build=%s | mode=%s | pipeline=4H>T15>T5>T1 | poll=%ss | telegram=%s",
+        "Adaptive SMC V8 | build=%s | mode=%s | pipeline=1H>T15>T5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
         "CONNECTED" if telegram_enabled else "DISABLED",
     )
 
     if telegram_enabled:
         queue.put_nowait({"kind": "text", "text": (
-            f"🤖 Adaptive SMC MTF V7 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
-            "Pipeline: 4H TSS-style → M15 Market Structure → M5 AMD → M1 IFVG\n"
-            "Signals use CLOSED candles only; execution is evaluated once per closed M1 candle.\n"
-            "No 1H hard gate. 4H chooses direction; M15 validates structure; M5 finds liquidity manipulation; M1 times entry.\n"
+            f"🤖 Adaptive SMC MTF V8 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
+            "Pipeline: 1H Trend → M15 Market Structure + AMD → M5 Momentum + IFVG/BOS/Pullback\n"
+            "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
+            "No 1M data or entry checks. 1H sets direction; M15 validates structure and AMD; M5 confirms momentum and times entry.\n"
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
@@ -594,7 +593,17 @@ async def main() -> None:
         for symbol, bot in bots.items():
             await reconcile_live_position(symbol, bot, 0.0)
 
-    last_1m_bar: dict[str, object] = {}
+    last_5m_bar: dict[str, object] = {}
+    # Routine Railway View Logs status is throttled; strategy checks run once per closed M5 candle.
+    last_status_log: dict[str, float] = {}
+    status_log_interval = max(60, int(os.getenv("STATUS_LOG_INTERVAL_SECONDS", "300")))
+
+    def log_status(symbol: str, message: str, *args) -> None:
+        now = time.monotonic()
+        if now - last_status_log.get(symbol, 0.0) >= status_log_interval:
+            logger.info(message, *args)
+            last_status_log[symbol] = now
+
     disabled: set[str] = set()
     tf_cache: dict[tuple[str, str], list] = {}
     tf_bucket: dict[tuple[str, str], int] = {}
@@ -614,8 +623,6 @@ async def main() -> None:
         old_last = timestamp(cached[-1]) if cached else None
         new_last = timestamp(closed[-1])
         tf_cache[key] = closed
-        # If the exchange has not published the just-closed candle yet, leave
-        # the old bucket marker so the next poll retries instead of staying stale.
         if cached is None or new_last != old_last:
             tf_bucket[key] = bucket
         return closed
@@ -629,60 +636,62 @@ async def main() -> None:
                 if symbol in disabled:
                     continue
                 try:
-                    raw_1m = await connector.fetch_ohlcv(symbol, "1m", 220)
-                    if len(raw_1m) < 80:
-                        logger.debug("[%s] M1 warmup %d/80", symbol, len(raw_1m))
+                    # M5 is the only execution/entry timeframe. No 1M candles are fetched.
+                    raw_5m = await connector.fetch_ohlcv(symbol, "5m", 180)
+                    if len(raw_5m) < 80:
+                        logger.debug("[%s] M5 warmup %d/80", symbol, len(raw_5m))
                         continue
-                    closed_1m = list(raw_1m[:-1])
-                    latest_candles[symbol] = closed_1m
-                    bar_ts = timestamp(closed_1m[-1])
-                    live_price = field(raw_1m[-1], "close", 4) or field(closed_1m[-1], "close", 4)
+                    closed_5m = list(raw_5m[:-1])
+                    if not closed_5m:
+                        continue
+                    latest_candles[symbol] = closed_5m
+                    bar_ts = timestamp(closed_5m[-1])
+                    live_price = field(raw_5m[-1], "close", 4) or field(closed_5m[-1], "close", 4)
                     prices[symbol] = live_price
                     bot = bots[symbol]
 
-                    # Exchange reconciliation precedes local price management so
-                    # an OKX-side SL/TP cannot leave a ghost local position.
+                    # Reconcile and manage existing positions on every poll, not only on a new M5 close.
                     reconciled = await reconcile_live_position(symbol, bot, live_price)
                     if reconciled and not bot.position_open:
                         continue
-
                     if bot.position_open and live_price:
                         event = bot.check_price(live_price)
                         if event:
                             record_event(event)
 
-                    # No duplicate decision on the same closed M1 candle.
-                    if bar_ts == last_1m_bar.get(symbol):
+                    # Entry and structure decisions are made once per newly closed M5 candle.
+                    if bar_ts == last_5m_bar.get(symbol):
                         continue
-                    last_1m_bar[symbol] = bar_ts
+                    last_5m_bar[symbol] = bar_ts
 
-                    closed_5m = await get_closed_cached(symbol, "5m", 140, 5 * 60)
                     closed_15m = await get_closed_cached(symbol, "15m", 140, 15 * 60)
-                    closed_4h = await get_closed_cached(symbol, "4h", 90, 4 * 60 * 60)
-                    indicators = compute(closed_1m, closed_5m, closed_15m, closed_4h)
+                    closed_1h = await get_closed_cached(symbol, "1h", 90, 60 * 60)
+                    indicators = compute(closed_5m, closed_15m, closed_1h)
                     if not indicators:
-                        logger.info(
-                            "[%s] WAIT MTF warmup | M1=%d M5=%d M15=%d H4=%d",
-                            symbol, len(closed_1m), len(closed_5m), len(closed_15m), len(closed_4h),
+                        log_status(
+                            symbol, "[%s] WAIT MTF warmup | M5=%d M15=%d H1=%d",
+                            symbol, len(closed_5m), len(closed_15m), len(closed_1h),
                         )
                         continue
 
                     if not bot.position_open:
                         base = symbol.split("/")[0].upper()
                         if base in {"XAU", "XAG"} and not fx_open(now_utc):
-                            logger.info("[%s] SLEEP_MODE FX closed", symbol)
+                            log_status(symbol, "[%s] SLEEP_MODE FX closed", symbol)
                             continue
                         if symbol in blocked_external:
                             logger.warning("[%s] WAIT external live position not safely adopted", symbol)
                             continue
                         if sum(int(item.position_open) for item in bots.values()) >= max_positions:
-                            logger.info("[%s] WAIT max positions", symbol)
+                            log_status(symbol, "[%s] WAIT max positions", symbol)
                             continue
 
                     event = bot.on_bar(indicators, price=live_price)
                     if event:
                         record_event(event)
-                    logger.info("[%s] %s", symbol, display_payload(event) if event else bot.last_signal)
+                        logger.info("[%s] %s", symbol, display_payload(event))
+                    else:
+                        log_status(symbol, "[%s] %s", symbol, bot.last_signal)
 
                 except ccxt.BadSymbol as error:
                     disabled.add(symbol)
@@ -694,7 +703,7 @@ async def main() -> None:
                     if telegram_enabled:
                         queue.put_nowait({
                             "kind": "text",
-                            "text": f"❌ Adaptive SMC V7 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
+                            "text": f"❌ Adaptive SMC V8 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
                         })
 
             try:
@@ -703,7 +712,7 @@ async def main() -> None:
                 pass
     finally:
         if telegram_enabled:
-            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive SMC MTF V7 stopped"})
+            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive SMC MTF V8 stopped"})
             try:
                 await asyncio.wait_for(queue.join(), timeout=5)
             except asyncio.TimeoutError:

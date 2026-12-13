@@ -1,11 +1,11 @@
-"""Adaptive SMC MTF V7.3 indicator engine.
+"""Adaptive SMC MTF V8.0 indicator engine.
 
 Pipeline (closed candles only):
-  4H  TSS-style direction (EMA20/50 + HMA16 slope)
-  15M Market Structure (HH/HL, LH/LL, BOS/CHOCH)
-  5M  AMD liquidity setup
-  5M/1M Momentum Quality (RSI/SMA, MACD histogram, ADX, Bollinger)
-  1M  IFVG -> micro BOS -> pullback/no-chase execution
+  1H  Trend direction (EMA20/50 + HMA16 slope)
+  15M Market Structure + AMD
+  5M  Momentum quality + IFVG -> micro BOS -> pullback
+  
+  
 
 KDJ is intentionally a veto only.  It is not another hard trigger.  This keeps
 V7.3 selective without returning to the over-filtered behaviour of older bots.
@@ -14,8 +14,8 @@ from __future__ import annotations
 from typing import Any, Dict, List
 import math
 
-ENGINE_SCHEMA = "adaptive-smc-mtf-v1"
-NO_CHASE_ATR1 = 0.50
+ENGINE_SCHEMA = "adaptive-smc-mtf-v2"
+NO_CHASE_ATR5 = 0.50
 BOS_ARM_BARS = 8
 RUNNER_ATR5_BUFFER = 0.12
 QUALITY_MIN = 65.0
@@ -141,7 +141,7 @@ def _pivots(values,kind,left=2,right=2):
     return out
 
 
-def _tss_4h(candles):
+def _trend_1h(candles):
     c=_series(candles,"close",4)
     if len(c)<55:return {"bias":"NEUTRAL","score":0.0}
     e20=ema(c,20); e50=ema(c,50); h=_hma(c,16); span=min(3,len(c)-1)
@@ -164,7 +164,7 @@ def _structure_15m(candles):
     return {"state":state,"bias":bias,"last_swing_high":h2,"last_swing_low":l2,"bos_up":bos_up,"bos_down":bos_down,"choch_up":cu,"choch_down":cd,"allow_long":bias=="LONG" or cu,"allow_short":bias=="SHORT" or cd}
 
 
-def _amd_5m(candles):
+def _amd_15m(candles):
     o=_series(candles,"open",1); h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
     if len(c)<40:return {"phase":"WAIT","long_ready":False,"short_ready":False}
     _,atr=_atr(candles); a0,a1=len(c)-26,len(c)-7; hi=max(h[a0:a1]); lo=min(l[a0:a1]); width=hi-lo
@@ -183,7 +183,7 @@ def _amd_5m(candles):
     return {"phase":phase,"long_ready":lr,"short_ready":sr,"accumulation_ok":ok,"range_high":hi,"range_low":lo,"manipulation_low":min(l[a1:]),"manipulation_high":max(h[a1:]),"atr":atr,"long_cycle_id":long_id,"short_cycle_id":short_id}
 
 
-def _ifvg_1m(candles,direction):
+def _ifvg_5m(candles,direction):
     o=_series(candles,"open",1); h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
     if len(c)<50:return {"valid":False,"direction":direction}
     _,atr=_atr(candles); tol=.12*atr; candidates=[]
@@ -216,32 +216,32 @@ def _micro_confirm(candles,direction,ifvg):
         level=ph[-1][1]; breaks=[i for i in range(ret+1,len(c)) if c[i]>level]
         if not breaks:return {"confirmed":False,"armed":False,"entry_ready":False,"direction":direction,"reason":"WAIT_BOS_UP","level":level}
         bi=breaks[0]; swing=min(l[max(start,ret-2):bi+1]); age=len(c)-1-bi; armed=age<=BOS_ARM_BARS
-        distance=max(0.0,c[-1]-float(ifvg["zone_high"])); near=distance<=NO_CHASE_ATR1*atr
-        retest_now=l[-1]<=float(ifvg["zone_high"])+NO_CHASE_ATR1*atr and c[-1]>=float(ifvg["zone_low"])
+        distance=max(0.0,c[-1]-float(ifvg["zone_high"])); near=distance<=NO_CHASE_ATR5*atr
+        retest_now=l[-1]<=float(ifvg["zone_high"])+NO_CHASE_ATR5*atr and c[-1]>=float(ifvg["zone_low"])
     else:
         if not pl:return {"confirmed":False,"armed":False,"entry_ready":False,"direction":direction,"reason":"NO_MICRO_LOW"}
         level=pl[-1][1]; breaks=[i for i in range(ret+1,len(c)) if c[i]<level]
         if not breaks:return {"confirmed":False,"armed":False,"entry_ready":False,"direction":direction,"reason":"WAIT_BOS_DOWN","level":level}
         bi=breaks[0]; swing=max(h[max(start,ret-2):bi+1]); age=len(c)-1-bi; armed=age<=BOS_ARM_BARS
-        distance=max(0.0,float(ifvg["zone_low"])-c[-1]); near=distance<=NO_CHASE_ATR1*atr
-        retest_now=h[-1]>=float(ifvg["zone_low"])-NO_CHASE_ATR1*atr and c[-1]<=float(ifvg["zone_high"])
+        distance=max(0.0,float(ifvg["zone_low"])-c[-1]); near=distance<=NO_CHASE_ATR5*atr
+        retest_now=h[-1]>=float(ifvg["zone_low"])-NO_CHASE_ATR5*atr and c[-1]<=float(ifvg["zone_high"])
     ready=armed and near and retest_now; reason="PULLBACK_READY" if ready else "WAIT_PULLBACK" if armed else "BOS_STALE"
     return {"confirmed":True,"armed":armed,"entry_ready":ready,"direction":direction,"reason":reason,"level":level,"break_index":bi,"break_age":age,"swing":swing,"distance_atr":distance/max(atr,1e-12)}
 
 
-def _momentum_quality(c1m,c5m,direction):
-    c1=_series(c1m,"close",4); c5=_series(c5m,"close",4)
-    r1=_rsi(c1); r5=_rsi(c5); rs1=_sma(r1,14); rs5=_sma(r5,14)
+def _momentum_quality(c5m,direction):
+    c5=_series(c5m,"close",4)
+    r5=_rsi(c5); rs5=_sma(r5,14)
     mh=_macd_hist(c5); adx=_adx(c5m); mid,up,lo,bw=_bollinger(c5); kdj=_kdj(c5m)
     long=direction=="LONG"; score=0.0; parts={}
 
-    # RSI/SMA = 35 points. M5 alignment is primary; fresh M1 alignment can rescue timing.
+    # RSI/SMA = 35 points, evaluated exclusively on closed M5 candles.
     rsi_ok=(r5[-1]>rs5[-1] and r5[-1]<70) if long else (r5[-1]<rs5[-1] and r5[-1]>30)
-    cross1=(r1[-1]>rs1[-1] and r1[-2]<=rs1[-2]) if long else (r1[-1]<rs1[-1] and r1[-2]>=rs1[-2])
-    m1_ok=(r1[-1]>rs1[-1] and r1[-1]<72) if long else (r1[-1]<rs1[-1] and r1[-1]>28)
-    rsi_points=35.0 if rsi_ok else 25.0 if (m1_ok or cross1) else 0.0; score+=rsi_points; parts["rsi_sma"]=rsi_points
+    rsi_soft=(r5[-1]>r5[-2]) if long else (r5[-1]<r5[-2])
+    rsi_points=35.0 if rsi_ok else 25.0 if rsi_soft else 0.0
+    score+=rsi_points; parts["rsi_sma"]=rsi_points
 
-    # MACD histogram slope = 25 points. Cross above/below zero is not required.
+    # MACD histogram slope = 25 points.
     macd_ok=(mh[-1]>mh[-2] and mh[-2]>=mh[-3]) if long else (mh[-1]<mh[-2] and mh[-2]<=mh[-3])
     macd_soft=(mh[-1]>mh[-2]) if long else (mh[-1]<mh[-2])
     macd_points=25.0 if macd_ok else 15.0 if macd_soft else 0.0; score+=macd_points; parts["macd_hist"]=macd_points
@@ -258,9 +258,9 @@ def _momentum_quality(c1m,c5m,direction):
     k,d,j=kdj[-1] if kdj else (50.0,50.0,50.0)
     veto=(long and k>90 and j>100) or ((not long) and k<10 and j<0)
     return {"score":score,"pass":score>=QUALITY_MIN and not veto,"veto":veto,"parts":parts,
-            "rsi1":r1[-1],"rsi1_sma":rs1[-1],"rsi5":r5[-1],"rsi5_sma":rs5[-1],
-            "macd_hist":mh[-1],"macd_hist_prev":mh[-2],"adx":adx_now,"bb_width":bw[-1],
-            "bb_mid":mid[-1],"bb_upper":up[-1],"bb_lower":lo[-1],"kdj_k":k,"kdj_d":d,"kdj_j":j}
+            "rsi5":r5[-1],"rsi5_sma":rs5[-1],"macd_hist":mh[-1],"macd_hist_prev":mh[-2],
+            "adx":adx_now,"bb_width":bw[-1],"bb_mid":mid[-1],"bb_upper":up[-1],
+            "bb_lower":lo[-1],"kdj_k":k,"kdj_d":d,"kdj_j":j}
 
 
 def _runner_trails(c5m, atr5):
@@ -269,37 +269,63 @@ def _runner_trails(c5m, atr5):
             (ph[-1][1]+RUNNER_ATR5_BUFFER*atr5) if ph else 0.0)
 
 
-def compute(c1m,c5m=None,c15m=None,c4h=None):
-    if c5m is None or c15m is None or c4h is None:return {}
-    if len(c1m)<70 or len(c5m)<50 or len(c15m)<50 or len(c4h)<60:return {}
-    tss=_tss_4h(c4h); ms=_structure_15m(c15m); amd=_amd_5m(c5m)
-    il=_ifvg_1m(c1m,"LONG"); is_=_ifvg_1m(c1m,"SHORT"); ml=_micro_confirm(c1m,"LONG",il); ms1=_micro_confirm(c1m,"SHORT",is_)
-    ql=_momentum_quality(c1m,c5m,"LONG"); qs=_momentum_quality(c1m,c5m,"SHORT")
-    c1=_series(c1m,"close",4); o1=_series(c1m,"open",1); h1=_series(c1m,"high",2); l1=_series(c1m,"low",3); v1=_series(c1m,"volume",5)
-    c15=_series(c15m,"close",4); e15=ema(c15,20); _,a1=_atr(c1m); _,a5=_atr(c5m); rtl,rts=_runner_trails(c5m,a5)
-    long_base=tss.get("bias")=="LONG" and ms.get("allow_long") and amd.get("long_ready") and il.get("valid") and ml.get("entry_ready")
-    short_base=tss.get("bias")=="SHORT" and ms.get("allow_short") and amd.get("short_ready") and is_.get("valid") and ms1.get("entry_ready")
-    long_sig=long_base and ql.get("pass"); short_sig=short_base and qs.get("pass")
-    d="LONG" if long_sig else "SHORT" if short_sig else "NONE"; chosen=il if d=="LONG" else is_ if d=="SHORT" else {}; micro=ml if d=="LONG" else ms1 if d=="SHORT" else {}; quality=ql if d=="LONG" else qs if d=="SHORT" else {}
+def compute(c5m,c15m=None,c1h=None):
+    """Build V8 signals using only closed 1H, 15M and 5M candles."""
+    if c15m is None or c1h is None:return {}
+    if len(c5m)<70 or len(c15m)<50 or len(c1h)<60:return {}
+
+    trend=_trend_1h(c1h)
+    structure=_structure_15m(c15m)
+    amd=_amd_15m(c15m)
+    il=_ifvg_5m(c5m,"LONG"); is_=_ifvg_5m(c5m,"SHORT")
+    ml=_micro_confirm(c5m,"LONG",il); ms1=_micro_confirm(c5m,"SHORT",is_)
+    ql=_momentum_quality(c5m,"LONG"); qs=_momentum_quality(c5m,"SHORT")
+
+    c5=_series(c5m,"close",4); o5=_series(c5m,"open",1); h5=_series(c5m,"high",2); l5=_series(c5m,"low",3); v5=_series(c5m,"volume",5)
+    c15=_series(c15m,"close",4); e15=ema(c15,20)
+    _,a5=_atr(c5m); rtl,rts=_runner_trails(c5m,a5)
+
+    long_base=(trend.get("bias")=="LONG" and structure.get("allow_long") and
+               amd.get("long_ready") and il.get("valid") and ml.get("entry_ready"))
+    short_base=(trend.get("bias")=="SHORT" and structure.get("allow_short") and
+                amd.get("short_ready") and is_.get("valid") and ms1.get("entry_ready"))
+    long_sig=bool(long_base and ql.get("pass")); short_sig=bool(short_base and qs.get("pass"))
+    d="LONG" if long_sig else "SHORT" if short_sig else "NONE"
+    chosen=il if d=="LONG" else is_ if d=="SHORT" else {}
+    micro=ml if d=="LONG" else ms1 if d=="SHORT" else {}
+    quality=ql if d=="LONG" else qs if d=="SHORT" else {}
     sl=0.0; cycle=""
     if d=="LONG":
-        structural=min(float(amd["manipulation_low"]),float(micro["swing"])); sl=structural-.15*a5; cycle=amd.get("long_cycle_id","")
+        structural=min(float(amd["manipulation_low"]),float(micro["swing"]))
+        sl=structural-.15*a5; cycle=amd.get("long_cycle_id","")
     elif d=="SHORT":
-        structural=max(float(amd["manipulation_high"]),float(micro["swing"])); sl=structural+.15*a5; cycle=amd.get("short_cycle_id","")
-    trigger=f"4H {tss['bias']} → M15 {ms['state']} → M5 {amd['phase']} → Q {quality.get('score',0):.0f} → M1 IFVG → MICRO BOS → PULLBACK {d}" if d!="NONE" else ""
-    return {"schema":ENGINE_SCHEMA,"timeframe":"1M_EXECUTION_V7_3","open":o1[-1],"high":h1[-1],"low":l1[-1],"close":c1[-1],"volume":v1[-1],"atr1":a1,"atr5":a5,
-            "m15_close":c15[-1],"m15_ema20":e15[-1],"tss_bias":tss.get("bias","NEUTRAL"),"tss_score":float(tss.get("score",0)),"tss":tss,
-            "structure":ms.get("state","UNKNOWN"),"structure_bias":ms.get("bias","NEUTRAL"),"m15":ms,"amd_phase":amd.get("phase","WAIT"),"amd":amd,
-            "amd_cycle_id":cycle,"ifvg_long":il,"ifvg_short":is_,"micro_long":ml,"micro_short":ms1,"quality_long":ql,"quality_short":qs,
-            "quality_score":float(quality.get("score",0) or 0),"quality_pass":bool(quality.get("pass")),"quality_veto":bool(quality.get("veto")),
-            "micro_confirmed":bool(micro.get("confirmed")),"micro_armed":bool(micro.get("armed")),"pullback_ready":bool(micro.get("entry_ready")),
-            "micro_level":float(micro.get("level",0) or 0),"micro_swing":float(micro.get("swing",0) or 0),"ifvg_valid":bool(chosen.get("valid")),
-            "ifvg_low":float(chosen.get("zone_low",0) or 0),"ifvg_high":float(chosen.get("zone_high",0) or 0),"manipulation_low":float(amd.get("manipulation_low",0) or 0),
-            "manipulation_high":float(amd.get("manipulation_high",0) or 0),"runner_trail_long":rtl,"runner_trail_short":rts,
-            "runner_momentum_long":bool(ql.get("score",0)>=65 and not ql.get("veto")),"runner_momentum_short":bool(qs.get("score",0)>=65 and not qs.get("veto")),
+        structural=max(float(amd["manipulation_high"]),float(micro["swing"]))
+        sl=structural+.15*a5; cycle=amd.get("short_cycle_id","")
+
+    trigger=(f"1H {trend['bias']} → M15 {structure['state']} + AMD {amd['phase']} → "
+             f"M5 Q {quality.get('score',0):.0f} → IFVG → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
+    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_ENTRY_V8","open":o5[-1],"high":h5[-1],"low":l5[-1],
+            "close":c5[-1],"volume":v5[-1],"atr5":a5,"m15_close":c15[-1],"m15_ema20":e15[-1],
+            "trend_bias":trend.get("bias","NEUTRAL"),"trend_score":float(trend.get("score",0)),
+            "trend":trend,"tss_bias":trend.get("bias","NEUTRAL"),"tss_score":float(trend.get("score",0)),
+            "structure":structure.get("state","UNKNOWN"),"structure_bias":structure.get("bias","NEUTRAL"),
+            "m15":structure,"amd_phase":amd.get("phase","WAIT"),"amd":amd,
+            "amd_cycle_id":cycle,"ifvg_long":il,"ifvg_short":is_,"micro_long":ml,"micro_short":ms1,
+            "quality_long":ql,"quality_short":qs,"quality_score":float(quality.get("score",0) or 0),
+            "quality_pass":bool(quality.get("pass")),"quality_veto":bool(quality.get("veto")),
+            "micro_confirmed":bool(micro.get("confirmed")),"micro_armed":bool(micro.get("armed")),
+            "pullback_ready":bool(micro.get("entry_ready")),"micro_level":float(micro.get("level",0) or 0),
+            "micro_swing":float(micro.get("swing",0) or 0),"ifvg_valid":bool(chosen.get("valid")),
+            "ifvg_low":float(chosen.get("zone_low",0) or 0),"ifvg_high":float(chosen.get("zone_high",0) or 0),
+            "manipulation_low":float(amd.get("manipulation_low",0) or 0),
+            "manipulation_high":float(amd.get("manipulation_high",0) or 0),
+            "runner_trail_long":rtl,"runner_trail_short":rts,
+            "runner_momentum_long":bool(ql.get("score",0)>=65 and not ql.get("veto")),
+            "runner_momentum_short":bool(qs.get("score",0)>=65 and not qs.get("veto")),
             "sl":sl,"long_signal":long_sig,"short_signal":short_sig,"direction":d,"trigger":trigger,
-            "runner_exit_long":bool(ms.get("choch_down")),"runner_exit_short":bool(ms.get("choch_up"))}
+            "runner_exit_long":bool(structure.get("choch_down")),
+            "runner_exit_short":bool(structure.get("choch_up"))}
 
 
 class IndicatorEngine:
-    def compute(self,c1m,c5m,c15m,c4h):return compute(c1m,c5m,c15m,c4h)
+    def compute(self,c5m,c15m,c1h):return compute(c5m,c15m,c1h)

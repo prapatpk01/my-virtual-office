@@ -1,9 +1,8 @@
-"""Adaptive SMC Execution Bot V7.3.
+"""Adaptive SMC Execution Bot V8.0.
 
-Entry: 4H TSS -> M15 structure -> M5 AMD -> momentum quality ->
-       M1 IFVG -> micro BOS -> pullback/no-chase.
+Entry: 1H trend -> M15 structure + AMD -> M5 momentum -> IFVG -> micro BOS -> pullback/no-chase.
 
-V7.3 keeps the V7.2 liquidity/structure architecture and adds:
+V8.0 keeps the V7.2 liquidity/structure architecture and adds:
 - weighted quality score (RSI/SMA, MACD histogram slope, ADX, Bollinger),
 - KDJ exhaustion veto,
 - per-symbol loss adaptation without globally suppressing other symbols,
@@ -19,18 +18,18 @@ import os
 import sys
 import time
 
-TP1_R = float(os.getenv("SMC_TP1_R", "1.0"))
-TP2_R = float(os.getenv("SMC_TP2_R", "2.0"))
+TP1_R = float(os.getenv("SMC_TP1_R", "1.12"))
+TP2_R = float(os.getenv("SMC_TP2_R", "1.68"))
 BE_LOCK_R = float(os.getenv("SMC_BE_LOCK_R", "0.10"))
 RISK_USDT = float(os.getenv("MOM_RISK_USDT", "5.0"))
 MIN_SL_PCT = float(os.getenv("SMC_MIN_SL_PCT", "0.0025"))
 MAX_SL_PCT = float(os.getenv("SMC_MAX_SL_PCT", "0.030"))
-COOLDOWN_BARS = int(os.getenv("SMC_COOLDOWN_1M_BARS", "5"))
+COOLDOWN_BARS = int(os.getenv("SMC_COOLDOWN_5M_BARS", "1"))
 BASE_QUALITY = float(os.getenv("SMC_QUALITY_MIN", "65"))
 LOSS_QUALITY = float(os.getenv("SMC_LOSS_QUALITY_MIN", "80"))
 LOSS_PAUSE_MIN = int(os.getenv("SMC_3LOSS_PAUSE_MIN", "45"))
 STRONG_RUNNER_FLOOR_R = float(os.getenv("SMC_STRONG_RUNNER_FLOOR_R", "0.25"))
-SUPPORTED_SCHEMAS = {"adaptive-smc-mtf-v1"}
+SUPPORTED_SCHEMAS = {"adaptive-smc-mtf-v2"}
 
 
 @dataclass
@@ -92,9 +91,9 @@ class TradingBot:
         try:
             runner = sys.modules.get("run_bot") or sys.modules.get("__main__")
             if runner is not None and hasattr(runner, "logger"):
-                runner.logger = logging.getLogger("adaptive_smc_v7_3")
+                runner.logger = logging.getLogger("adaptive_smc_v8_0")
             if runner is not None and hasattr(runner, "BUILD_ID"):
-                runner.BUILD_ID = "adaptive-smc-v7.3-2026-09-07"
+                runner.BUILD_ID = "adaptive-smc-v8.0-2026-12-13"
         except Exception:
             pass
 
@@ -110,12 +109,12 @@ class TradingBot:
             if position_raw:
                 allowed = {field.name for field in fields(Position)}
                 self.position = Position(**{k:v for k,v in position_raw.items() if k in allowed})
-            self.cooldown_remaining = int(raw.get("cooldown_remaining", 0))
+            self.cooldown_remaining = min(COOLDOWN_BARS, max(0, int(raw.get("cooldown_remaining", 0))))
             self.blocked_amd_cycle_id = str(raw.get("blocked_amd_cycle_id", "") or "")
             self.recent_outcomes = [str(x) for x in raw.get("recent_outcomes", [])][-3:]
             self.symbol_pause_until = float(raw.get("symbol_pause_until", 0.0) or 0.0)
         except Exception as exc:
-            logging.getLogger("adaptive_smc_v7_3").warning("state load failed: %s", exc)
+            logging.getLogger("adaptive_smc_v8_0").warning("state load failed: %s", exc)
             self.position = None; self.cooldown_remaining = 0; self.blocked_amd_cycle_id = ""
             self.recent_outcomes = []; self.symbol_pause_until = 0.0
 
@@ -143,17 +142,18 @@ class TradingBot:
 
     def _debug(self, i: Dict, reason: str) -> str:
         s=self.symbol.split("/")[0]
-        if reason=="COOLDOWN": return f"SMC V7.3 · {s} · COOLDOWN {self.cooldown_remaining}x1M · WAIT"
-        if reason=="REARM": return f"SMC V7.3 · {s} · WAIT NEW AMD CYCLE"
-        if reason=="PAUSE": return f"SMC V7.3 · {s} · 3-LOSS PAUSE · WAIT"
+        if reason=="COOLDOWN": return f"SMC V8.0 · {s} · COOLDOWN {self.cooldown_remaining}x5M · WAIT"
+        if reason=="REARM": return f"SMC V8.0 · {s} · WAIT NEW AMD CYCLE"
+        if reason=="PAUSE": return f"SMC V8.0 · {s} · 3-LOSS PAUSE · WAIT"
         tss=str(i.get("tss_bias","NEUTRAL")); st=str(i.get("structure","UNKNOWN")); amd=str(i.get("amd_phase","WAIT"))
         ml=i.get("micro_long") or {}; ms=i.get("micro_short") or {}; ql=i.get("quality_long") or {}; qs=i.get("quality_short") or {}
-        return (f"SMC V7.3 · {s} · 4H={tss} · M15={st} · M5={amd} · "
+        return (f"SMC V8.0 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
                 f"Q L={float(ql.get('score',0)):.0f}/S={float(qs.get('score',0)):.0f} · "
                 f"PB L={int(bool(ml.get('entry_ready')))}/S={int(bool(ms.get('entry_ready')))} · WAIT")
 
     def _build(self, i: Dict, direction: str, trigger: str, live_price: float):
-        q=float((i.get("quality_long") if direction=="LONG" else i.get("quality_short") or {}).get("score",0) if isinstance((i.get("quality_long") if direction=="LONG" else i.get("quality_short")),dict) else i.get("quality_score",0))
+        quality_data=i.get("quality_long") if direction=="LONG" else i.get("quality_short")
+        q=float(quality_data.get("score",0) if isinstance(quality_data,dict) else i.get("quality_score",0))
         required=self._required_quality()
         if q < required:
             self.counts["quality"] += 1; self.last_signal=f"WAIT QUALITY {q:.0f} < {required:.0f}"; return None
@@ -175,17 +175,17 @@ class TradingBot:
         tp2=entry+TP2_R*risk if direction=="LONG" else entry-TP2_R*risk
         size=min(self.risk_usdt/max(risk,1e-12),(self.margin_usdt*self.leverage)/max(entry,1e-12))
         if size<=0:return None
-        quality=(i.get("quality_long") if direction=="LONG" else i.get("quality_short")) or {}
-        return {"direction":direction,"style":"SMC_MTF_V1","strategy":"adaptive_smc_mtf_v7_3","trigger":trigger,
+        quality=quality_data or {}
+        return {"direction":direction,"style":"SMC_MTF_V2","strategy":"adaptive_smc_mtf_v8_0","trigger":trigger,
                 "entry":entry,"sl":raw_sl,"tp":tp2,"tp1":tp1,"tp2":tp2,"size":size,
                 "risk_usdt":size*risk,"sl_pct":100*sl_pct,"tss_bias":str(i.get("tss_bias","")),
                 "tss_score":float(i.get("tss_score",0)),"structure":str(i.get("structure","")),
                 "structure_bias":str(i.get("structure_bias","")),"amd_phase":str(i.get("amd_phase","")),
                 "amd_cycle_id":str(i.get("amd_cycle_id","") or ""),"ifvg_low":float(i.get("ifvg_low",0)),
                 "ifvg_high":float(i.get("ifvg_high",0)),"manipulation_low":float(i.get("manipulation_low",0)),
-                "manipulation_high":float(i.get("manipulation_high",0)),"atr1":float(i.get("atr1",0)),
+                "manipulation_high":float(i.get("manipulation_high",0)),"atr5":float(i.get("atr5",0)),
                 "quality_score":q,"quality_required":required,"quality_parts":quality.get("parts",{}),
-                "rsi1":float(quality.get("rsi1",50)),"rsi5":float(quality.get("rsi5",50)),
+                "rsi5":float(quality.get("rsi5",50)),
                 "macd_hist":float(quality.get("macd_hist",0)),"adx5":float(quality.get("adx",0)),
                 "kdj_k":float(quality.get("kdj_k",50)),"kdj_j":float(quality.get("kdj_j",50))}
 
@@ -230,7 +230,7 @@ class TradingBot:
         p=self.position
         if not p or not p.sl_algo_id or not self.execution_callback:return
         try:self.execution_callback("AMEND_SL",{"symbol":self.symbol,"direction":p.direction,"sl_algo_id":p.sl_algo_id,"new_sl":float(new_sl)})
-        except Exception as exc:logging.getLogger("adaptive_smc_v7_3").warning("[%s] exchange SL amend failed %.4f: %s",self.symbol,new_sl,exc)
+        except Exception as exc:logging.getLogger("adaptive_smc_v8_0").warning("[%s] exchange SL amend failed %.4f: %s",self.symbol,new_sl,exc)
 
     def check_price(self,price:float,i:Optional[Dict]=None):
         p=self.position
@@ -284,7 +284,7 @@ class TradingBot:
     def _manage_runner(self,i:Dict,live_price:float):
         p=self.position
         if not p or not p.runner_active:return None
-        if p.style=="SMC_MTF_V1":
+        if p.style in {"SMC_MTF_V1","SMC_MTF_V2"}:
             trail=float(i.get("runner_trail_long" if p.direction=="LONG" else "runner_trail_short",0) or 0)
             if trail>0:
                 better=(p.direction=="LONG" and trail>p.sl and trail<live_price) or (p.direction=="SHORT" and trail<p.sl and trail>live_price)
@@ -323,17 +323,17 @@ class TradingBot:
             self.counts["rearm"]+=1; self.last_signal=self._debug(i,"REARM"); return None
         if cycle and self.blocked_amd_cycle_id and cycle!=self.blocked_amd_cycle_id:
             self.blocked_amd_cycle_id=""; self.save_state()
-        trigger=str(i.get("trigger") or "4H → M15 → M5 → QUALITY → M1 IFVG → BOS → PULLBACK")
+        trigger=str(i.get("trigger") or "1H → M15 STRUCTURE+AMD → 5M MOMENTUM → IFVG → BOS → PULLBACK")
         payload=self._build(i,direction,trigger,live_price)
         if not payload:
-            if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V7.3 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
+            if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V8.0 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
             return None
         payload["symbol"]=self.symbol; result=self.execution_callback("OPEN_"+direction,payload) if self.execution_callback else None
         actual_size=payload["size"]
         if isinstance(result,dict):actual_size=float(result.get("_filled_coins") or actual_size)
         self.position=Position(direction=direction,entry=payload["entry"],sl=payload["sl"],initial_sl=payload["sl"],tp=payload["tp2"],
                                tp1=payload["tp1"],tp2=payload["tp2"],size=actual_size,initial_size=actual_size,strategy=payload["strategy"],
-                               trigger=payload["trigger"],opened_at=time.time(),style="SMC_MTF_V1",tss_bias=payload["tss_bias"],
+                               trigger=payload["trigger"],opened_at=time.time(),style="SMC_MTF_V2",tss_bias=payload["tss_bias"],
                                structure=payload["structure"],amd_phase=payload["amd_phase"],ifvg_low=payload["ifvg_low"],ifvg_high=payload["ifvg_high"],
                                manipulation_low=payload["manipulation_low"],manipulation_high=payload["manipulation_high"],amd_cycle_id=payload["amd_cycle_id"],
                                quality_score=payload["quality_score"],sl_algo_id=(str(result.get("_sl_algo_id") or "") if isinstance(result,dict) else ""))
