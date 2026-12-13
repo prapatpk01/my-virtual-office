@@ -27,6 +27,7 @@ from trading.bot import TradingBot, TradeRecord
 from trading.telegram_notifier import TelegramNotifier
 from trading import signal_state as signal_state_module
 from trading.strategies.sentinel_v9_strategy import SentinelV9Strategy
+from trading.strategies.independent_multi_strategy import IndependentMultiStrategy
 
 logger = logging.getLogger("run_strategy_router")
 
@@ -57,8 +58,8 @@ def _build_config() -> dict:
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
     os.environ["CANDLE_TF"] = "15m"
     logger.warning(
-        "[PRODUCTION CONFIG] Sentinel V%s ROLLBACK | symbols=%s | scan=%ss closed-bars-only | "
-        "15M scored PB/LQ/BO/REV | mins PB6 LQ6 BOdirect7 BOretest6.5 REV7.5 | "
+        "[PRODUCTION CONFIG] Independent Multi-Strategy v%s | symbols=%s | scan=%ss closed-bars-only | "
+        "4 independent modules: TREND/RANGE/BREAKOUT/SMC-ICT | Arbiter conflict-aware | "
         "5M execution ADX>=12 CHOP<64 ATRx>=0.65 | anti-chase<=0.30ATR | "
         "SL structure+0.18ATR min0.90 max1.80ATR natural-risk>=0.40%% | "
         "TP1=1R close50%% lock+0.15R | TP2 dynamic1.5-2.5R fallback2R",
@@ -68,7 +69,7 @@ def _build_config() -> dict:
 
 
 def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strategy]:
-    strategies = [SentinelV9Strategy(symbol) for symbol in symbols]
+    strategies = [IndependentMultiStrategy(symbol) for symbol in symbols]
     if not strategies:
         raise RuntimeError("SENTINEL_SYMBOLS/SIMPLE_PRECISION_SYMBOLS/SYMBOLS is empty")
     return strategies
@@ -85,7 +86,7 @@ def _context_from_v9_meta(meta: dict) -> dict:
     a = meta.get("analysis_15m") or {}
     s = meta.get("setup_5m") or {}
     return {
-        "entry_engine": "V9_SETUP_ENGINE+5M_EXECUTION",
+        "entry_engine": "INDEPENDENT_MULTI_STRATEGY+ARBITER",
         "setup_engine": str(meta.get("setup_family") or a.get("selected_setup") or "UNKNOWN"),
         "execution_engine": str(meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
         "setup_score": meta.get("setup_score") if meta.get("setup_score") is not None else a.get("selected_score"),
@@ -105,7 +106,7 @@ def _context_lines(ctx: dict) -> list[str]:
         except (TypeError, ValueError):
             pass
     return [
-        f"🧩 V9 Setup Engine : `{setup}`",
+        f"🧩 Selected Strategy Module : `{setup}`",
         f"⚡ 5M Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
     ]
 
@@ -364,7 +365,7 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
             "🛑 SL : 5M structure + 0.18 ATR (0.90–1.80 ATR; natural risk ≥0.40%)\n"
             "🎯 TP1 : +1.0R close 50% → runner SL +0.15R\n"
             "🎯 TP2 : dynamic 1.5–2.5R from 15M structure/Fib; fallback 2R\n"
-            "🏁 Early exit : confirmed opposite qualified 15M scored setup",
+            "🏁 Exit : existing closed-bar technical exit + hard SL/TP lifecycle",
         )
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         if ctx:
@@ -426,7 +427,7 @@ def _sentinel_render_stats(self, s: dict) -> str:
     groups = s.get("v9_engine_stats") or {}
     if not groups:
         return text
-    lines = [text, "", "—" * 16, "V9 · BY SETUP ENGINE", "—" * 16]
+    lines = [text, "", "—" * 16, "MULTI-STRATEGY · BY MODULE", "—" * 16]
     for name, d in sorted(groups.items(), key=lambda kv: -kv[1].get("total_r", 0.0)):
         sign = "+" if d.get("pnl_usd", 0.0) >= 0 else "-"
         lines.append(
@@ -528,8 +529,8 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.warning(
-    "[PRODUCTION] Sentinel V%s restored | V10.x retained for rollback/comparison | "
-    "15M PB/LQ/BO/REV score -> 5M PA | TG OPEN/TP1/TP2/SL/CLOSE enabled | "
+    "[PRODUCTION] Independent Multi-Strategy v%s active | legacy Sentinel modules retained for rollback | "
+    "4 independent modules -> Arbiter -> existing execution/risk/position lifecycle | TG OPEN/TP1/TP2/SL/CLOSE enabled | "
     "existing older/V10 positions mapped to V9 lifecycle manager",
     SentinelV9Strategy.VERSION,
 )
