@@ -159,11 +159,11 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V8 Stats", "",
+        "📊 Adaptive SMC MTF V8.1 Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
-        "Pipeline: 1H Trend → M15 Structure + AMD → M5 Momentum + IFVG/BOS/Pullback",
+        "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
-        "1H: EMA20/50 + HMA16 trend direction",
+        "1H: EMA8/13 + RSI14/SMARSI14 (LONG: EMA8>EMA13, close>EMA8, RSI>SMARSI | SHORT: EMA8<EMA13, close<EMA8, RSI<SMARSI)",
         "M15: HH/HL · LH/LL · BOS/CHOCH",
         "M5: Accumulation → liquidity sweep → Distribution",
         "M5: inverted FVG + fresh retest/rejection + Micro BOS + Pullback",
@@ -579,9 +579,9 @@ async def main() -> None:
     if telegram_enabled:
         queue.put_nowait({"kind": "text", "text": (
             f"🤖 Adaptive SMC MTF V8 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
-            "Pipeline: 1H Trend → M15 Market Structure + AMD → M5 Momentum + IFVG/BOS/Pullback\n"
+            "Pipeline: 1H Trend → M15 Market Structure → M5 AMD + Momentum + IFVG/BOS/Pullback\n"
             "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
-            "No 1M data or entry checks. 1H sets direction; M15 validates structure and AMD; M5 confirms momentum and times entry.\n"
+            "No 1M data or entry checks. 1H sets direction; M15 validates structure; M5 confirms AMD and momentum and times entry.\n"
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
