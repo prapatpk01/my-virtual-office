@@ -219,7 +219,7 @@ class SMCICTStrategyModule(_Module):
             # Bearish FVG becomes support after close above its upper edge.
             bear_gap_low, bear_gap_high = hi[i], lo[i-2]
             if bear_gap_high > bear_gap_low and cl[i+1] > bear_gap_high:
-                bullish_ifvg = (
+                bullish_ifvg = bullish_ifvg or (
                     long_sweep and lo[-1] <= bear_gap_high + 0.12 * atr
                     and cl[-1] > bear_gap_high and cl[-1] > op[-1]
                     and cl[-1] > max(hi[-5:-1])
@@ -227,7 +227,7 @@ class SMCICTStrategyModule(_Module):
             # Bullish FVG becomes resistance after close below its lower edge.
             bull_gap_low, bull_gap_high = hi[i-2], lo[i]
             if bull_gap_high > bull_gap_low and cl[i+1] < bull_gap_low:
-                bearish_ifvg = (
+                bearish_ifvg = bearish_ifvg or (
                     short_sweep and hi[-1] >= bull_gap_low - 0.12 * atr
                     and cl[-1] < bull_gap_low and cl[-1] < op[-1]
                     and cl[-1] < min(lo[-5:-1])
