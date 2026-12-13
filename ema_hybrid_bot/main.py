@@ -441,7 +441,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"XAU/XAG same-direction guard: `{'ON' if self.METAL_CORR_GUARD else 'OFF'}`\n"
                 "Telegram: Entry + Setup A/B/C/D/E + TP1 + TP2/SL/TP1_LOCK alerts\n"
                 "Entry delivery: guaranteed photo → text fallback → recovery alert if post-order delivery is missing\n"
-                "PAPER entries: `24/7` | LIVE entries: `24/5` | Open positions managed: `24/7`"
+                "Crypto entries: `24/7` | XAU/XAG/CL entries: `24/5` (4h Sunday pre-open) | Open positions managed: `24/7`"
             )
 
         _LOG.info(
