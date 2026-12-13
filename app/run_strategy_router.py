@@ -154,6 +154,60 @@ _LAST_SENTINEL_SCAN: dict[str, dict] = {}
 
 def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
     meta = getattr(signal, "metadata", None) or {}
+
+    # Independent Multi-Strategy has its own diagnostics. Do not route it
+    # through the legacy V9 formatter merely because it retains the V9 key.
+    if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY":
+        a = meta.get("analysis_15m") or {}
+        h1 = a.get("htf_1h") or {}
+        modules = a.get("module_status") or {}
+        module_line = " ".join(
+            f"{name}={modules.get(name, 'NOT_EVALUATED')}"
+            for name in ("TREND", "RANGE", "BREAKOUT", "SMC_ICT")
+        )
+        arb = a.get("arbiter") or {}
+        scores = arb.get("scores") or {}
+        selected = meta.get("selected_strategy") or a.get("selected_setup") or "-"
+        score = meta.get("setup_score")
+        if score is None:
+            score = a.get("selected_score")
+        score_text = "-" if score is None else f"{float(score):.2f}"
+        rsi = h1.get("rsi")
+        smarsi = h1.get("smarsi")
+        h1_text = (
+            f"1H={h1.get('bias', 'WARMUP')} EMA8/13="
+            f"{_fmt_diag(h1.get('ema8'))}/{_fmt_diag(h1.get('ema13'))} "
+            f"RSI/SMARSI={_fmt_diag(rsi)}/{_fmt_diag(s m a r s i)}"
+        )
+        # Keep the formatter defensive: malformed diagnostics must never
+        # interrupt the scan loop.
+        h1_text = (
+            f"1H={h1.get('bias', 'WARMUP')} "
+            f"EMA8/13={_fmt_diag(h1.get('ema8'))}/{_fmt_diag(h1.get('ema13'))} "
+            f"RSI/SMARSI={_fmt_diag(rsi)}/{_fmt_diag(smarsi)}"
+        )
+        cand = a.get("module_candidates") or []
+        cand_text = ",".join(
+            f"{c.get('module')}:{str(c.get('direction','?')).upper()}:"
+            f"{float(c.get('confidence', 0)):.2f}/{c.get('setup','-')}"
+            for c in cand
+        ) or "none"
+        reason = str(getattr(signal, "reason", "") or meta.get("hold_reason") or "-")
+        logging.getLogger("trading_bot").info(
+            "[SCAN INDEPENDENT MULTI-STRATEGY] %s px=%.4f sig=%s | %s | "
+            "15M structure=%s | modules[%s] | candidates=%s | "
+            "Arbiter=%s L/S=%.3f/%.3f threshold=%.2f | selected=%s score=%s | "
+            "state=%s | %s",
+            symbol, price, getattr(getattr(signal, "type", None), "value", "hold").upper(),
+            h1_text, a.get("structure", "WARMUP"), module_line, cand_text,
+            a.get("arbiter_reason", arb.get("reason", "NOT_EVALUATED")),
+            float(scores.get("long", 0.0) or 0.0), float(scores.get("short", 0.0) or 0.0),
+            float(a.get("score_threshold", 0.0) or 0.0), selected, score_text,
+            meta.get("hold_reason", "SIGNAL_SELECTED" if selected != "-" else "HOLD"),
+            reason[:180],
+        )
+        return
+
     if meta.get("strategy") != "SENTINEL_V9":
         return _ORIGINAL_LOG_SCAN(self, symbol, strategy_name, price, signal)
 
@@ -188,6 +242,13 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         "Y" if s.get("strict_mode") else "N", view.get("tp2_r_dynamic", "-"), view.get("tp2_source", "-"),
         ",".join(blocks) or "none", reason, repeat_tag,
     )
+
+
+def _fmt_diag(value):
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return "-"
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +492,20 @@ def _sentinel_render_stats(self, s: dict) -> str:
     return "\n".join(lines)
 
 
+# Human-facing startup name; keep strategy.name unchanged for position keys.
+_ORIGINAL_NOTIFY_BOT_STARTED = TelegramNotifier.notify_bot_started
+
+
+def _multi_notify_bot_started(self, paper: bool, strategies: list[str], symbols: list[str]):
+    display = [
+        re.sub(r"^SentinelV9\\((.*)\\)$", r"IndependentMultiStrategy(\\1)", str(name))
+        for name in strategies
+    ]
+    return _ORIGINAL_NOTIFY_BOT_STARTED(self, paper, display, symbols)
+
+
+
+
 # ---------------------------------------------------------------------------
 # Exit labels.
 # ---------------------------------------------------------------------------
@@ -514,6 +589,7 @@ TradingBot._log_scan = _sentinel_log_scan
 TradingBot._resolve_strategy_inst = _sentinel_resolve_strategy
 TradingBot._execute_signal = _sentinel_execute_signal
 TradingBot._tick = _sentinel_tick_hard_stop_first
+TelegramNotifier.notify_bot_started = _multi_notify_bot_started
 TelegramNotifier.build_order_caption = _sentinel_build_order_caption
 TelegramNotifier.notify = _sentinel_notify
 TelegramNotifier.notify_trade_closed = _sentinel_notify_trade_closed
