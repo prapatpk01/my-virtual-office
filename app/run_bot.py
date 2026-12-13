@@ -29,7 +29,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.0-2026-12-13"
+BUILD_ID = "adaptive-smc-v8.2-2026-12-13"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -159,7 +159,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V8.1 Stats", "",
+        "📊 Adaptive SMC MTF V8.2 Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
@@ -287,16 +287,17 @@ def chart(candles, payload: dict, path: str) -> bool:
         if value:
             axis.axhline(value, linestyle="--", linewidth=1.0, label=f"{label} {value:,.4f}")
     entry = float(payload.get("entry", 0))
-    axis.scatter(
-        len(rows) - 1, entry,
-        marker="^" if payload.get("direction") == "LONG" else "v",
-        s=120, zorder=6, label="ENTRY",
-    )
+    if entry > 0:
+        axis.scatter(
+            len(rows) - 1, entry,
+            marker="^" if payload.get("direction") == "LONG" else "v",
+            s=120, zorder=6, label="ENTRY",
+        )
     axis.legend(loc="best", fontsize=7)
     axis.grid(alpha=0.2)
     volume_axis.grid(alpha=0.15)
     axis.set_title(
-        f"{payload.get('symbol')} {payload.get('direction')} | Adaptive SMC V8 | "
+        f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V8.2')} | "
         f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
     fig.tight_layout()
@@ -371,22 +372,27 @@ async def main() -> None:
             item = await queue.get()
             try:
                 if item["kind"] == "photo":
-                    await asyncio.to_thread(
+                    result = await asyncio.to_thread(
                         telegram_api, "sendPhoto",
                         {"chat_id": chat_id, "caption": item["caption"]}, item["path"],
                     )
-                    if os.path.exists(item["path"]):
-                        os.remove(item["path"])
+                    logger.info("Telegram sendPhoto delivered message_id=%s", (result.get("result") or {}).get("message_id"))
                 else:
-                    await asyncio.to_thread(
+                    result = await asyncio.to_thread(
                         telegram_api, "sendMessage",
                         {"chat_id": chat_id, "text": item["text"], "disable_web_page_preview": "true"},
                     )
+                    logger.info("Telegram sendMessage delivered message_id=%s", (result.get("result") or {}).get("message_id"))
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 logger.warning("Telegram failed: %s", error)
             finally:
+                if item.get("kind") == "photo" and os.path.exists(item.get("path", "")):
+                    try:
+                        os.remove(item["path"])
+                    except OSError:
+                        pass
                 queue.task_done()
 
     # Public market-data connector. paper=True keeps this path read-only even in
@@ -590,14 +596,14 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V8 | build=%s | mode=%s | pipeline=1H>T15>T5 | poll=%ss | telegram=%s",
+        "Adaptive SMC V8.2 | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
-        "CONNECTED" if telegram_enabled else "DISABLED",
+        "CONFIGURED" if telegram_enabled else "DISABLED",
     )
 
     if telegram_enabled:
         queue.put_nowait({"kind": "text", "text": (
-            f"🤖 Adaptive SMC MTF V8 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
+            f"🤖 Adaptive SMC MTF V8.2 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
             "Pipeline: 1H Trend → M15 Market Structure → M5 AMD + Momentum + IFVG/BOS/Pullback\n"
             "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
             "No 1M data or entry checks. 1H sets direction; M15 validates structure; M5 confirms AMD and momentum and times entry.\n"
@@ -613,6 +619,9 @@ async def main() -> None:
             await reconcile_live_position(symbol, bot, 0.0)
 
     last_5m_bar: dict[str, object] = {}
+    last_signal_sent: dict[str, float] = {}
+    last_signal_signature: dict[str, str] = {}
+    signal_alert_cooldown = max(300, int(os.getenv("TG_SIGNAL_MIN_INTERVAL_SECONDS", "900")))
     # Routine Railway View Logs status is throttled; strategy checks run once per closed M5 candle.
     last_status_log: dict[str, float] = {}
     status_log_interval = max(60, int(os.getenv("STATUS_LOG_INTERVAL_SECONDS", "300")))
@@ -692,6 +701,66 @@ async def main() -> None:
                             symbol, len(closed_5m), len(closed_15m), len(closed_1h),
                         )
                         continue
+
+                    # Informational chart alerts; these never place or modify orders.
+                    if telegram_enabled and not bot.position_open:
+                        bias = str(indicators.get("trend_bias", "NEUTRAL"))
+                        if bias in {"LONG", "SHORT"}:
+                            ifvg = indicators.get("ifvg_long" if bias == "LONG" else "ifvg_short") or {}
+                            micro = indicators.get("micro_long" if bias == "LONG" else "micro_short") or {}
+                            quality = indicators.get("quality_long" if bias == "LONG" else "quality_short") or {}
+                            amd_phase = str(indicators.get("amd_phase", "WAIT"))
+                            meaningful = (
+                                amd_phase == ("DISTRIBUTION_LONG" if bias == "LONG" else "DISTRIBUTION_SHORT")
+                                or bool(ifvg.get("valid")) or bool(micro.get("confirmed"))
+                                or bool(micro.get("entry_ready"))
+                            )
+                            if meaningful:
+                                signature = "|".join([
+                                    bias, str(indicators.get("structure", "")), amd_phase,
+                                    str(bool(ifvg.get("valid"))), str(micro.get("reason", "")),
+                                    str(bool(micro.get("confirmed"))), str(bool(micro.get("entry_ready"))),
+                                    str(bool(quality.get("pass"))),
+                                ])
+                                now_mono = time.monotonic()
+                                if (signature != last_signal_signature.get(symbol)
+                                        and now_mono - last_signal_sent.get(symbol, 0.0) >= signal_alert_cooldown):
+                                    blockers = indicators.get("blockers_long" if bias == "LONG" else "blockers_short") or []
+                                    trend = indicators.get("trend") or {}
+                                    signal_payload = {
+                                        "symbol": symbol, "direction": bias,
+                                        "signal_label": f"{symbol.split('/')[0]} {bias} SETUP WATCH (PAPER)",
+                                        "tss_bias": bias, "structure": indicators.get("structure", "UNKNOWN"),
+                                        "amd_phase": amd_phase,
+                                        "ifvg_low": float(ifvg.get("zone_low", 0) or 0) if ifvg.get("valid") else 0,
+                                        "ifvg_high": float(ifvg.get("zone_high", 0) or 0) if ifvg.get("valid") else 0,
+                                        "manipulation_low": float(indicators.get("manipulation_low", 0) or 0),
+                                        "manipulation_high": float(indicators.get("manipulation_high", 0) or 0),
+                                    }
+                                    qparts = quality.get("parts") or {}
+                                    caption = (
+                                        f"📡 PAPER SETUP WATCH — {symbol} {bias}\n"
+                                        f"1H EMA8/13: {float(trend.get('ema8',0)):.5g}/{float(trend.get('ema13',0)):.5g} · "
+                                        f"RSI {float(trend.get('rsi14',0)):.1f} vs SMA {float(trend.get('smarsi14',0)):.1f}\n"
+                                        f"M15: {indicators.get('structure')} ({indicators.get('structure_bias')})\n"
+                                        f"M5 AMD: {amd_phase} · IFVG: {'VALID' if ifvg.get('valid') else 'WAIT'}\n"
+                                        f"Micro: {micro.get('reason','WAIT')} · BOS {int(bool(micro.get('confirmed')))} · "
+                                        f"Pullback {int(bool(micro.get('entry_ready')))}\n"
+                                        f"Momentum: {float(quality.get('score',0)):.0f}/100 · "
+                                        f"RSI {qparts.get('rsi_sma',0)} MACD {qparts.get('macd_hist',0)} "
+                                        f"ADX {qparts.get('adx',0)} BB {qparts.get('bollinger',0)}\n"
+                                        f"Blockers: {', '.join(str(x) for x in blockers[:4]) or 'NONE'}\n"
+                                        "No order placed. Waiting for full entry confirmation."
+                                    )
+                                    image_path = f"/tmp/adaptive_smc_watch_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+                                    if chart(closed_5m, signal_payload, image_path):
+                                        queue.put_nowait({"kind": "photo", "path": image_path, "caption": caption})
+                                        logger.info("[%s] Telegram setup chart queued bias=%s blockers=%s", symbol, bias, blockers[:4])
+                                    else:
+                                        queue.put_nowait({"kind": "text", "text": caption})
+                                        logger.warning("[%s] Setup chart unavailable; text alert queued", symbol)
+                                    last_signal_signature[symbol] = signature
+                                    last_signal_sent[symbol] = now_mono
 
                     if not bot.position_open:
                         base = symbol.split("/")[0].upper()
