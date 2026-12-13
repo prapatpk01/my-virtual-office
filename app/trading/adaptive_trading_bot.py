@@ -24,7 +24,7 @@ BE_LOCK_R = float(os.getenv("SMC_BE_LOCK_R", "0.10"))
 RISK_USDT = float(os.getenv("MOM_RISK_USDT", "5.0"))
 MIN_SL_PCT = float(os.getenv("SMC_MIN_SL_PCT", "0.0025"))
 MAX_SL_PCT = float(os.getenv("SMC_MAX_SL_PCT", "0.030"))
-COOLDOWN_BARS = int(os.getenv("SMC_COOLDOWN_5M_BARS", "5"))
+COOLDOWN_BARS = int(os.getenv("SMC_COOLDOWN_5M_BARS", "1"))
 BASE_QUALITY = float(os.getenv("SMC_QUALITY_MIN", "65"))
 LOSS_QUALITY = float(os.getenv("SMC_LOSS_QUALITY_MIN", "80"))
 LOSS_PAUSE_MIN = int(os.getenv("SMC_3LOSS_PAUSE_MIN", "45"))
@@ -91,9 +91,9 @@ class TradingBot:
         try:
             runner = sys.modules.get("run_bot") or sys.modules.get("__main__")
             if runner is not None and hasattr(runner, "logger"):
-                runner.logger = logging.getLogger("adaptive_smc_v7_3")
+                runner.logger = logging.getLogger("adaptive_smc_v8_0")
             if runner is not None and hasattr(runner, "BUILD_ID"):
-                runner.BUILD_ID = "adaptive-smc-v7.3-2026-09-07"
+                runner.BUILD_ID = "adaptive-smc-v8.0-2026-12-13"
         except Exception:
             pass
 
