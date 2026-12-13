@@ -621,9 +621,14 @@ async def main():
             logger.warning("TrendConfirm V4 forces CANDLE_TF=15m (ignoring stale %s)", old_tf)
         os.environ["CANDLE_TF"] = "15m"
         config["candle_tf"] = "15m"
+    bot_label = (
+        "Independent Multi-Strategy"
+        if config.get("strategy_mode") == "simple_precision"
+        else "AI Expert Bot"
+    )
     logger.info(
-        "=== AI Expert Bot starting [%s] mode=%s symbols=%s ===",
-        "PAPER" if config["paper"] else "LIVE",
+        "=== %s starting [%s] mode=%s symbols=%s ===",
+        bot_label, "PAPER" if config["paper"] else "LIVE",
         config["strategy_mode"], config["symbols"],
     )
 
