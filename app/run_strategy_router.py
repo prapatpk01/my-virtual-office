@@ -174,11 +174,6 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         score_text = "-" if score is None else f"{float(score):.2f}"
         rsi = h1.get("rsi")
         smarsi = h1.get("smarsi")
-        h1_text = (
-            f"1H={h1.get('bias', 'WARMUP')} EMA8/13="
-            f"{_fmt_diag(h1.get('ema8'))}/{_fmt_diag(h1.get('ema13'))} "
-            f"RSI/SMARSI={_fmt_diag(rsi)}/{_fmt_diag(s m a r s i)}"
-        )
         # Keep the formatter defensive: malformed diagnostics must never
         # interrupt the scan loop.
         h1_text = (
