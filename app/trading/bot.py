@@ -703,6 +703,12 @@ class TradingBot:
                             getattr(strategy, "display_name", strategy.name), signal.type.value.upper(), strategy.symbol,
                             self._warmup_ticks_remaining,
                         )
+                        # analyze() may reserve an optimistic entry state before the
+                        # execution layer applies the post-restart warmup gate.
+                        # Roll it back because no order was submitted on this path.
+                        self._cancel_pending_entry(
+                            strategy.name, reason="post-restart warmup suppressed entry"
+                        )
                     else:
                         await self._maybe_notify(signal, sig_dict, strategy.name, candles)
 
@@ -1590,6 +1596,11 @@ class TradingBot:
                             sl=sl_p, tp=tp_p, strategy=strategy_name,
                             macro_bias=macro_info.get("bias", ""),
                             dir_label=dir_label,
+                            t1_pct=(
+                                abs(float(meta.get("tp1_price")) - float(order.price or entry_px or price))
+                                / max(float(order.price or entry_px or price), 1e-12)
+                                if meta.get("tp1_price") else None
+                            ),
                             **chart_kwargs,
                         )
                     except Exception as e:
@@ -1611,7 +1622,7 @@ class TradingBot:
                     sym, order_side, _fill_sz, _fill_px,
                     strategy_name, self.connector.paper,
                     fee=getattr(order, "fee", 0.0),
-                    sl=sl_p, tp=tp_p,
+                    sl=sl_p, tp=tp_p, tp1=meta.get("tp1_price"),
                     notional=_notional, margin=_margin,
                     trail_trigger_r=_trig_r, trail_sl_r=_sl_r,
                     macro_score=macro_info.get("score"),
