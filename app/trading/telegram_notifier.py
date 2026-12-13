@@ -152,7 +152,7 @@ class TelegramNotifier:
 
     def build_order_caption(self, symbol: str, side: str, amount: float,
                             price: float, strategy: str, paper: bool,
-                            sl: float = None, tp: float = None, tp1: float = None, tp1: float = None,
+                            sl: float = None, tp: float = None, tp1: float = None,
                             macro_score: float = None, macro_bias: str = None,
                             selected_strategy: str = None, strategy_confidence: float = None,
                             regime: str = None, direction: str = None,
@@ -210,7 +210,7 @@ class TelegramNotifier:
 
     def notify_order(self, symbol: str, side: str, amount: float,
                      price: float, strategy: str, paper: bool,
-                     sl: float = None, tp: float = None,
+                     sl: float = None, tp: float = None, tp1: float = None,
                      macro_score: float = None, macro_bias: str = None,
                      selected_strategy: str = None, strategy_confidence: float = None,
                      regime: str = None, direction: str = None,
