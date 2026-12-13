@@ -114,18 +114,18 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 self.ema_journal = self._load_ema_journal()
                 _LOG.info("[RESTATS] reloaded %d PAPER trades from %s", len(self.ema_journal), self._ema_journal_path)
                 await self.tg.send_text(
-                    "🔄 *PAPER trade stats refreshed*\\n"
+                    "🔄 *PAPER trade stats refreshed*\n"
                     f"Journal records loaded: `{len(self.ema_journal)}`"
                 )
             else:
                 await self.tg.send_text(
-                    "🔄 *Refreshing trade statistics*\\n"
+                    "🔄 *Refreshing trade statistics*\n"
                     "Source: OKX trade history (fresh query)."
                 )
             report = await self._build_stats_report()
             await self.tg.send_text(report)
             return
-                return await super()._handle_cmd(cmd)
+        return await super()._handle_cmd(cmd)
 
     async def _look_for_entry(self, symbol: str, st: dict):
         """Gate only new commodity entries; crypto scans remain 24/7."""
