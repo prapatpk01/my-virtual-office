@@ -493,7 +493,7 @@ _ORIGINAL_NOTIFY_BOT_STARTED = TelegramNotifier.notify_bot_started
 
 def _multi_notify_bot_started(self, paper: bool, strategies: list[str], symbols: list[str]):
     display = [
-        re.sub(r"^SentinelV9\\((.*)\\)$", r"IndependentMultiStrategy(\\1)", str(name))
+        re.sub(r"^SentinelV9\((.*)\)$", r"IndependentMultiStrategy(\1)", str(name))
         for name in strategies
     ]
     return _ORIGINAL_NOTIFY_BOT_STARTED(self, paper, display, symbols)
