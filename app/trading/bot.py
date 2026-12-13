@@ -1591,6 +1591,9 @@ class TradingBot:
                     try:
                         from .chart_renderer import render_entry_chart
                         chart_kwargs = self._chart_ma_kwargs(strategy_inst)
+                        # tf_label is passed explicitly below; remove it from the
+                        # strategy-derived kwargs to avoid duplicate-keyword errors.
+                        _strategy_tf_label = chart_kwargs.pop("tf_label", None)
                         _chart_entry = float(order.price or entry_px or price)
                         _chart_sl = float(sl_p) if sl_p else None
                         _chart_tp1 = float(meta.get("tp1_price")) if meta.get("tp1_price") else None
@@ -1623,7 +1626,7 @@ class TradingBot:
                             macro_bias=macro_info.get("bias", ""),
                             dir_label=dir_label,
                             tf_label="5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
-                            else chart_kwargs.pop("tf_label", None),
+                            else _strategy_tf_label,
                             t1_pct=(
                                 abs(_chart_tp1 - _chart_entry) / max(_chart_entry, 1e-12)
                                 if _chart_tp1 is not None else None
