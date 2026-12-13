@@ -128,11 +128,11 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     if order_type.startswith("OPEN_"):
         return "\n".join([
             f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V7 {direction} — {symbol}",
-            f"Mode: {mode} | Execution: M1 CLOSED",
-            f"4H TSS: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
+            f"Mode: {mode} | Entry TF: M5 CLOSED",
+            f"1H Trend: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
             f"M15 Structure: {payload.get('structure','-')}",
             f"M5 AMD: {payload.get('amd_phase','-')}",
-            f"M1 IFVG: {float(payload.get('ifvg_low',0)):,.4f} – {float(payload.get('ifvg_high',0)):,.4f}",
+            f"M5 IFVG: {float(payload.get('ifvg_low',0)):,.4f} – {float(payload.get('ifvg_high',0)):,.4f}",
             f"Trigger: {payload.get('trigger', '-')}",
             "",
             f"Entry: {float(payload.get('entry',0)):,.4f}",
@@ -161,12 +161,12 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     lines = [
         "📊 Adaptive SMC MTF V7 Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
-        "Pipeline: 4H TSS → M15 Structure → M5 AMD → M1 IFVG",
-        "Signals: CLOSED candles only · M1 execution cadence",
-        "4H: EMA20/50 + HMA16 trend-tunnel approximation",
+        "Pipeline: 1H Trend → M15 Structure + AMD → M5 Momentum + IFVG/BOS/Pullback",
+        "Signals: CLOSED candles only · M5 entry cadence",
+        "1H: EMA20/50 + HMA16 trend direction",
         "M15: HH/HL · LH/LL · BOS/CHOCH",
         "M5: Accumulation → liquidity sweep → Distribution",
-        "M1: inverted FVG + fresh retest/rejection",
+        "M5: inverted FVG + fresh retest/rejection + Micro BOS + Pullback",
         f"Risk: TP1 {TP1_R:g}R 50% → BE+{BE_LOCK_R:g}R · TP2 {TP2_R:g}R closes remaining",
         "Early runner exit: M15 CHOCH or opposite M5 distribution after TP1",
         f"Stats since: {started}", "",
@@ -223,11 +223,11 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     current_wins = sum(float(t.get("pnl", 0)) > 0 for t in current_closed)
     current_wr = 100 * current_wins / len(current_closed) if current_closed else 0.0
     current_pnl = sum(float(t.get("pnl", 0)) for t in current_closed + current_partials)
-    lines.append(f"SMC_MTF_V1 {len(current_closed):>2} closes · {current_wr:.0f}%WR · ${current_pnl:+.2f}")
+    lines.append(f"SMC_MTF_V2 {len(current_closed):>2} closes · {current_wr:.0f}%WR · ${current_pnl:+.2f}")
 
-    old = [t for t in closed + partials if t.get("style") != "SMC_MTF_V1"]
+    old = [t for t in closed + partials if t.get("style") not in {"SMC_MTF_V1", "SMC_MTF_V2"}]
     if old:
-        old_closed = [t for t in closed if t.get("style") != "SMC_MTF_V1"]
+        old_closed = [t for t in closed if t.get("style") not in {"SMC_MTF_V1", "SMC_MTF_V2"}]
         old_pnl = sum(float(t.get("pnl", 0)) for t in old)
         lines += ["", f"PRESERVED/RECOVERED: {len(old_closed)} closes · ${old_pnl:+.2f}"]
 
@@ -297,7 +297,7 @@ def chart(candles, payload: dict, path: str) -> bool:
     volume_axis.grid(alpha=0.15)
     axis.set_title(
         f"{payload.get('symbol')} {payload.get('direction')} | Adaptive SMC V8 | "
-        f"4H {payload.get('tss_bias')} · M15 {payload.get('structure')} · M5 {payload.get('amd_phase')}"
+        f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
     fig.tight_layout()
     fig.savefig(path, dpi=150)
@@ -456,7 +456,7 @@ async def main() -> None:
     def record_event(event: dict | None) -> None:
         if not event:
             return
-        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v7"})
+        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8"})
         save_json(ledger_path, trades[-2000:])
 
     async def poll_commands():
@@ -703,7 +703,7 @@ async def main() -> None:
                     if telegram_enabled:
                         queue.put_nowait({
                             "kind": "text",
-                            "text": f"❌ Adaptive SMC V8 error\\nSymbol: {symbol}\\n{type(error).__name__}: {error}",
+                            "text": f"❌ Adaptive SMC V8 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
                         })
 
             try:
