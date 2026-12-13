@@ -110,7 +110,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         """Refresh trade statistics from the configured source on demand."""
         if cmd == "/restats":
             await self.tg.send_text(
-                "🔄 *Refreshing trade statistics*\\n"
+                "🔄 *Refreshing trade statistics*\n"
                 + ("Source: OKX trade history (fresh query)." if not self.cfg.paper
                    else "Source: PAPER trade journal.")
             )
