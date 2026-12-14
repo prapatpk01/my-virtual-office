@@ -2,7 +2,7 @@
 
 1H EMA5/9 + RSI14/SMARSI14 directional bias
 5M EMA8/13 fresh crossover aligned with 1H bias
-15M structure + EMA20 + ADX14 context quality score
+15M Structure + MACD + CHOP14 + ADX14 dynamic context score (60/100 minimum)
 
 Keeps the proven EMA Hybrid runtime/journal/Telegram lifecycle code in main_core.py,
 plus XAU/XAG correlation protection and sync/async client compatibility.
