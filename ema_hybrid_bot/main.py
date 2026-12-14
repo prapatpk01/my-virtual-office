@@ -398,7 +398,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID BESIGHT 15M CONFIRM / 5M ENTRY [%s] symbols=%s margin=$%.2f "
+            "=== EMA HYBRID BESIGHT 1H CONFIRM / 5M ENTRY [%s] symbols=%s margin=$%.2f "
             "leverage=x%d max_pos=%d balance=%.2f ===",
             "PAPER" if self.cfg.paper else "LIVE",
             self.cfg.symbols,
@@ -415,7 +415,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid — BeSight Strategy | {mode}*\n"
+                f"📈 *EMA Hybrid — BeSight 1H/5M | {mode}*\n"
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
@@ -430,13 +430,13 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
                 f"TP2: 5M swing/liquidity target, minimum `{self.strat.TP2_MIN_RR:.1f}R` "
                 f"(fallback `{self.strat.TP2_FALLBACK_R:.1f}R`)\n"
-                "No 1H bias filter | Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | "
+                "No 15M directional filter | Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | "
                 "Open positions managed 24/7\n"
                 "Telegram: Entry + Setup A/B/C + TP1 + TP2/SL/TP1_LOCK alerts"
             )
 
         _LOG.info(
-            "EMA Hybrid BeSight active: 15M confirmation / 5M entry, "
+            "EMA Hybrid BeSight active: 1H confirmation / 5M entry, "
             "A/B/C BeSight triggers, structure SL, TP1 trim and TP2 liquidity target, "
             "15M confirmation, 5M BeSight entry routes, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
         )
