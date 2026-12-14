@@ -1,4 +1,4 @@
-"""EMA Hybrid A+B+C+D+E Quality V2.6 runtime wrapper — 1H bias / 15M execution.
+"""EMA Hybrid BeSight runtime — 15M confirmation / 5M execution.
 
 A = EMA8/13 cross + 15M RSI/SMA confirmation
 B = precision pullback reclaim / strict micro BOS + 5M RSI/SMA confirmation
@@ -19,6 +19,7 @@ import signal
 from datetime import datetime, timezone
 
 import main_core as core
+import strategy as besight_strategy
 from spike_reversal_guard import analyze_spike_reversal
 from entry_alert_guard import EntryAlertGuardMixin
 from fx_session import fx_entry_session, format_next_open
@@ -294,7 +295,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if side_txt in {"long", "short"}:
             try:
                 df5, df15, _df1h, _df4h = await self._entry_frames(symbol)
-                side = setup_e.Side.LONG if side_txt == "long" else setup_e.Side.SHORT
+                side = besight_strategy.Side.LONG if side_txt == "long" else besight_strategy.Side.SHORT
                 guard = analyze_spike_reversal(df15, df5, side_txt)
                 warning, detail = bool(guard["confirmed"]), str(guard["detail"])
                 if warning:
@@ -414,37 +415,29 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid A+B+C+D+E Quality V2.5 — {mode}*\n"
-                f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
+                f"📈 *EMA Hybrid — BeSight Strategy | {mode}*\\n"
+                f"Symbols: `{', '.join(self.cfg.symbols)}`\\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
-                f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                f"1H Bias: LONG Close>SMA{self.strat.SMA_LEN} + RSI≥`{self.strat.BIAS_RSI_LONG_MIN:.0f}` "
-                f"+ SMA slope UP | SHORT Close<SMA{self.strat.SMA_LEN} + RSI≤`{self.strat.BIAS_RSI_SHORT_MAX:.0f}` "
-                "+ SMA slope DOWN\n"
-                f"A: EMA{self.strat.EMA_FAST}/{self.strat.EMA_SLOW} fresh cross + candle/spread + 15M SMA{self.strat.AB_SMA_LEN} + RSI{self.strat.AB_RSI_LEN}/RSI-SMA{self.strat.AB_RSI_SMA_LEN} confirm\n"
-                f"E: MACD cross or confirmed divergence + Volume `≥{self.strat.E_VOLUME_RATIO_MIN:.2f}x` prior `{self.strat.E_VOLUME_LEN}`-bar avg + price action\n"
-                f"E Guard: ADX `≥{self.strat.E_ADX_MIN:.0f}` + CHOP `≤{self.strat.E_CHOP_MAX:.0f}` + 15M bias alignment\n"
-                f"C: BOLL({self.strat.BOLL_LEN},{self.strat.BOLL_STD:g}) band re-entry + MACD({self.strat.MACD_FAST},{self.strat.MACD_SLOW},{self.strat.MACD_SIGNAL}) momentum + "
-                f"KDJ({self.strat.KDJ_LEN},{self.strat.KDJ_SMOOTH_K},{self.strat.KDJ_SMOOTH_D}) OS≤`{self.strat.KDJ_OS:.0f}`/OB≥`{self.strat.KDJ_OB:.0f}` cross\n"
-                f"D: MA{self.strat.D_MA_FAST}/MA{self.strat.D_MA_SLOW} recent cross → wait pullback → candle confirm + volume `≥{self.strat.D_VOLUME_RATIO_MIN:.2f}x` avg\n"
-                f"D Guard: MA20 slope with bias + ADX `≥{self.strat.D_ADX_MIN:.0f}` + CHOP `≤{self.strat.D_CHOP_MAX:.0f}` + spread `≥{self.strat.D_MIN_SPREAD_ATR:.2f} ATR` + entry `≤{self.strat.D_MAX_ENTRY_ATR:.2f} ATR`\n"
-                f"B Core: fresh pullback `≤{self.strat.B_FRESH_LOOKBACK}` bars | EMA13 zone `±{self.strat.PULLBACK_TOUCH_ATR:.2f} ATR` | max depth `{self.strat.B_MAX_PULLBACK_DEPTH_ATR:.2f} ATR`\n"
-                f"B Confirm: existing B1/B2 precision gates + 5M SMA{self.strat.AB_SMA_LEN} + RSI{self.strat.AB_RSI_LEN}/RSI-SMA{self.strat.AB_RSI_SMA_LEN} momentum\n"
-                f"B1 Reclaim: close beyond EMA13 `≥{self.strat.B1_RECLAIM_BUFFER_ATR:.2f} ATR` + entry `≤{self.strat.B1_MAX_ENTRY_ATR:.2f} ATR` | ADX `≥{self.strat.B1_ADX_MIN:.0f}` (if <`{self.strat.B1_ADX_FREEPASS:.0f}` must rise) | CHOP `≤{self.strat.B1_CHOP_MAX:.0f}`\n"
-                f"B2 Micro BOS: break `≥{self.strat.MICRO_BOS_BREAK_ATR:.2f} ATR` + ADX `≥{self.strat.MICRO_BOS_ADX_MIN:.0f}` rising + CHOP `≤{self.strat.MICRO_BOS_CHOP_MAX:.0f}` + entry `≤{self.strat.B2_MAX_ENTRY_ATR:.2f} ATR`\n"
-                "Priority: `A > E > C > D > B` when multiple setups fire on the same 15M close\n"
-                f"SL Gate: `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%` | Structure buffer `{self.strat.SL_BUFFER_ATR:.2f} ATR`\n"
-                f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
-                f"TP2: next 15M liquidity/swing with room `≥{self.strat.TP2_MIN_RR:.1f}R`\n"
-                f"XAU/XAG same-direction guard: `{'ON' if self.METAL_CORR_GUARD else 'OFF'}`\n"
-                "Telegram: Entry + Setup A/B/C/D/E + TP1 + TP2/SL/TP1_LOCK alerts\n"
-                "Entry delivery: guaranteed photo → text fallback → recovery alert if post-order delivery is missing\n"
-                "Crypto entries: `24/7` | XAU/XAG/CL entries: `24/5` (4h Sunday pre-open) | Open positions managed: `24/7`"
+                f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\\n\\n"
+                "15M Confirmation: Close>SMA14 + RSI≥52 + SMA slope UP for LONG | "
+                "Close<SMA14 + RSI≤48 + SMA slope DOWN for SHORT\\n"
+                "5M Entry: BeSight A EMA8/13 fresh cross | B EMA13 pullback/reclaim | "
+                "C Micro BOS + retest (OR entry routes)\\n"
+                "Entry confirmation: 15M direction must align with 5M setup\\n"
+                f"SL: Structure + `{self.strat.SL_BUFFER_ATR:.2f} ATR` buffer | "
+                f"Gate `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%`\\n"
+                f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → "
+                f"SL `BE+{self.TP1_LOCK_R:.2f}R`\\n"
+                f"TP2: 5M swing/liquidity target, minimum `{self.strat.TP2_MIN_RR:.1f}R` "
+                f"(fallback `{self.strat.TP2_FALLBACK_R:.1f}R`)\\n"
+                "No 1H bias filter | Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | "
+                "Open positions managed 24/7\\n"
+                "Telegram: Entry + Setup A/B/C + TP1 + TP2/SL/TP1_LOCK alerts"
             )
 
         _LOG.info(
-            "EMA Hybrid A+B+C+D+E Quality V2.5 active: A>E>C>D>B priority, "
-            "A/B RSI-SMA confirmation, MACD+Volume E, MA5/20 D, precision B, "
+            "EMA Hybrid BeSight active: 15M confirmation / 5M entry, "
+            "A/B/C BeSight triggers, structure SL, TP1 trim and TP2 liquidity target, "
             "triple-confirm C, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
         )
 
