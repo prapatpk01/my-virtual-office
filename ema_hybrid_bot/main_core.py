@@ -116,7 +116,7 @@ async def _await_if_needed(value):
 
 
 class Bot(base.Bot):
-    TP1_R = float(os.getenv("EMA_ADV_TP1_R", "1.22"))
+    TP1_R = float(os.getenv("EMA_ADV_TP1_R", "1.15"))
     TP1_TRIM_PCT = float(os.getenv("EMA_ADV_TP1_TRIM_PCT", "0.60"))
     TP1_LOCK_R = float(os.getenv("EMA_ADV_TP1_LOCK_R", "0.15"))
 
