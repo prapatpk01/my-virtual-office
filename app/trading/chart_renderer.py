@@ -25,14 +25,56 @@ try:
     import mplfinance as mpf
     import numpy as np
     import pandas as pd
-    from .strategies.base import BaseStrategy
     _CHARTS_AVAILABLE = True
-except ImportError:
+except Exception as exc:
     _CHARTS_AVAILABLE = False
+    logger.exception("Telegram chart dependencies unavailable: %s", exc)
 
 
 def charts_available() -> bool:
     return _CHARTS_AVAILABLE
+
+
+def _chart_ema(values, period: int):
+    arr = np.asarray(values, dtype=float)
+    out = np.full(arr.shape, np.nan, dtype=float)
+    period = max(1, int(period))
+    if arr.size < period:
+        return out
+    out[period - 1] = float(np.mean(arr[:period]))
+    alpha = 2.0 / (period + 1.0)
+    for i in range(period, len(arr)):
+        out[i] = arr[i] * alpha + out[i - 1] * (1.0 - alpha)
+    return out
+
+
+def _chart_sma(values, period: int):
+    arr = np.asarray(values, dtype=float)
+    out = np.full(arr.shape, np.nan, dtype=float)
+    period = max(1, int(period))
+    for i in range(period - 1, len(arr)):
+        out[i] = float(np.mean(arr[i - period + 1:i + 1]))
+    return out
+
+
+def _chart_wma(values, period: int):
+    arr = np.asarray(values, dtype=float)
+    out = np.full(arr.shape, np.nan, dtype=float)
+    period = max(1, int(period))
+    weights = np.arange(1, period + 1, dtype=float)
+    denom = float(weights.sum())
+    for i in range(period - 1, len(arr)):
+        out[i] = float(np.dot(arr[i - period + 1:i + 1], weights) / denom)
+    return out
+
+
+def _chart_hma(values, period: int):
+    import math
+    period = max(1, int(period))
+    half = max(2, period // 2)
+    root = max(2, int(round(math.sqrt(period))))
+    raw = 2.0 * _chart_wma(values, half) - _chart_wma(values, period)
+    return _chart_wma(raw, root)
 
 
 def _to_dataframe(candles: list):
@@ -181,7 +223,7 @@ def render_entry_chart(
         use_wt_panel = mode in {"wt", "wavetrend"}
         use_structure_view = mode in {"structure", "bos", "retest"}
 
-        ma_fn = BaseStrategy.hma if ma_type == "hma" else BaseStrategy.ema
+        ma_fn = _chart_hma if ma_type == "hma" else _chart_ema
         ma1 = pd.Series(ma_fn(closes, ema_fast), index=df.index)
         ma2 = pd.Series(ma_fn(closes, ema_slow), index=df.index)
         ma_label = "HMA" if ma_type == "hma" else "EMA"
@@ -192,10 +234,10 @@ def render_entry_chart(
             mpf.make_addplot(ma2, color="#f59e0b", width=1.1),
         ]
         if extra_ema:
-            ema3 = pd.Series(BaseStrategy.ema(closes, extra_ema), index=df.index)
+            ema3 = pd.Series(_chart_ema(closes, extra_ema), index=df.index)
             addplots.append(mpf.make_addplot(ema3, color="#a855f7", width=1.1))
         if sma_period:
-            sma_line = pd.Series(BaseStrategy.sma(closes, sma_period), index=df.index)
+            sma_line = pd.Series(_chart_sma(closes, sma_period), index=df.index)
             addplots.append(
                 mpf.make_addplot(
                     sma_line,
