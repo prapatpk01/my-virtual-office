@@ -132,7 +132,9 @@ class RangeStrategyModule(_Module):
             return None
 
         # Define the range from completed 15m bars, excluding the active bar.
-        top, bottom = max(hi15[-33:-1]), min(lo15[-33:-1])
+        # Exclude the most recent sweep-detection bars from the range boundary,
+        # otherwise a sweep below/above the boundary is mathematically impossible.
+        top, bottom = max(hi15[-37:-5]), min(lo15[-37:-5])
         width = top - bottom
         width_atr = width / atr15
         if width <= 0 or not (2.0 <= width_atr <= 7.0):
