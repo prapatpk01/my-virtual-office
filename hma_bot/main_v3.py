@@ -205,16 +205,28 @@ class Bot(base.Bot):
             symbol, direction.upper(), fill, sl, tp, sig.trend_4h.value,
             sig.q_1h, sig.setup.value, sig.trigger, sig.room_pct * 100,
         )
-        caption = (
-            f"🟢 *{base._sym(symbol)} {direction.upper()}* @ `{fill:.6g}`\n"
-            f"4H `{sig.trend_4h.value}` | 1H Q `{sig.q_1h:.0f}` "
-            f"(ADX {sig.adx_1h:.1f}, CHOP {sig.chop_1h:.1f})\n"
-            f"15M `{sig.setup.value}` → 5M `{sig.trigger}` | Room `{sig.room_pct*100:.2f}%`\n"
-            f"{sig.reason}\n"
-            f"Structure SL `{sl:.6g}` (−{sl_pct:.2f}%) | Final TP `{tp:.6g}`\n"
-            f"T1 `+0.6%` → lock `+0.3%` | T2 `+1.0%` → lock `+0.7%`\n"
-            f"Margin `${required_margin:.2f}` × `x{self.cfg.leverage}` ≈ `${notional:.2f}` notional"
-        )
+        if is_r_plan_runtime:
+            caption = (
+                f"🟢 *{base._sym(symbol)} {direction.upper()}* @ `{fill:.6g}`\n"
+                f"4H `{sig.trend_4h.value}` | 1H Q `{sig.q_1h:.0f}` "
+                f"(ADX {sig.adx_1h:.1f}, CHOP {sig.chop_1h:.1f})\n"
+                f"15M `{sig.setup.value}` → 5M `{sig.trigger}` | Room `{sig.room_pct*100:.2f}%`\n"
+                f"{sig.reason}\n"
+                f"SL `{sl:.6g}` (−{sl_pct:.2f}%) | TP1 `{tp1_price:.6g}` (+1.22R, trim 70%)\n"
+                f"TP2 `{tp:.6g}` (+1.68R, close remaining 30%)\n"
+                f"Margin `${required_margin:.2f}` × `x{self.cfg.leverage}` ≈ `${notional:.2f}` notional"
+            )
+        else:
+            caption = (
+                f"🟢 *{base._sym(symbol)} {direction.upper()}* @ `{fill:.6g}`\n"
+                f"4H `{sig.trend_4h.value}` | 1H Q `{sig.q_1h:.0f}` "
+                f"(ADX {sig.adx_1h:.1f}, CHOP {sig.chop_1h:.1f})\n"
+                f"15M `{sig.setup.value}` → 5M `{sig.trigger}` | Room `{sig.room_pct*100:.2f}%`\n"
+                f"{sig.reason}\n"
+                f"Structure SL `{sl:.6g}` (−{sl_pct:.2f}%) | Final TP `{tp:.6g}`\n"
+                f"T1 `+0.6%` → lock `+0.3%` | T2 `+1.0%` → lock `+0.7%`\n"
+                f"Margin `${required_margin:.2f}` × `x{self.cfg.leverage}` ≈ `${notional:.2f}` notional"
+            )
 
         # HMA V3 executes on 5M, so its alert chart must use the same 5M candles
         # and EMA8/13 pair. Fall back to the inherited 15M chart only if needed.
@@ -227,7 +239,7 @@ class Bot(base.Bot):
                     direction.upper(),
                     fill,
                     sl,
-                    tp,
+                    tp1_price if is_r_plan_runtime else tp,
                     tp,
                     ema_fast_len=8,
                     ema_slow_len=13,
