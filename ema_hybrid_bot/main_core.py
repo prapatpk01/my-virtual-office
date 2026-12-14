@@ -459,10 +459,26 @@ class Bot(base.Bot):
             pos = (self.state.get(symbol) or {}).get("pos") or {}
             if pos:
                 setup = _setup_label_from_trigger(str(pos.get("trigger") or ""))
-                open_lines.append(
-                    f"📌 {symbol.split('/')[0]} {str(pos.get('side') or '?').upper()} @ {float(pos.get('entry') or 0):.6g} | "
-                    f"{setup} | TP1 {'DONE' if pos.get('tp1_done') else 'WAIT'} | TP2 {float(pos.get('tp') or 0):.6g}"
+                entry = float(pos.get("entry") or 0.0)
+                side = str(pos.get("side") or "").lower()
+                risk = float(pos.get("risk") or 0.0)
+                if risk <= 0:
+                    initial_sl = float(pos.get("initial_sl") or pos.get("sl") or 0.0)
+                    risk = abs(entry - initial_sl) if entry > 0 and initial_sl > 0 else 0.0
+                tp1 = (
+                    entry + self.TP1_R * risk if side == "long"
+                    else entry - self.TP1_R * risk if side == "short"
+                    else 0.0
                 )
+                tp2 = float(pos.get("tp") or 0.0)
+                active_sl = float(pos.get("sl") or 0.0)
+                sl_label = "ACTIVE SL" if pos.get("tp1_done") else "SL"
+                open_lines.extend([
+                    f"📌 {symbol.split('/')[0]} {side.upper() or '?'} @ {entry:.6g} | {setup}",
+                    f"   🎯 TP1: {tp1:.6g} ({'DONE' if pos.get('tp1_done') else 'WAIT'}) | Target {self.TP1_R:.2f}R",
+                    f"   🎯 TP2: {tp2:.6g} (Liquidity/Swing)",
+                    f"   🛑 {sl_label}: {active_sl:.6g}",
+                ])
 
         def pf_text(v: float) -> str:
             return "∞" if v == float("inf") else f"{v:.2f}"
