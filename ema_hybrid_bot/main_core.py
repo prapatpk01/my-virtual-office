@@ -466,8 +466,21 @@ class Bot(base.Bot):
         side_txt = str(pos.get("side") or "").lower()
         if entry <= 0 or side_txt not in ("long", "short"):
             return False
-        # Do not overwrite a risk/stop already recorded for this position.
-        if float(pos.get("risk") or 0.0) > 0 or float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0) > 0:
+        # A recovered stop is only an estimate: the original entry-time ATR is
+        # unavailable for legacy positions. Never rewrite a position after TP1,
+        # because its active SL may already be protecting locked-in profit.
+        if pos.get("tp1_done"):
+            return False
+        existing_risk = float(pos.get("risk") or 0.0)
+        existing_initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+        existing_active_sl = float(pos.get("sl") or 0.0)
+        geometry_ok = (
+            existing_risk > 0 and existing_initial_sl > 0
+            and ((side_txt == "long" and existing_initial_sl < entry)
+                 or (side_txt == "short" and existing_initial_sl > entry))
+        )
+        # Keep a sound existing plan; rebuild only missing or malformed legacy risk.
+        if geometry_ok and existing_active_sl > 0:
             return False
         try:
             df5, _df15, _df1h, _df4h = await self._entry_frames(symbol)
@@ -475,8 +488,6 @@ class Bot(base.Bot):
             atr = float(prepared["atr"].iloc[-1])
             if not (atr > 0):
                 return False
-            # Legacy fallback: 1.5 x latest 5M ATR, bounded by the same
-            # minimum/maximum stop-distance limits used for new entries.
             min_risk = entry * float(self.strat.SL_MIN_PCT)
             max_risk = entry * float(self.strat.SL_MAX_PCT)
             risk = min(max(1.5 * atr, min_risk), max_risk)
@@ -490,10 +501,10 @@ class Bot(base.Bot):
             pos["tp1_price"] = float(tp1)
             pos["risk_source"] = "LEGACY_ATR_1_5X_5M"
             pos["risk_atr"] = float(atr)
-            pos["trigger"] = str(pos.get("trigger") or "LEGACY") + "|TP2_1_68R"
+            pos["trigger"] = str(pos.get("trigger") or "LEGACY").split("|TP2_1_68R")[0] + "|TP2_1_68R"
             self._save_state()
             _LOG.warning(
-                "[%s] legacy PAPER risk recovered from current 5M structure/ATR: entry=%.8g SL=%.8g risk=%.8g TP1=%.8g TP2=%.8g",
+                "[%s] legacy PAPER risk recovered from current 5M ATR (not original entry ATR): entry=%.8g SL=%.8g risk=%.8g TP1=%.8g TP2=%.8g",
                 symbol, entry, stop, risk, tp1, tp2,
             )
             return True
@@ -565,9 +576,14 @@ class Bot(base.Bot):
                 risk_pct = risk / entry if entry > 0 and risk > 0 else 0.0
                 risk_valid = (
                     risk > 0 and entry > 0 and side in ("long", "short")
-                    and 0.0035 <= risk_pct <= 0.0100
-                    and ((side == "long" and (initial_sl > 0 and initial_sl < entry or pos.get("tp1_done") and active_sl > entry))
-                         or (side == "short" and (initial_sl > entry or pos.get("tp1_done") and 0 < active_sl < entry)))
+                    and ((side == "long" and (
+                            (initial_sl > 0 and initial_sl < entry)
+                            or (pos.get("tp1_done") and active_sl > entry)
+                         ))
+                         or (side == "short" and (
+                            initial_sl > entry
+                            or (pos.get("tp1_done") and 0 < active_sl < entry)
+                         )))
                 )
                 tp1 = entry + self.TP1_R * risk if side == "long" and risk_valid else (
                     entry - self.TP1_R * risk if side == "short" and risk_valid else 0.0
