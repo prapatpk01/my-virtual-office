@@ -1,10 +1,8 @@
 """EMA Hybrid BeSight runtime — 15M confirmation / 5M execution.
 
-A = EMA8/13 cross + 15M RSI/SMA confirmation
-B = precision pullback reclaim / strict micro BOS + 5M RSI/SMA confirmation
-C = Bollinger + MACD + KDJ trend-aligned reversal confirmation
-D = MA5/MA20 trend pullback + candle/volume confirmation
-E = MACD cross/divergence + Volume + Price Action confirmation
+1H EMA5/9 + RSI14/SMARSI14 directional bias
+5M EMA8/13 fresh crossover aligned with 1H bias
+15M structure + EMA20 + ADX14 context quality score
 
 Keeps the proven EMA Hybrid runtime/journal/Telegram lifecycle code in main_core.py,
 plus XAU/XAG correlation protection and sync/async client compatibility.
@@ -350,15 +348,14 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid — BeSight 1H/5M | {mode}*\n"
+                f"📈 *EMA Hybrid BeSight V2.6 1H/5M | {mode}*\n"
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                "1H Confirmation: LONG Close>SMA14 + RSI14>SMARSI14 + SMA slope UP | "
-                "SHORT Close<SMA14 + RSI14<SMARSI14 + SMA slope DOWN\n"
-                "5M Entry: BeSight A EMA8/13 fresh cross | B EMA13 pullback/reclaim | "
-                "C Micro BOS + retest (OR entry routes)\n"
-                "5M Entry direction must align with 1H confirmation; 15M is context only\n"
+                "1H Bias: LONG EMA5>EMA9 + RSI14>SMARSI14 | "
+                "SHORT EMA5<EMA9 + RSI14<SMARSI14\n"
+                "5M Entry: fresh EMA8/13 crossover only, aligned with 1H bias\n"
+                f"15M Context Quality: structure + EMA20 + ADX14 | minimum score {self.strat.CONTEXT_QUALITY_MIN:.0f}/100\n"
                 f"SL: Structure + `{self.strat.SL_BUFFER_ATR:.2f} ATR` buffer | "
                 f"Gate `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%`\n"
                 f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → "
@@ -371,8 +368,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         _LOG.info(
             "EMA Hybrid BeSight active: 1H confirmation / 5M entry, "
-            "A/B/C BeSight triggers, structure SL, TP1 trim and TP2 liquidity target, "
-            "1H RSI/SMARSI confirmation, 5M BeSight entry routes, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
+            "single EMA8/13 cross trigger, 15M context scoring, structure SL, TP1 trim and TP2 risk target, "
+            "1H EMA5/9 + RSI/SMARSI bias, 5M EMA8/13 cross, 15M quality filter, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
         )
 
 
