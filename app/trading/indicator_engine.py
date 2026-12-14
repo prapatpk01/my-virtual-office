@@ -170,6 +170,52 @@ def _structure_15m(candles):
     return {"state":state,"bias":bias,"last_swing_high":h2,"last_swing_low":l2,"bos_up":bos_up,"bos_down":bos_down,"choch_up":cu,"choch_down":cd,"allow_long":bias=="LONG" or bos_up,"allow_short":bias=="SHORT" or bos_down}
 
 
+def _context_15m(candles, structure):
+    """15M context: EMA20 + market structure + ADX14 strength (never a direction gate)."""
+    c=_series(candles,"close",4)
+    if len(c)<35:
+        return {"state":"WARMUP","adx14":0.0,"adx_rising":False,"ema20":0.0,
+                "ema_side":"UNKNOWN","structure":structure.get("state","UNKNOWN"),
+                "structure_bias":structure.get("bias","NEUTRAL"),"quality_adjustment":0.0}
+    e20=ema(c,20)
+    adx=_adx(candles,14)
+    now=float(adx[-1]) if adx else 0.0
+    rising=len(adx)>=3 and adx[-1]>adx[-2]>adx[-3]
+    if now>=25.0 or (now>=20.0 and rising):
+        state="STRONG"
+        adjustment=5.0
+    elif now<15.0:
+        state="WEAK"
+        adjustment=-5.0
+    elif now<20.0:
+        state="BUILDING"
+        adjustment=0.0
+    else:
+        state="MODERATE"
+        adjustment=0.0
+    return {"state":state,"adx14":now,"adx14_prev":float(adx[-2]) if len(adx)>=2 else now,
+            "adx_rising":rising,"ema20":float(e20[-1]),
+            "ema_side":"ABOVE" if c[-1]>e20[-1] else "BELOW" if c[-1]<e20[-1] else "AT",
+            "structure":structure.get("state","UNKNOWN"),
+            "structure_bias":structure.get("bias","NEUTRAL"),
+            "quality_adjustment":adjustment}
+
+
+def _apply_m15_context(quality, context):
+    """Apply a small M15 ADX confidence adjustment; never hard-block on ADX."""
+    out=dict(quality)
+    parts=dict(out.get("parts") or {})
+    base=float(out.get("score",0.0))
+    adjustment=float(context.get("quality_adjustment",0.0))
+    out["base_score"]=base
+    out["m15_context_adjustment"]=adjustment
+    parts["m15_adx_context"]=adjustment
+    out["parts"]=parts
+    out["score"]=max(0.0,min(100.0,base+adjustment))
+    out["pass"]=out["score"]>=QUALITY_MIN and not bool(out.get("veto"))
+    return out
+
+
 def _amd_5m(candles):
     o=_series(candles,"open",1); h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
     if len(c)<40:return {"phase":"WAIT","long_ready":False,"short_ready":False}
@@ -286,10 +332,12 @@ def compute(c5m,c15m=None,c1h=None):
 
     trend=_trend_1h(c1h)
     structure=_structure_15m(c15m)
+    context15=_context_15m(c15m,structure)
     amd=_amd_5m(c5m)
     il=_ifvg_5m(c5m,"LONG"); is_=_ifvg_5m(c5m,"SHORT")
     ml=_micro_confirm(c5m,"LONG",il); ms1=_micro_confirm(c5m,"SHORT",is_)
-    ql=_momentum_quality(c5m,"LONG"); qs=_momentum_quality(c5m,"SHORT")
+    ql=_apply_m15_context(_momentum_quality(c5m,"LONG"),context15)
+    qs=_apply_m15_context(_momentum_quality(c5m,"SHORT"),context15)
 
     c5=_series(c5m,"close",4); o5=_series(c5m,"open",1); h5=_series(c5m,"high",2); l5=_series(c5m,"low",3); v5=_series(c5m,"volume",5)
     c15=_series(c15m,"close",4); e15=ema(c15,20)
@@ -327,9 +375,13 @@ def compute(c5m,c15m=None,c1h=None):
     if not qs.get("pass"): short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
 
     trigger=(f"1H EMA8/13 + RSI/SMARSI {trend['bias']} → M15 {structure['state']} "
-             f"BOS/CHOCH → M5 AMD {amd['phase']} → IFVG REJECTION → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
+             f"ADX14={context15['adx14']:.1f}/{context15['state']} → M5 AMD {amd['phase']} "
+             f"→ IFVG REJECTION → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
     return {"schema":ENGINE_SCHEMA,"timeframe":"5M_ENTRY_V8_1","open":o5[-1],"high":h5[-1],"low":l5[-1],
             "close":c5[-1],"volume":v5[-1],"atr5":a5,"m15_close":c15[-1],"m15_ema20":e15[-1],
+            "m15_context":context15,"m15_adx14":float(context15.get("adx14",0.0)),
+            "m15_adx_rising":bool(context15.get("adx_rising",False)),
+            "m15_context_state":str(context15.get("state","WARMUP")),
             "trend_bias":trend.get("bias","NEUTRAL"),"trend_score":float(trend.get("score",0)),
             "trend":trend,"tss_bias":trend.get("bias","NEUTRAL"),"tss_score":float(trend.get("score",0)),
             "structure":structure.get("state","UNKNOWN"),"structure_bias":structure.get("bias","NEUTRAL"),
