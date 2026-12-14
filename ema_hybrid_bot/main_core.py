@@ -357,9 +357,16 @@ class Bot(base.Bot):
             return await super()._manage(symbol, st)
 
         active_sl = float(pos.get("sl") or 0.0)
+        trigger_tag = str(pos.get("trigger") or "").upper()
+        # Only a target explicitly tagged from a confirmed 5M swing may close a position.
+        # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
+        tp2_is_confirmed_swing = (
+            "TP2_5M_SWING_HIGH" in trigger_tag if side == "long"
+            else "TP2_5M_SWING_LOW" in trigger_tag
+        )
         if self.cfg.paper:
             sl_hit = (side == "long" and active_sl > 0 and price <= active_sl) or (side == "short" and active_sl > 0 and price >= active_sl)
-            tp2_hit = (side == "long" and tp2 > 0 and price >= tp2) or (side == "short" and tp2 > 0 and price <= tp2)
+            tp2_hit = tp2_is_confirmed_swing and ((side == "long" and tp2 > 0 and price >= tp2) or (side == "short" and tp2 > 0 and price <= tp2))
             if sl_hit or tp2_hit:
                 close_side = "sell" if side == "long" else "buy"
                 final_order = await self.client.create_order(symbol, close_side, live_amount, pos_side=side, reduce_only=True)
