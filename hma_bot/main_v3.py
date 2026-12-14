@@ -114,6 +114,32 @@ class Bot(base.Bot):
 
         sl_dist = abs(float(sig.entry_price) - float(sig.stop_loss))
         tp_dist = abs(float(sig.take_profit) - float(sig.entry_price))
+        is_r_plan_runtime = hasattr(self, "TP1_R")
+        signal_atr = float(getattr(sig, "atr", 0.0) or 0.0)
+
+        # EMA Hybrid must never open without a valid entry-time ATR risk plan.
+        # The strategy derives its structural SL from the closed 5M ATR; keep
+        # that exact distance when anchoring protection to the expected fill.
+        if is_r_plan_runtime:
+            valid_geometry = (
+                fill_ref > 0 and signal_atr > 0 and sl_dist > 0 and tp_dist > 0
+                and (
+                    (direction == "long" and float(sig.stop_loss) < float(sig.entry_price)
+                     and float(sig.take_profit) > float(sig.entry_price))
+                    or
+                    (direction == "short" and float(sig.stop_loss) > float(sig.entry_price)
+                     and float(sig.take_profit) < float(sig.entry_price))
+                )
+            )
+            if not valid_geometry:
+                self._view[symbol] = "ENTRY BLOCKED: invalid 5M ATR / SL / TP geometry"
+                base.logger.error(
+                    "[%s] EMA entry blocked: invalid risk plan entry=%.8g sl=%.8g tp=%.8g atr=%.8g",
+                    symbol, float(sig.entry_price), float(sig.stop_loss),
+                    float(sig.take_profit), signal_atr,
+                )
+                return
+
         sl = fill_ref - sl_dist if direction == "long" else fill_ref + sl_dist
         tp = fill_ref + tp_dist if direction == "long" else fill_ref - tp_dist
 
@@ -140,13 +166,24 @@ class Bot(base.Bot):
         fill = order.avg_price or fill_ref
         sl = fill - sl_dist if direction == "long" else fill + sl_dist
         tp = fill + tp_dist if direction == "long" else fill - tp_dist
+        initial_risk = abs(fill - sl)
+        tp1_price = (
+            fill + float(self.TP1_R) * initial_risk if direction == "long"
+            else fill - float(self.TP1_R) * initial_risk
+        ) if is_r_plan_runtime else 0.0
         st["pos"] = {
             "side": direction,
             "entry": fill,
             "sl": sl,
             "initial_sl": sl,
             "tp": tp,
-            "risk": abs(fill - sl),
+            "risk": initial_risk,
+            **({
+                "risk_atr": signal_atr,
+                "risk_source": "ENTRY_5M_ATR_STRUCTURE",
+                "tp1_price": tp1_price,
+                "tp2_rr": (tp_dist / initial_risk) if initial_risk > 0 else 0.0,
+            } if is_r_plan_runtime else {}),
             "amount": order.amount or amount,
             "margin_usd": required_margin,
             "leverage": self.cfg.leverage,
