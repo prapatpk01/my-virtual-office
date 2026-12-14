@@ -19,7 +19,6 @@ import signal
 from datetime import datetime, timezone
 
 import main_core as core
-import strategy_e as setup_e
 from spike_reversal_guard import analyze_spike_reversal
 from entry_alert_guard import EntryAlertGuardMixin
 from fx_session import fx_entry_session, format_next_open
@@ -182,7 +181,6 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             self.fx_preopen_hours = 4
         self._fx_session_status = None
         self._ema_alert_logger = _LOG
-        self.strat = setup_e.EMAHybridProStrategy(self.cfg.strategy_config())
         self._install_client_await_compat()
         self.strat.correlation_guard = self._metal_correlation_blocked
         self._cooldown_seconds = max(60, int(os.getenv('EMA_SYMBOL_COOLDOWN_MINUTES', '30')) * 60)
