@@ -398,7 +398,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID A+B+C+D+E QUALITY V2.5 [%s] symbols=%s margin=$%.2f "
+            "=== EMA HYBRID BESIGHT 15M CONFIRM / 5M ENTRY [%s] symbols=%s margin=$%.2f "
             "leverage=x%d max_pos=%d balance=%.2f ===",
             "PAPER" if self.cfg.paper else "LIVE",
             self.cfg.symbols,
@@ -415,30 +415,30 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid — BeSight Strategy | {mode}*\\n"
-                f"Symbols: `{', '.join(self.cfg.symbols)}`\\n"
+                f"📈 *EMA Hybrid — BeSight Strategy | {mode}*\n"
+                f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
-                f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\\n\\n"
+                f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
                 "15M Confirmation: Close>SMA14 + RSI≥52 + SMA slope UP for LONG | "
-                "Close<SMA14 + RSI≤48 + SMA slope DOWN for SHORT\\n"
+                "Close<SMA14 + RSI≤48 + SMA slope DOWN for SHORT\n"
                 "5M Entry: BeSight A EMA8/13 fresh cross | B EMA13 pullback/reclaim | "
-                "C Micro BOS + retest (OR entry routes)\\n"
-                "Entry confirmation: 15M direction must align with 5M setup\\n"
+                "C Micro BOS + retest (OR entry routes)\n"
+                "Entry confirmation: 15M direction must align with 5M setup\n"
                 f"SL: Structure + `{self.strat.SL_BUFFER_ATR:.2f} ATR` buffer | "
-                f"Gate `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%`\\n"
+                f"Gate `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%`\n"
                 f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → "
-                f"SL `BE+{self.TP1_LOCK_R:.2f}R`\\n"
+                f"SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
                 f"TP2: 5M swing/liquidity target, minimum `{self.strat.TP2_MIN_RR:.1f}R` "
-                f"(fallback `{self.strat.TP2_FALLBACK_R:.1f}R`)\\n"
+                f"(fallback `{self.strat.TP2_FALLBACK_R:.1f}R`)\n"
                 "No 1H bias filter | Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | "
-                "Open positions managed 24/7\\n"
+                "Open positions managed 24/7\n"
                 "Telegram: Entry + Setup A/B/C + TP1 + TP2/SL/TP1_LOCK alerts"
             )
 
         _LOG.info(
             "EMA Hybrid BeSight active: 15M confirmation / 5M entry, "
             "A/B/C BeSight triggers, structure SL, TP1 trim and TP2 liquidity target, "
-            "triple-confirm C, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
+            "15M confirmation, 5M BeSight entry routes, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
         )
 
 
