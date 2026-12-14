@@ -54,7 +54,7 @@ class _Module:
         # Keep the existing Sentinel fee-aware stop envelope; no ZIP risk
         # manager, leverage, sizing, or order settings are imported.
         min_risk = max(0.90 * atr5, 0.0040 * price)
-        max_risk = 1.80 * atr5
+        max_risk = 2.20 * atr5
         if min_risk > max_risk:
             return None
         risk = min(max(risk, min_risk), max_risk)
@@ -83,37 +83,46 @@ class TrendStrategyModule(_Module):
         e8, e13 = self_ema(hclose, 8), self_ema(hclose, 13)
         rsi = self_rsi(hclose, 14)
         rsi_sma = self_sma(rsi, 7)
-        if not all(np.isfinite(x) for x in (e8[-1], e13[-1], rsi[-1], rsi_sma[-1])):
+        h1_ranges = [max(0.0, _f(c.high) - _f(c.low)) for c in h1[-15:]]
+        h1_atr = float(np.mean(h1_ranges[-14:])) if len(h1_ranges) >= 14 else 0.0
+        if not all(np.isfinite(x) for x in (e8[-1], e13[-1], rsi[-1], rsi_sma[-1])) or h1_atr <= 0:
+            return None
+        ema_gap_atr = abs(float(e8[-1]) - float(e13[-1])) / h1_atr
+        if ema_gap_atr < 0.08:
             return None
         direction = None
-        if e8[-1] > e13[-1] and rsi[-1] > 50 and rsi[-1] > rsi_sma[-1]:
+        if e8[-1] > e13[-1] and rsi[-1] >= 52 and rsi[-1] > rsi_sma[-1]:
             direction = "long"
-        elif e8[-1] < e13[-1] and rsi[-1] < 50 and rsi[-1] < rsi_sma[-1]:
+        elif e8[-1] < e13[-1] and rsi[-1] <= 48 and rsi[-1] < rsi_sma[-1]:
             direction = "short"
         if not direction:
             return None
         structure = ctx["structure15"]
-        if structure["direction"] not in (direction, "neutral"):
+        if structure["direction"] != direction:
             return None
         ema9 = self_ema(cl, 9)
         atr5 = ctx["atr5"]
         bullish, bearish = cl[-1] > op[-1], cl[-1] < op[-1]
+        candle_body = abs(cl[-1] - op[-1])
         if direction == "long":
             pullback = lo[-1] <= ema9[-1] + 0.25 * atr5 and cl[-1] > ema9[-1] and bullish
             micro = cl[-1] > max(hi[-4:-1]) and bullish
+            not_extended = cl[-1] - ema9[-1] <= 0.85 * atr5 and candle_body <= 1.35 * atr5
         else:
             pullback = hi[-1] >= ema9[-1] - 0.25 * atr5 and cl[-1] < ema9[-1] and bearish
             micro = cl[-1] < min(lo[-4:-1]) and bearish
-        if not (pullback or micro):
+            not_extended = ema9[-1] - cl[-1] <= 0.85 * atr5 and candle_body <= 1.35 * atr5
+        if not (not_extended and (pullback or micro)):
             return None
-        conf = 0.62 + 0.08 * int(pullback) + 0.07 * int(micro)
-        conf += 0.04 if structure["direction"] == direction else 0.0
+        conf = 0.64 + 0.08 * int(pullback) + 0.07 * int(micro)
+        conf += min(0.04, ema_gap_atr * 0.04)
         return self.candidate(
             ctx, direction, conf, "TREND_PULLBACK" if pullback else "TREND_MICRO_BOS",
-            "PULLBACK_RECLAIM" if pullback else "MICRO_BOS_PULLBACK", 2.0,
+            "PULLBACK_RECLAIM" if pullback else "MICRO_BOS_PULLBACK", 2.2,
             {"1h_ema8": round(float(e8[-1]), 6), "1h_ema13": round(float(e13[-1]), 6),
+             "ema_gap_atr": round(ema_gap_atr, 3),
              "rsi": round(float(rsi[-1]), 2), "smarsi": round(float(rsi_sma[-1]), 2),
-             "structure15": structure["label"]},
+             "structure15": structure["label"], "not_extended": True},
         )
 
 
@@ -198,7 +207,7 @@ class RangeStrategyModule(_Module):
             conf = 0.78 + (0.04 if h1_bull else 0.0)
             return self.candidate(
                 ctx, "long", conf, "RANGE_LOW_SWEEP_CHOCH_RETEST",
-                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 1.8,
+                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 2.0,
                 {
                     "range_width_atr": round(width_atr, 2),
                     "location": round(location, 3),
@@ -215,7 +224,7 @@ class RangeStrategyModule(_Module):
             conf = 0.78 + (0.04 if h1_bear else 0.0)
             return self.candidate(
                 ctx, "short", conf, "RANGE_HIGH_SWEEP_CHOCH_RETEST",
-                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 1.8,
+                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 2.0,
                 {
                     "range_width_atr": round(width_atr, 2),
                     "location": round(location, 3),
@@ -253,13 +262,13 @@ class BreakoutStrategyModule(_Module):
         if cl15[-1] > prior_high and cl[-1] > max(hi[-5:-1]) and cl[-1] > op[-1] and body >= 0.25 * atr5:
             return self.candidate(
                 ctx, "long", min(0.92, 0.66 + min(vr, 2.0) * 0.08),
-                "BREAKOUT_BOS_RETEST", "BOS_RETEST", 2.2,
+                "BREAKOUT_BOS_RETEST", "BOS_RETEST", 2.4,
                 {"compression_atr": round(compression, 2), "volume_ratio": round(vr, 2)},
             )
         if cl15[-1] < prior_low and cl[-1] < min(lo[-5:-1]) and cl[-1] < op[-1] and body >= 0.25 * atr5:
             return self.candidate(
                 ctx, "short", min(0.92, 0.66 + min(vr, 2.0) * 0.08),
-                "BREAKDOWN_BOS_RETEST", "BOS_RETEST", 2.2,
+                "BREAKDOWN_BOS_RETEST", "BOS_RETEST", 2.4,
                 {"compression_atr": round(compression, 2), "volume_ratio": round(vr, 2)},
             )
         return None
@@ -286,6 +295,18 @@ class SMCICTStrategyModule(_Module):
                          for i in range(max(8, len(c5)-8), len(c5)-2))
         short_sweep = any(hi[i] > max(hi[max(0, i-8):i]) and cl[i] < max(hi[max(0, i-8):i])
                           for i in range(max(8, len(c5)-8), len(c5)-2))
+        # Require post-sweep displacement: meaningful body and close near the
+        # candle extreme before accepting an inverted-FVG retest.
+        bull_displacement = any(
+            cl[i] > op[i] and (cl[i] - op[i]) >= 0.60 * atr
+            and cl[i] >= lo[i] + 0.75 * max(hi[i] - lo[i], 1e-12)
+            for i in range(max(8, len(c5)-8), len(c5)-2)
+        )
+        bear_displacement = any(
+            cl[i] < op[i] and (op[i] - cl[i]) >= 0.60 * atr
+            and cl[i] <= lo[i] + 0.25 * max(hi[i] - lo[i], 1e-12)
+            for i in range(max(8, len(c5)-8), len(c5)-2)
+        )
         # Inverted FVG: prior opposite-direction imbalance is reclaimed, then
         # the latest closed candle retests the flipped boundary with rejection.
         bullish_ifvg = False
@@ -295,7 +316,7 @@ class SMCICTStrategyModule(_Module):
             bear_gap_low, bear_gap_high = hi[i], lo[i-2]
             if bear_gap_high > bear_gap_low and cl[i+1] > bear_gap_high:
                 bullish_ifvg = bullish_ifvg or (
-                    long_sweep and lo[-1] <= bear_gap_high + 0.12 * atr
+                    long_sweep and bull_displacement and lo[-1] <= bear_gap_high + 0.12 * atr
                     and cl[-1] > bear_gap_high and cl[-1] > op[-1]
                     and cl[-1] > max(hi[-5:-1])
                 )
@@ -303,21 +324,21 @@ class SMCICTStrategyModule(_Module):
             bull_gap_low, bull_gap_high = hi[i-2], lo[i]
             if bull_gap_high > bull_gap_low and cl[i+1] < bull_gap_low:
                 bearish_ifvg = bearish_ifvg or (
-                    short_sweep and hi[-1] >= bull_gap_low - 0.12 * atr
+                    short_sweep and bear_displacement and hi[-1] >= bull_gap_low - 0.12 * atr
                     and cl[-1] < bull_gap_low and cl[-1] < op[-1]
                     and cl[-1] < min(lo[-5:-1])
                 )
         if bullish_ifvg:
             return self.candidate(
                 ctx, "long", 0.82, "SMC_SWEEP_IFVG_RETEST",
-                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.4,
+                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.6,
                 {"accumulation_atr": round(accumulation_atr, 2), "sweep": "sell-side",
                  "ifvg": "bearish-gap flipped to support"},
             )
         if bearish_ifvg:
             return self.candidate(
                 ctx, "short", 0.82, "SMC_SWEEP_IFVG_RETEST",
-                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.4,
+                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.6,
                 {"accumulation_atr": round(accumulation_atr, 2), "sweep": "buy-side",
                  "ifvg": "bullish-gap flipped to resistance"},
             )
