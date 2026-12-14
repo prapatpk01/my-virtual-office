@@ -27,8 +27,8 @@
 Risk:
 - SL = recent 5M structure +/- 0.25 ATR
 - reject if initial SL distance < 0.35% or > 1.00%
-- TP1 = +1.12R; runtime trims 60% and moves remaining SL to BE+0.15R
-- TP2 = nearest confirmed 5M liquidity/swing pivot >= configured minimum R; no synthetic fallback
+- TP1 = +1.22R; runtime trims 70% and moves remaining SL to BE+0.15R
+- TP2 = +1.68R; closes the remaining 30% after TP1
 """
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     SL_MIN_PCT = float(os.getenv("EMA_5M_SL_MIN_PCT", "0.0035"))
     SL_MAX_PCT = float(os.getenv("EMA_5M_SL_MAX_PCT", "0.0100"))
     TP2_MIN_RR = float(os.getenv("EMA_ADV_TP2_MIN_RR", "1.60"))
-    TP2_FALLBACK_R = float(os.getenv("EMA_ADV_TP2_FALLBACK_R", "2.0"))
+    TP2_R = 1.68
 
     EMA_FAST = int(os.getenv("EMA_5M_FAST", "8"))
     EMA_SLOW = int(os.getenv("EMA_5M_SLOW", "13"))
@@ -299,9 +299,10 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         sl_ok, risk_pct = self._sl_gate(entry, risk)
         if not sl_ok:
             return None
-        tp2, rr, target_type = self._tp2(d5, trigger.side, entry, risk)
-        if tp2 <= 0 or target_type == "NO_SWING_TARGET":
-            return None
+        # Fixed two-stage R-multiple plan: TP1 1.22R, TP2 1.68R.
+        # TP2 is a deterministic price derived from the same initial structural risk.
+        tp2 = entry + self.TP2_R * risk if trigger.side == Side.LONG else entry - self.TP2_R * risk
+        rr, target_type = self.TP2_R, "FIXED_1_68R"
         atr = max(float(d5.atr.iloc[-1]), 1e-12)
         trend = Trend.BULL if trigger.side == Side.LONG else Trend.BEAR
         room_pct = abs(tp2-entry) / max(entry, 1e-12)
@@ -309,11 +310,11 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         reason = (
             f"EMA Hybrid BeSight Engine | {bias.reason} | 5M Entry=PASS | {trigger.setup} {trigger.trigger} | "
             f"ADX5M={trigger.adx:.1f} CHOP5M={trigger.chop:.1f} | "
-            f"SL={risk_pct*100:.2f}% | TP1=1.12R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
+            f"SL={risk_pct*100:.2f}% | TP1=1.22R trim70% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
         )
         return EntrySignal(
             trigger.side, entry, sl, tp2, trend, bias.rsi, trigger.adx, trigger.chop,
-            SetupType.PULLBACK, f"{trigger.trigger}|TP2_{target_type}", room_pct, atr, structure_px, reason,
+            SetupType.PULLBACK, f"{trigger.trigger}|TP2_1_68R", room_pct, atr, structure_px, reason,
         )
 
     def entry_status(self, df4h, df1h, df15, df5):
@@ -341,5 +342,5 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             f"RSI={bias.rsi:.1f} vs SMARSI | {trigger.reason} | "
             f"A=EMA8/13 Cross OR B=EMA13 Reclaim OR C=MicroBOS+Retest | "
             f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
-            f"TP1=1.12R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
+            f"TP1=1.22R trim70% BE+0.15R TP2=1.68R close remaining | Schedule={sched}{sl_note}"
         )
