@@ -71,6 +71,15 @@ def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strateg
 _V9_ENTRY_CONTEXT: dict[str, dict] = {}
 
 
+def _humanize_strategy_text(text: str) -> str:
+    """Hide the legacy lifecycle key from all user-facing Telegram text."""
+    return re.sub(
+        r"\\bSentinelV9\\(([^)]+)\\)",
+        lambda match: f"IndependentMultiStrategy({match.group(1)})",
+        str(text or ""),
+    )
+
+
 def _context_from_v9_meta(meta: dict) -> dict:
     meta = meta or {}
     a = meta.get("analysis_15m") or {}
@@ -420,7 +429,7 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         if ctx:
             text += "\n" + "\n".join(_context_lines(ctx))
-    return text
+    return _humanize_strategy_text(text)
 
 
 _ORIGINAL_NOTIFY = TelegramNotifier.notify
@@ -434,7 +443,7 @@ def _sentinel_notify(self, text: str):
             ctx = _V9_ENTRY_CONTEXT.get(f"{sym_m.group(1)}||{strat_m.group(1)}") or {}
             if ctx:
                 text += "\n" + "\n".join(_context_lines(ctx))
-    return _ORIGINAL_NOTIFY(self, text)
+    return _ORIGINAL_NOTIFY(self, _humanize_strategy_text(text))
 
 
 _ORIGINAL_NOTIFY_TRADE_CLOSED = TelegramNotifier.notify_trade_closed
@@ -459,7 +468,7 @@ def _sentinel_notify_trade_closed(self, symbol: str, outcome: dict, stats: dict)
     sign = "+" if pnl_usd >= 0 else "-"
     lines = [
         f"{result_emoji} *{label}*",
-        f"`{symbol}` {side} · `{strategy}`",
+        f"`{symbol}` {side} · `{_humanize_strategy_text(strategy)}`",
         f"Entry `{entry:,.4f}` → Exit `{exit_px:,.4f}`",
         f"💵 Net P&L `{sign}${abs(pnl_usd):,.4f}` | `{pnl_r:+.2f}R`",
     ]
@@ -475,6 +484,7 @@ _ORIGINAL_RENDER_STATS = TelegramNotifier._render_stats
 def _sentinel_render_stats(self, s: dict) -> str:
     text = _ORIGINAL_RENDER_STATS(self, s)
     groups = s.get("v9_engine_stats") or {}
+    text = _humanize_strategy_text(text)
     if not groups:
         return text
     lines = [text, "", "—" * 16, "MULTI-STRATEGY · BY MODULE", "—" * 16]
