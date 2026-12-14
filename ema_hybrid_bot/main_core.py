@@ -465,9 +465,11 @@ class Bot(base.Bot):
                 if risk <= 0:
                     initial_sl = float(pos.get("initial_sl") or pos.get("sl") or 0.0)
                     risk = abs(entry - initial_sl) if entry > 0 and initial_sl > 0 else 0.0
+                # Do not fabricate TP1 at entry when a legacy position has no
+                # original risk distance. A valid TP1 requires a positive risk.
                 tp1 = (
-                    entry + self.TP1_R * risk if side == "long"
-                    else entry - self.TP1_R * risk if side == "short"
+                    entry + self.TP1_R * risk if side == "long" and risk > 0
+                    else entry - self.TP1_R * risk if side == "short" and risk > 0
                     else 0.0
                 )
                 tp2 = float(pos.get("tp") or 0.0)
