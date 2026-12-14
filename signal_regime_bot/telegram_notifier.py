@@ -49,11 +49,25 @@ class TelegramNotifier:
                         body = await r.text()
                         logger.warning("[TG] sendMessage %s (markdown=%s): %s",
                                        r.status, _markdown, body[:200])
-                        # A 400 is almost always a Markdown parse error (an
-                        # unbalanced `*`/`_`/backtick in a symbol or reason
-                        # string). Retry ONCE as plain text so the alert still
-                        # lands instead of vanishing silently.
-                        if r.status == 400 and _markdown:
+
+                        # Telegram rejects malformed Markdown with HTTP 400
+                        # (for example an unescaped underscore in a symbol or
+                        # an unmatched *, _, or backtick). Retry only that
+                        # specific class of error as plain text. Do not retry
+                        # other 400s such as an invalid chat_id or message.
+                        parse_error = (
+                            r.status == 400
+                            and _markdown
+                            and (
+                                "can't parse entities" in body.lower()
+                                or "parse entities" in body.lower()
+                            )
+                        )
+                        if parse_error:
+                            logger.warning(
+                                "[TG] Markdown parse failed; retrying the same "
+                                "message once without parse_mode."
+                            )
                             return await self._send_message(text, _markdown=False)
                         return False
                     return True
