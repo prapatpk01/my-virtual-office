@@ -74,7 +74,7 @@ _V9_ENTRY_CONTEXT: dict[str, dict] = {}
 def _humanize_strategy_text(text: str) -> str:
     """Hide the legacy lifecycle key from all user-facing Telegram text."""
     return re.sub(
-        r"\\bSentinelV9\\(([^)]+)\\)",
+        r"\bSentinelV9\(([^)]+)\)",
         lambda match: f"IndependentMultiStrategy({match.group(1)})",
         str(text or ""),
     )
