@@ -456,6 +456,7 @@ class Bot(base.Bot):
             ("B_EMA13_RECLAIM", "B EMA13 RECLAIM"),
             ("B_PULLBACK_RECLAIM", "B PULLBACK"),
             ("C_MICRO_BOS_RETEST", "C MICRO BOS"),
+            ("UNKNOWN", "UNCLASSIFIED LEGACY"),
             ("C_BOLL_MACD_KDJ", "C BOLL/MACD/KDJ"),
             ("D_MA5_MA20", "D MA5/MA20"),
             ("E_MACD_VOLUME", "E MACD/VOLUME"),
