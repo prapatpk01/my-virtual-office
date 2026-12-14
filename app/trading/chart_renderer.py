@@ -360,15 +360,12 @@ def render_entry_chart(
                 retest_marker_drawn = True
 
         else:
-            macd_line_arr, macd_signal_arr, macd_hist_arr = BaseStrategy.macd(
-                closes,
-                macd_fast,
-                macd_slow,
-                macd_signal_period,
-            )
-            macd_line = pd.Series(macd_line_arr, index=df.index)
-            macd_sig = pd.Series(macd_signal_arr, index=df.index)
-            macd_hist = pd.Series(macd_hist_arr, index=df.index)
+            _close_series = pd.Series(closes, index=df.index, dtype=float)
+            _macd_fast = _close_series.ewm(span=macd_fast, adjust=False).mean()
+            _macd_slow = _close_series.ewm(span=macd_slow, adjust=False).mean()
+            macd_line = _macd_fast - _macd_slow
+            macd_sig = macd_line.ewm(span=macd_signal_period, adjust=False).mean()
+            macd_hist = macd_line - macd_sig
             hist_colors = [
                 "#22c55e" if (value == value and value >= 0) else "#ef4444"
                 for value in macd_hist
