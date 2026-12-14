@@ -341,6 +341,18 @@ class Bot(base.Bot):
         entry = float(pos.get("entry") or 0.0)
         risk = float(pos.get("risk") or 0.0)
         tp2 = float(pos.get("tp") or 0.0)
+        initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+        active_sl_for_risk = float(pos.get("sl") or 0.0)
+        if risk <= 0 and entry > 0 and initial_sl > 0:
+            risk = abs(entry - initial_sl)
+        if risk <= 0 and entry > 0 and not pos.get("tp1_done") and active_sl_for_risk > 0:
+            if (side == "long" and active_sl_for_risk < entry) or (side == "short" and active_sl_for_risk > entry):
+                risk = abs(entry - active_sl_for_risk)
+        if risk <= 0 and entry > 0 and pos.get("tp1_done") and active_sl_for_risk > 0:
+            lock_distance = active_sl_for_risk - entry if side == "long" else entry - active_sl_for_risk
+            if lock_distance > 0:
+                risk = lock_distance / self.TP1_LOCK_R
+                pos["risk"] = risk
 
         if side not in ("long", "short") or entry <= 0:
             return await super()._manage(symbol, st)
