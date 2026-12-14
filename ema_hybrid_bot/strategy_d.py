@@ -83,6 +83,12 @@ class EMAHybridProStrategy(_BASE.EMAHybridProStrategy):
                 found = i
         return found
 
+    def _bias15(self, df1h: pd.DataFrame):
+        """Compatibility shim: strategy_e's router calls the legacy _bias15 name
+        with the 1H frame. Use the current 1H bias implementation.
+        """
+        return self._bias1h(df1h)
+
     def _trigger_d(self, df5: pd.DataFrame, bias_side):
         if not self.D_ENABLED or bias_side is None or len(df5) < 80:
             return None
