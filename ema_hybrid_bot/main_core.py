@@ -473,11 +473,14 @@ class Bot(base.Bot):
                 tp2 = float(pos.get("tp") or 0.0)
                 active_sl = float(pos.get("sl") or 0.0)
                 sl_label = "ACTIVE SL" if pos.get("tp1_done") else "SL"
+                tp1_text = f"{tp1:.6g}" if tp1 > 0 else "N/A (legacy risk missing)"
+                tp2_text = f"{tp2:.6g}" if tp2 > 0 else "N/A (not stored)"
+                sl_text = f"{active_sl:.6g}" if active_sl > 0 else "N/A (not stored)"
                 open_lines.extend([
                     f"📌 {symbol.split('/')[0]} {side.upper() or '?'} @ {entry:.6g} | {setup}",
-                    f"   🎯 TP1: {tp1:.6g} ({'DONE' if pos.get('tp1_done') else 'WAIT'}) | Target {self.TP1_R:.2f}R",
-                    f"   🎯 TP2: {tp2:.6g} (Liquidity/Swing)",
-                    f"   🛑 {sl_label}: {active_sl:.6g}",
+                    f"   🎯 TP1: {tp1_text} ({'DONE' if pos.get('tp1_done') else 'WAIT'}) | Target {self.TP1_R:.2f}R",
+                    f"   🎯 TP2: {tp2_text} (Liquidity/Swing)",
+                    f"   🛑 {sl_label}: {sl_text}",
                 ])
 
         def pf_text(v: float) -> str:
