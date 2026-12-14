@@ -174,7 +174,7 @@ class Bot(base.Bot):
                 tmp_path = self._ema_journal_path + ".tmp"
                 with open(tmp_path, "w", encoding="utf-8") as f:
                     for row in active_rows:
-                        f.write(json.dumps(row, separators=(",", ":")) + "\\n")
+                        f.write(json.dumps(row, separators=(",", ":")) + "\n")
                 os.replace(tmp_path, self._ema_journal_path)
                 _LOG.info(
                     "[EMA STATS] removed %d legacy/non-BeSight journal rows; kept %d BeSight rows",
