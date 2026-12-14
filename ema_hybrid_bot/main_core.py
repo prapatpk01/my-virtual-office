@@ -474,9 +474,11 @@ class Bot(base.Bot):
                 ))
                 risk = float(pos.get("risk") or 0.0)
                 initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+                active_sl = float(pos.get("sl") or 0.0)
+                if risk <= 0 and entry > 0 and initial_sl <= 0 and not pos.get("tp1_done") and active_sl > 0:
+                    initial_sl = active_sl
                 if risk <= 0 and entry > 0 and initial_sl > 0:
                     risk = abs(entry - initial_sl)
-                active_sl = float(pos.get("sl") or 0.0)
                 # If TP1 already happened, BE+0.15R lock is a recoverable source of initial R.
                 if risk <= 0 and pos.get("tp1_done") and entry > 0 and active_sl > 0:
                     lock_distance = (active_sl - entry) if side == "long" else (entry - active_sl)
