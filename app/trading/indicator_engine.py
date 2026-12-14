@@ -1,10 +1,9 @@
 """Adaptive SMC MTF V8.0 indicator engine.
 
 Pipeline (closed candles only):
-  1H  Trend direction (EMA8/13 + RSI14/SMARSI14)
-  15M Market Structure (HH/HL, LH/LL, BOS/CHOCH)
-  5M  Accumulation -> liquidity sweep -> distribution -> IFVG rejection
-      -> micro BOS -> pullback
+  1H  Trend direction (EMA5/9 + RSI14/SMARSI14)
+  15M Context quality (EMA20 + market structure + ADX14)
+  5M  Entry trigger (EMA8/13 crossover in the 1H direction)
   
   
 
@@ -143,18 +142,32 @@ def _pivots(values,kind,left=2,right=2):
 
 
 def _trend_1h(candles):
-    """1H directional filter: EMA8/13 alignment, close vs EMA8, and RSI(14) vs SMARSI(14)."""
+    """1H bias: EMA5/9 alignment plus RSI14 relative to its 14-period SMA (SMARSI)."""
     c=_series(candles,"close",4)
     if len(c)<35:return {"bias":"NEUTRAL","score":0.0}
-    e8=ema(c,8); e13=ema(c,13); r=_rsi(c,14); rs=_sma(r,14)
-    long_ok=e8[-1]>e13[-1] and c[-1]>e8[-1] and r[-1]>rs[-1]
-    short_ok=e8[-1]<e13[-1] and c[-1]<e8[-1] and r[-1]<rs[-1]
+    e5=ema(c,5); e9=ema(c,9); r=_rsi(c,14); rs=_sma(r,14)
+    long_ok=e5[-1]>e9[-1] and r[-1]>rs[-1]
+    short_ok=e5[-1]<e9[-1] and r[-1]<rs[-1]
     bias="LONG" if long_ok else "SHORT" if short_ok else "NEUTRAL"
-    spread=abs(e8[-1]-e13[-1])/max(abs(c[-1]),1e-12)*10000.0
+    spread=abs(e5[-1]-e9[-1])/max(abs(c[-1]),1e-12)*10000.0
     rsi_edge=abs(r[-1]-rs[-1])
     score=min(100.0,60.0+min(spread,20.0)+min(rsi_edge,20.0)) if bias!="NEUTRAL" else 40.0
-    return {"bias":bias,"score":score,"close":c[-1],"ema8":e8[-1],"ema13":e13[-1],
+    return {"bias":bias,"score":score,"close":c[-1],"ema5":e5[-1],"ema9":e9[-1],
             "rsi14":r[-1],"smarsi14":rs[-1],"long_ok":long_ok,"short_ok":short_ok}
+
+
+def _entry_cross_5m(candles):
+    """M5 entry trigger: fresh EMA8/13 cross on the latest closed candle."""
+    c=_series(candles,"close",4)
+    if len(c)<35:
+        return {"long_cross":False,"short_cross":False,"ema8":0.0,"ema13":0.0,"reason":"WARMUP"}
+    e8=ema(c,8); e13=ema(c,13)
+    long_cross=e8[-2]<=e13[-2] and e8[-1]>e13[-1]
+    short_cross=e8[-2]>=e13[-2] and e8[-1]<e13[-1]
+    return {"long_cross":long_cross,"short_cross":short_cross,
+            "ema8":float(e8[-1]),"ema13":float(e13[-1]),
+            "ema8_prev":float(e8[-2]),"ema13_prev":float(e13[-2]),
+            "reason":"CROSS_UP" if long_cross else "CROSS_DOWN" if short_cross else "NO_CROSS"}
 
 
 def _structure_15m(candles):
@@ -201,15 +214,26 @@ def _context_15m(candles, structure):
             "quality_adjustment":adjustment}
 
 
-def _apply_m15_context(quality, context):
-    """Apply a small M15 ADX confidence adjustment; never hard-block on ADX."""
+def _apply_m15_context(quality, context, direction):
+    """Use M15 ADX, structure and EMA20 as a directional quality modifier, not a hard gate."""
     out=dict(quality)
     parts=dict(out.get("parts") or {})
     base=float(out.get("score",0.0))
     adjustment=float(context.get("quality_adjustment",0.0))
+    structure_bias=context.get("structure_bias","NEUTRAL")
+    ema_side=context.get("ema_side","UNKNOWN")
+    if structure_bias==direction:
+        adjustment+=5.0
+    elif structure_bias in ("LONG","SHORT"):
+        adjustment-=5.0
+    if (direction=="LONG" and ema_side=="ABOVE") or (direction=="SHORT" and ema_side=="BELOW"):
+        adjustment+=3.0
+    elif (direction=="LONG" and ema_side=="BELOW") or (direction=="SHORT" and ema_side=="ABOVE"):
+        adjustment-=3.0
+    adjustment=max(-13.0,min(13.0,adjustment))
     out["base_score"]=base
     out["m15_context_adjustment"]=adjustment
-    parts["m15_adx_context"]=adjustment
+    parts["m15_context"]=adjustment
     out["parts"]=parts
     out["score"]=max(0.0,min(100.0,base+adjustment))
     out["pass"]=out["score"]>=QUALITY_MIN and not bool(out.get("veto"))
@@ -333,52 +357,53 @@ def compute(c5m,c15m=None,c1h=None):
     trend=_trend_1h(c1h)
     structure=_structure_15m(c15m)
     context15=_context_15m(c15m,structure)
+    entry=_entry_cross_5m(c5m)
+    # Retain legacy SMC diagnostics for dashboards/telemetry; they are no longer entry gates.
     amd=_amd_5m(c5m)
     il=_ifvg_5m(c5m,"LONG"); is_=_ifvg_5m(c5m,"SHORT")
     ml=_micro_confirm(c5m,"LONG",il); ms1=_micro_confirm(c5m,"SHORT",is_)
-    ql=_apply_m15_context(_momentum_quality(c5m,"LONG"),context15)
-    qs=_apply_m15_context(_momentum_quality(c5m,"SHORT"),context15)
+    ql=_apply_m15_context(_momentum_quality(c5m,"LONG"),context15,"LONG")
+    qs=_apply_m15_context(_momentum_quality(c5m,"SHORT"),context15,"SHORT")
 
     c5=_series(c5m,"close",4); o5=_series(c5m,"open",1); h5=_series(c5m,"high",2); l5=_series(c5m,"low",3); v5=_series(c5m,"volume",5)
     c15=_series(c15m,"close",4); e15=ema(c15,20)
     _,a5=_atr(c5m); rtl,rts=_runner_trails(c5m,a5)
 
-    long_base=(trend.get("bias")=="LONG" and structure.get("allow_long") and
-               amd.get("long_ready") and il.get("valid") and ml.get("entry_ready"))
-    short_base=(trend.get("bias")=="SHORT" and structure.get("allow_short") and
-                amd.get("short_ready") and is_.get("valid") and ms1.get("entry_ready"))
+    # Entry requires only aligned 1H bias + a fresh M5 EMA8/13 cross + passing M15-adjusted quality.
+    long_base=(trend.get("bias")=="LONG" and entry.get("long_cross"))
+    short_base=(trend.get("bias")=="SHORT" and entry.get("short_cross"))
     long_sig=bool(long_base and ql.get("pass")); short_sig=bool(short_base and qs.get("pass"))
     d="LONG" if long_sig else "SHORT" if short_sig else "NONE"
     chosen=il if d=="LONG" else is_ if d=="SHORT" else {}
     micro=ml if d=="LONG" else ms1 if d=="SHORT" else {}
     quality=ql if d=="LONG" else qs if d=="SHORT" else {}
     sl=0.0; cycle=""
+    # Structural M5 stop: latest confirmed pivot within 20 bars, with a recent-range fallback.
+    ph5=_pivots(h5,"high",2,2); pl5=_pivots(l5,"low",2,2)
+    recent_ph=[p for p in ph5 if p[0]>=len(c5)-20]
+    recent_pl=[p for p in pl5 if p[0]>=len(c5)-20]
+    swing_low=recent_pl[-1][1] if recent_pl else min(l5[-20:])
+    swing_high=recent_ph[-1][1] if recent_ph else max(h5[-20:])
     if d=="LONG":
-        structural=min(float(amd["manipulation_low"]),float(micro["swing"]))
-        sl=structural-.15*a5; cycle=amd.get("long_cycle_id","")
+        sl=float(swing_low)-.15*a5
     elif d=="SHORT":
-        structural=max(float(amd["manipulation_high"]),float(micro["swing"]))
-        sl=structural+.15*a5; cycle=amd.get("short_cycle_id","")
+        sl=float(swing_high)+.15*a5
 
     long_blockers=[]; short_blockers=[]
     if trend.get("bias")!="LONG": long_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
-    if not structure.get("allow_long"): long_blockers.append("M15_"+str(structure.get("state","UNKNOWN")))
-    if not amd.get("long_ready"): long_blockers.append("AMD_"+str(amd.get("phase","WAIT")))
-    if not il.get("valid"): long_blockers.append("NO_IFVG_LONG")
-    if not ml.get("entry_ready"): long_blockers.append("MICRO_"+str(ml.get("reason","WAIT")))
+    if not entry.get("long_cross"): long_blockers.append("M5_NO_EMA8_13_CROSS_UP")
     if not ql.get("pass"): long_blockers.append("KDJ_VETO_LONG" if ql.get("veto") else f"QUALITY_{ql.get('score',0):.0f}")
     if trend.get("bias")!="SHORT": short_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
-    if not structure.get("allow_short"): short_blockers.append("M15_"+str(structure.get("state","UNKNOWN")))
-    if not amd.get("short_ready"): short_blockers.append("AMD_"+str(amd.get("phase","WAIT")))
-    if not is_.get("valid"): short_blockers.append("NO_IFVG_SHORT")
-    if not ms1.get("entry_ready"): short_blockers.append("MICRO_"+str(ms1.get("reason","WAIT")))
+    if not entry.get("short_cross"): short_blockers.append("M5_NO_EMA8_13_CROSS_DOWN")
     if not qs.get("pass"): short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
 
-    trigger=(f"1H EMA8/13 + RSI/SMARSI {trend['bias']} → M15 {structure['state']} "
-             f"ADX14={context15['adx14']:.1f}/{context15['state']} → M5 AMD {amd['phase']} "
-             f"→ IFVG REJECTION → MICRO BOS → PULLBACK {d}") if d!="NONE" else ""
-    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_ENTRY_V8_1","open":o5[-1],"high":h5[-1],"low":l5[-1],
+    trigger=(f"1H EMA5/9 + RSI/SMARSI {trend['bias']} → M5 EMA8/13 {entry['reason']} "
+             f"→ M15 CONTEXT {context15['state']} ADX14={context15['adx14']:.1f} "
+             f"QUALITY={quality.get('score',0):.0f} {d}") if d!="NONE" else ""
+    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_EMA_CROSS_ENTRY_V9","open":o5[-1],"high":h5[-1],"low":l5[-1],
             "close":c5[-1],"volume":v5[-1],"atr5":a5,"m15_close":c15[-1],"m15_ema20":e15[-1],
+            "entry_cross":entry,"entry_ema8":float(entry.get("ema8",0.0)),
+            "entry_ema13":float(entry.get("ema13",0.0)),
             "m15_context":context15,"m15_adx14":float(context15.get("adx14",0.0)),
             "m15_adx_rising":bool(context15.get("adx_rising",False)),
             "m15_context_state":str(context15.get("state","WARMUP")),
@@ -396,6 +421,7 @@ def compute(c5m,c15m=None,c1h=None):
             "manipulation_low":float(amd.get("manipulation_low",0) or 0),
             "manipulation_high":float(amd.get("manipulation_high",0) or 0),
             "runner_trail_long":rtl,"runner_trail_short":rts,
+            "entry_swing_low":float(swing_low),"entry_swing_high":float(swing_high),
             "runner_momentum_long":bool(ql.get("base_score",ql.get("score",0))>=65 and not ql.get("veto")),
             "runner_momentum_short":bool(qs.get("base_score",qs.get("score",0))>=65 and not qs.get("veto")),
             "sl":sl,"long_signal":long_sig,"short_signal":short_sig,"direction":d,"trigger":trigger,
