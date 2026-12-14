@@ -74,11 +74,10 @@ class TrendStrategyModule(_Module):
     name, weight_env, default_weight = "TREND", "MS_WEIGHT_TREND", 1.0
 
     def evaluate(self, ctx):
-        h1, c15, c5 = ctx["h1"], ctx["c15"], ctx["c5"]
-        if len(h1) < 40 or len(c15) < 35 or len(c5) < 25:
+        h1, c5 = ctx["h1"], ctx["c5"]
+        if len(h1) < 40 or len(c5) < 25:
             return None
         _, _, _, hclose, _ = _ohlc(h1)
-        _, _, _, mclose, _ = _ohlc(c15)
         op, hi, lo, cl, vol = _ohlc(c5)
         e8, e13 = self_ema(hclose, 8), self_ema(hclose, 13)
         rsi = self_rsi(hclose, 14)
@@ -96,9 +95,6 @@ class TrendStrategyModule(_Module):
         elif e8[-1] < e13[-1] and rsi[-1] < rsi_sma[-1]:
             direction = "short"
         if not direction:
-            return None
-        structure = ctx["structure15"]
-        if structure["direction"] != direction:
             return None
         ema9 = self_ema(cl, 9)
         atr5 = ctx["atr5"]
@@ -122,7 +118,7 @@ class TrendStrategyModule(_Module):
             {"1h_ema8": round(float(e8[-1]), 6), "1h_ema13": round(float(e13[-1]), 6),
              "ema_gap_atr": round(ema_gap_atr, 3),
              "rsi": round(float(rsi[-1]), 2), "smarsi": round(float(rsi_sma[-1]), 2),
-             "structure15": structure["label"], "not_extended": True},
+             "not_extended": True},
         )
 
 
