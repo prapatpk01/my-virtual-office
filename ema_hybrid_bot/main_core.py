@@ -56,6 +56,8 @@ def _ohlcv_to_df(raw):
 
 def _setup_key_from_trigger(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "BESIGHT_DYN_EARLY_" in t:
+        return "D_DYNAMIC_EARLY"
     if "BESIGHT_A_CROSS_" in t:
         return "A_EMA_CROSS"
     if "BESIGHT_B_RECLAIM_" in t:
@@ -67,6 +69,7 @@ def _setup_key_from_trigger(trigger: str) -> str:
 def _setup_label_from_trigger(trigger: str) -> str:
     key = _setup_key_from_trigger(trigger)
     return {
+        "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY",
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
         "B_EMA13_RECLAIM": "B · EMA13 RECLAIM",
         "C_MICRO_BOS_RETEST": "C · MICRO BOS + RETEST",
@@ -76,6 +79,8 @@ def _setup_label_from_trigger(trigger: str) -> str:
 
 def _setup_label_from_text(text: str) -> str | None:
     upper = str(text or "").upper()
+    if "BESIGHT_DYN_EARLY_" in upper:
+        return "D · DYNAMIC EARLY"
     if "BESIGHT_A_CROSS_" in upper or "EMA5M_CROSS_" in upper:
         return "A · EMA8/13 CROSS"
     if "BESIGHT_B_RECLAIM_" in upper:
@@ -563,7 +568,7 @@ class Bot(base.Bot):
                 side = str(pos.get("side") or "").lower()
                 trigger = str(pos.get("trigger") or "").upper()
                 is_besight = any(tag in trigger for tag in (
-                    "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
+                    "BESIGHT_DYN_EARLY_", "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
                 ))
                 # Legacy PAPER positions without an original stop get a deterministic
                 # structural stop from the active 5M ATR/structure model.
@@ -679,7 +684,7 @@ class Bot(base.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID PRO A+B MTF [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
+            "=== EMA HYBRID PRO DYNAMIC MTF [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
@@ -690,11 +695,11 @@ class Bot(base.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid Pro A+B — {mode}*\n"
+                f"📈 *EMA Hybrid Pro Dynamic Early — {mode}*\n"
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                "15M Bias → 5M A/B Execution\n"
+                "1H Trend → 15M Context ≥60 → 5M Dynamic Early Entry ≥50/100\n"
                 f"15M Bias: Close vs SMA{self.strat.SMA_LEN} + RSI{self.strat.RSI_LEN} side of `{self.strat.BIAS_RSI_MID:.0f}`\n"
                 f"A: EMA{self.strat.EMA_FAST}/{self.strat.EMA_SLOW} fresh cross\n"
                 "B: Pullback to EMA13 → reclaim / micro BOS\n"
@@ -709,7 +714,7 @@ class Bot(base.Bot):
             "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
             getattr(ema_build_entry_chart, "__module__", "unknown"),
         )
-        _LOG.info("EMA Hybrid A+B startup complete: setup attribution + lifecycle Telegram alerts active")
+        _LOG.info("EMA Hybrid Dynamic Early startup complete: setup attribution + lifecycle Telegram alerts active")
 
 
 async def _main():
