@@ -38,9 +38,10 @@ class TelegramNotifier:
         if not self.enabled:
             return False
         url = API.format(token=self.token, method="sendMessage")
-        payload = {"chat_id": self.chat_id, "text": text}
-        if _markdown:
-            payload["parse_mode"] = "Markdown"
+        # Send alert bodies as plain text. Dynamic symbols, exchange errors,
+        # and setup labels can contain Markdown-reserved characters that make
+        # Telegram reject the entire notification with HTTP 400.
+        payload = {"chat_id": self.chat_id, "text": text.replace("*", "").replace("`", "")}
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload,
@@ -84,8 +85,8 @@ class TelegramNotifier:
         try:
             data = aiohttp.FormData()
             data.add_field("chat_id", self.chat_id)
-            data.add_field("caption", caption[:1024])
-            data.add_field("parse_mode", "Markdown")
+            # Captions also use plain text to avoid Telegram entity parsing errors.
+            data.add_field("caption", caption[:1024].replace("*", "").replace("`", ""))
             with open(path, "rb") as f:
                 data.add_field("photo", f.read(), filename="chart.png", content_type="image/png")
             async with aiohttp.ClientSession() as session:
