@@ -478,19 +478,6 @@ class Bot(base.Bot):
             w, l, net, pf, wr = metrics(block)
             by_symbol.append(f"{symbol.split('/')[0]:5s} {len(block)} trades | {wr:.0f}% WR | PF {pf_text(pf)} | ${net:+.2f}")
 
-        by_setup = []
-        setup_names = (
-            ("A_EMA_CROSS", "BeSight A · EMA8/13 CROSS"),
-            ("B_EMA13_RECLAIM", "BeSight B · EMA13 RECLAIM"),
-            ("C_MICRO_BOS_RETEST", "BeSight C · MICRO BOS + RETEST"),
-        )
-        for key, label in setup_names:
-            block = [r for r in month_rows if row_setup_key(r) == key]
-            if not block:
-                continue
-            w, l, net, pf, wr = metrics(block)
-            by_setup.append(f"{label:14s} {len(block)} | {wr:.0f}% WR | PF {pf_text(pf)} | ${net:+.2f}")
-
         return "\n".join([
             "📊 EMA Hybrid Advanced Stats",
             "",
@@ -511,11 +498,6 @@ class Bot(base.Bot):
             f"BY SYMBOL — {month_label}",
             sep,
             *(by_symbol or ["(no completed EMA Hybrid trades this month)"]),
-            "",
-            sep,
-            f"BY SETUP — {month_label}",
-            sep,
-            *(by_setup or ["(no completed BeSight setup trades this month)"]),
             "",
             sep,
             f"SINCE {since_label}",
