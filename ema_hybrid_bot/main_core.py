@@ -20,6 +20,11 @@ if HMA not in sys.path:
     sys.path.insert(0, HMA)
 
 import main_v15 as base
+from chart_engine import build_entry_chart as ema_build_entry_chart
+
+# main_v3 resolves its chart renderer from the original HMA base module.
+# Bind the same 5M renderer explicitly for the EMA Hybrid runtime.
+base.v14.v13.v12.v11.v10.v9.v8.v7.v5.v4.v3.base.build_entry_chart = ema_build_entry_chart
 
 _strategy_path = os.path.join(HERE, "strategy.py")
 _strategy_spec = importlib.util.spec_from_file_location("ema_hybrid_bot_strategy", _strategy_path)
@@ -559,7 +564,10 @@ class Bot(base.Bot):
                 # structural stop from the active 5M ATR/structure model.
                 if not self.cfg.paper:
                     pass
-                elif float(pos.get("risk") or 0.0) <= 0 and float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0) <= 0:
+                else:
+                    # Always let the recovery validator inspect every open PAPER
+                    # position. Legacy state can contain partial/stale risk fields
+                    # (e.g. risk without SL, or initial_sl without active sl).
                     await self._recover_legacy_atr_levels(symbol, pos)
                 risk = float(pos.get("risk") or 0.0)
                 initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
