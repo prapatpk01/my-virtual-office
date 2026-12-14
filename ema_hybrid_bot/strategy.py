@@ -2,7 +2,7 @@
 
 1H direction: EMA5/EMA9 + RSI14 versus SMARSI14.
 5M entry: fresh EMA8/EMA13 crossover in the 1H bias direction.
-15M context quality: price structure, EMA20 and ADX14 adjust a 0-100 score.
+15M context quality: Structure + MACD + CHOP14 + ADX14 dynamic score (60/100 minimum).
 Existing structural stop, TP1 trim/BE lock and fixed TP2 risk plan are retained.
 """
 from __future__ import annotations
@@ -47,8 +47,13 @@ class ContextView:
     score: float
     adx: float
     chop: float
-    ema20: float
     structure: str
+    macd: str
+    structure_score: float
+    macd_score: float
+    chop_score: float
+    adx_score: float
+    confirmed: bool
     reason: str
 
 
@@ -66,7 +71,12 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     RSI_LEN = int(os.getenv("EMA_1H_RSI_LEN", "14"))
     RSI_SMA_LEN = int(os.getenv("EMA_1H_RSI_SMA_LEN", "14"))
     CONTEXT_ADX_LEN = int(os.getenv("EMA_15M_ADX_LEN", "14"))
-    CONTEXT_QUALITY_MIN = float(os.getenv("EMA_15M_QUALITY_MIN", "65"))
+    CONTEXT_CHOP_LEN = int(os.getenv("EMA_15M_CHOP_LEN", "14"))
+    CONTEXT_MACD_FAST = int(os.getenv("EMA_15M_MACD_FAST", "12"))
+    CONTEXT_MACD_SLOW = int(os.getenv("EMA_15M_MACD_SLOW", "26"))
+    CONTEXT_MACD_SIGNAL = int(os.getenv("EMA_15M_MACD_SIGNAL", "9"))
+    # User-selected rule: strictly greater than 59 points (60/100 minimum).
+    CONTEXT_QUALITY_MIN = 60.0
     SWING_LOOKBACK = max(20, int(os.getenv("EMA_5M_SWING_LOOKBACK", "48")))
     STRUCTURE_LOOKBACK = max(6, int(os.getenv("EMA_5M_STRUCTURE_LOOKBACK", "12")))
 
@@ -122,11 +132,16 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         mdi=100*mdm.ewm(alpha=1.0/n,adjust=False,min_periods=n).mean()/atr.replace(0,1e-12)
         dx=100*(pdi-mdi).abs()/(pdi+mdi).replace(0,1e-12)
         d["adx14"]=dx.ewm(alpha=1.0/n,adjust=False,min_periods=n).mean()
-        d["ema20"]=self._ema(c,20)
-        trsum=tr.rolling(14,min_periods=14).sum()
-        rng=h.rolling(14,min_periods=14).max()-l.rolling(14,min_periods=14).min()
+        chop_len=self.CONTEXT_CHOP_LEN
+        trsum=tr.rolling(chop_len,min_periods=chop_len).sum()
+        rng=h.rolling(chop_len,min_periods=chop_len).max()-l.rolling(chop_len,min_periods=chop_len).min()
         ratio=(trsum/rng.replace(0,1e-12)).clip(lower=1e-12)
-        d["chop14"]=100*ratio.apply(lambda x: __import__("math").log10(x))/__import__("math").log10(14.0)
+        d["chop14"]=100*ratio.apply(lambda x: __import__("math").log10(x))/__import__("math").log10(float(chop_len))
+        macd_fast=self._ema(c,self.CONTEXT_MACD_FAST)
+        macd_slow=self._ema(c,self.CONTEXT_MACD_SLOW)
+        d["macd_line"]=macd_fast-macd_slow
+        d["macd_signal"]=d["macd_line"].ewm(span=self.CONTEXT_MACD_SIGNAL,adjust=False).mean()
+        d["macd_hist"]=d["macd_line"]-d["macd_signal"]
         return d
 
     def _bias1h(self, df1h):
@@ -156,28 +171,70 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         return TriggerView(None,False,"NONE","NONE",f"5M WAIT: no fresh EMA8/13 cross aligned with {bias_side.value}")
 
     def _context15(self, df15, side):
-        if len(df15)<35:
-            return ContextView(0,0,100,0,"WARMUP","15M WARMUP")
-        d=self._prep15(df15); r=d.iloc[-1]
+        if len(df15)<max(35,self.CONTEXT_MACD_SLOW+self.CONTEXT_MACD_SIGNAL+5):
+            return ContextView(0,0,100,"WARMUP","WARMUP",0,0,0,0,False,"15M WARMUP")
+
+        # Runtime _frame() removes the still-forming candle before strategy evaluation.
+        # All context indicators therefore use the latest fully closed 15M candle.
+        d=self._prep15(df15)
+        r=d.iloc[-1]
         adx=float(r.adx14) if pd.notna(r.adx14) else 0.0
         chop=float(r.chop14) if pd.notna(r.chop14) else 100.0
-        ema20,close=float(r.ema20),float(r.close)
+        macd_line=float(r.macd_line) if pd.notna(r.macd_line) else 0.0
+        macd_signal=float(r.macd_signal) if pd.notna(r.macd_signal) else 0.0
+        hist=float(r.macd_hist) if pd.notna(r.macd_hist) else 0.0
+        prev_hist=float(d.macd_hist.iloc[-2]) if pd.notna(d.macd_hist.iloc[-2]) else hist
+
         prior,recent=d.iloc[-6:-3],d.iloc[-3:]
         hh=float(recent.high.max())>float(prior.high.max())
         hl=float(recent.low.min())>float(prior.low.min())
         lh=float(recent.high.max())<float(prior.high.max())
         ll=float(recent.low.min())<float(prior.low.min())
         structure="BULL" if hh and hl else "BEAR" if lh and ll else "MIXED"
-        aligned=structure==("BULL" if side==Side.LONG else "BEAR")
-        opposed=structure==("BEAR" if side==Side.LONG else "BULL")
-        ema_ok=close>ema20 if side==Side.LONG else close<ema20
-        score=70.0+(10 if aligned else -10 if opposed else -3)+(5 if ema_ok else -5)
-        score += 8 if adx>=25 else 5 if adx>=18 else 1 if adx>=14 else -8
-        prev=float(d.adx14.iloc[-2]) if pd.notna(d.adx14.iloc[-2]) else adx
-        score += 2 if adx>=prev else -2
-        score=max(0.0,min(100.0,score))
-        reason=f"15M Q={score:.0f}/100 (min {self.CONTEXT_QUALITY_MIN:.0f}) | Structure={structure} | Close {'>' if close>ema20 else '<='} EMA20 | ADX14={adx:.1f}"
-        return ContextView(score,adx,chop,ema20,structure,reason)
+        wanted="BULL" if side==Side.LONG else "BEAR"
+        opposite="BEAR" if side==Side.LONG else "BULL"
+        structure_aligned=structure==wanted
+        structure_opposed=structure==opposite
+
+        # Structure: 40 points for aligned structure, 20 for mixed, 0 if opposed.
+        structure_score=40.0 if structure_aligned else 0.0 if structure_opposed else 20.0
+
+        # MACD: direction, histogram polarity and histogram improvement are scored separately.
+        macd_directional=(macd_line>macd_signal) if side==Side.LONG else (macd_line<macd_signal)
+        hist_aligned=(hist>=0) if side==Side.LONG else (hist<=0)
+        hist_improving=(hist>prev_hist) if side==Side.LONG else (hist<prev_hist)
+        macd_score=(18.0 if macd_directional else 0.0)+(6.0 if hist_aligned else 0.0)+(6.0 if hist_improving else 0.0)
+        macd_score=max(0.0,min(30.0,macd_score))
+        macd_state="BULL" if macd_line>macd_signal else "BEAR" if macd_line<macd_signal else "FLAT"
+
+        # CHOP: lower values indicate cleaner directional movement; score tapers to zero in chop.
+        if chop<=38.2:
+            chop_score=15.0
+        elif chop<=50.0:
+            chop_score=15.0-5.0*(chop-38.2)/(50.0-38.2)
+        elif chop<61.8:
+            chop_score=10.0*(61.8-chop)/(61.8-50.0)
+        else:
+            chop_score=0.0
+
+        # ADX: trend strength, with a small slope adjustment; capped at its 15-point weight.
+        adx_base=15.0 if adx>=25 else 12.0 if adx>=20 else 8.0 if adx>=15 else 4.0 if adx>=12 else 0.0
+        prev_adx=float(d.adx14.iloc[-2]) if pd.notna(d.adx14.iloc[-2]) else adx
+        adx_score=max(0.0,min(15.0,adx_base+(3.0 if adx>prev_adx else -2.0 if adx<prev_adx else 0.0)))
+
+        score=max(0.0,min(100.0,structure_score+macd_score+chop_score+adx_score))
+        # Direction must be confirmed by Structure OR MACD; CHOP/ADX cannot confirm direction.
+        confirmed=structure_aligned or macd_directional
+        reason=(
+            f"15M Q={score:.1f}/100 (min {self.CONTEXT_QUALITY_MIN:.0f}) "
+            f"| S={structure_score:.0f}/40 {structure} "
+            f"| MACD={macd_score:.0f}/30 {macd_state} "
+            f"| CHOP={chop_score:.1f}/15 ({chop:.1f}) "
+            f"| ADX={adx_score:.1f}/15 ({adx:.1f}) "
+            f"| MinConfirm={'PASS' if confirmed else 'FAIL'}"
+        )
+        return ContextView(score,adx,chop,structure,macd_state,structure_score,macd_score,
+                           chop_score,adx_score,confirmed,reason)
 
     def _structure_stop(self, d: pd.DataFrame, side: Side, entry: float) -> tuple[float, float]:
         atr = max(float(d.atr.iloc[-1]), 1e-12)
@@ -228,7 +285,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         bias=self._bias1h(df1h); trigger=self._trigger5(df5,bias.side)
         if not trigger.ready or trigger.side is None: return None
         context=self._context15(df15,trigger.side)
-        if context.score<self.CONTEXT_QUALITY_MIN: return None
+        if context.score<self.CONTEXT_QUALITY_MIN or not context.confirmed: return None
         symbol=str(getattr(df15,"attrs",{}).get("symbol") or getattr(df5,"attrs",{}).get("symbol") or "")
         if symbol and callable(self.correlation_guard) and self.correlation_guard(symbol,trigger.side): return None
         d5=self._prep5(df5); entry=float(d5.close.iloc[-1])
@@ -252,7 +309,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         context=self._context15(df15,bias.side) if bias.side is not None else None
         schedule="24/7 PAPER" if bool(getattr(self.cfg,"paper",False)) else "24/5 LIVE"
         direction=bias.side.value if bias.side is not None else "NEUTRAL"
-        context_text=(f"{context.reason} | ENTRY {'PASS' if context.score>=self.CONTEXT_QUALITY_MIN else 'BLOCK'}"
+        context_text=(f"{context.reason} | ENTRY {'PASS' if context.score>=self.CONTEXT_QUALITY_MIN and context.confirmed else 'BLOCK'}"
                       if context else "15M Q=— (no 1H bias)")
         return (f"EMA HYBRID BESIGHT V2.6 | 1H={direction} EMA5={bias.ema5:.6g}/EMA9={bias.ema9:.6g} "
                 f"RSI14={bias.rsi:.1f}/SMARSI14={bias.smarsi:.1f} | {trigger.reason} | {context_text} | "
