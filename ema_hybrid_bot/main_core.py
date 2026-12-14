@@ -326,6 +326,11 @@ class Bot(base.Bot):
             sl = float(pos.get("sl") or 0.0)
             if entry <= 0 or side not in ("long", "short"):
                 continue
+            # Recover incomplete legacy PAPER risk plans immediately at startup,
+            # not only when a user happens to request /stats.
+            if self.cfg.paper:
+                await self._recover_legacy_atr_levels(symbol, pos)
+                sl = float(pos.get("sl") or 0.0)
             profit_side = (side == "long" and sl > entry) or (side == "short" and 0 < sl < entry)
             if profit_side and not pos.get("tp1_done"):
                 pos["tp1_done"] = True
@@ -700,6 +705,10 @@ class Bot(base.Bot):
                 "Telegram: Entry + Setup Engine + TP1 + TP2/SL/TP1_LOCK alerts\n"
                 "PAPER entries: `24/7` | LIVE entries: `24/5` | Open positions managed: `24/7`"
             )
+        _LOG.info(
+            "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
+            getattr(ema_build_entry_chart, "__module__", "unknown"),
+        )
         _LOG.info("EMA Hybrid A+B startup complete: setup attribution + lifecycle Telegram alerts active")
 
 
