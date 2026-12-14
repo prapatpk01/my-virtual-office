@@ -27,7 +27,7 @@
 Risk:
 - SL = recent 5M structure +/- 0.25 ATR
 - reject if initial SL distance < 0.35% or > 1.00%
-- TP1 = +1R; runtime trims 60% and moves remaining SL to BE+0.15R
+- TP1 = +1.12R; runtime trims 60% and moves remaining SL to BE+0.15R
 - TP2 = nearest 5M liquidity/swing target >= 1.3R; fallback 2R
 """
 from __future__ import annotations
@@ -257,13 +257,13 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
                 rr = (target - entry) / risk
                 if rr >= self.TP2_MIN_RR:
                     return target, rr, "5M_SWING_HIGH"
-            return entry + self.TP2_FALLBACK_R * risk, self.TP2_FALLBACK_R, "FALLBACK_R"
+            return 0.0, 0.0, "NO_SWING_TARGET"
 
         for target in sorted(set((x for x in lows if x < entry)), reverse=True):
             rr = (entry - target) / risk
             if rr >= self.TP2_MIN_RR:
                 return target, rr, "5M_SWING_LOW"
-        return entry - self.TP2_FALLBACK_R * risk, self.TP2_FALLBACK_R, "FALLBACK_R"
+        return 0.0, 0.0, "NO_SWING_TARGET"
 
     def _sl_gate(self, entry: float, risk: float) -> tuple[bool, float]:
         risk_pct = risk / max(abs(entry), 1e-12)
@@ -300,6 +300,8 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         if not sl_ok:
             return None
         tp2, rr, target_type = self._tp2(d5, trigger.side, entry, risk)
+        if tp2 <= 0 or target_type == "NO_SWING_TARGET":
+            return None
         atr = max(float(d5.atr.iloc[-1]), 1e-12)
         trend = Trend.BULL if trigger.side == Side.LONG else Trend.BEAR
         room_pct = abs(tp2-entry) / max(entry, 1e-12)
@@ -307,11 +309,11 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         reason = (
             f"EMA Hybrid BeSight Engine | {bias.reason} | 5M Entry=PASS | {trigger.setup} {trigger.trigger} | "
             f"ADX5M={trigger.adx:.1f} CHOP5M={trigger.chop:.1f} | "
-            f"SL={risk_pct*100:.2f}% | TP1=1.20R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
+            f"SL={risk_pct*100:.2f}% | TP1=1.12R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
         )
         return EntrySignal(
             trigger.side, entry, sl, tp2, trend, bias.rsi, trigger.adx, trigger.chop,
-            SetupType.PULLBACK, trigger.trigger, room_pct, atr, structure_px, reason,
+            SetupType.PULLBACK, f"{trigger.trigger}|TP2_{target_type}", room_pct, atr, structure_px, reason,
         )
 
     def entry_status(self, df4h, df1h, df15, df5):
@@ -339,5 +341,5 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             f"RSI={bias.rsi:.1f} vs SMARSI | {trigger.reason} | "
             f"A=EMA8/13 Cross OR B=EMA13 Reclaim OR C=MicroBOS+Retest | "
             f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
-            f"TP1=1.20R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
+            f"TP1=1.12R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
         )
