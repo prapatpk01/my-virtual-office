@@ -1,7 +1,7 @@
 """EMA Hybrid BeSight V2.6 strategy.
 
 1H direction: EMA5/EMA9 + RSI14 versus SMARSI14.
-5M entry: fresh EMA8/EMA13 crossover in the 1H bias direction.
+5M entry: dynamic early trigger (RSI/EMA/MACD/Micro Structure/Candle) in the 1H bias direction.
 15M context quality: Structure + MACD + CHOP14 + ADX14 dynamic score (60/100 minimum).
 Existing structural stop, TP1 trim/BE lock and fixed TP2 risk plan are retained.
 """
@@ -58,7 +58,7 @@ class ContextView:
 
 
 class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
-    """1H EMA5/9 bias + 5M EMA8/13 cross + 15M context-quality filter."""
+    """1H EMA5/9 bias + 5M dynamic early trigger + 15M context-quality filter."""
     SL_BUFFER_ATR = float(os.getenv("EMA_ADV_SL_BUFFER_ATR", "0.25"))
     SL_MIN_PCT = float(os.getenv("EMA_5M_SL_MIN_PCT", "0.0035"))
     SL_MAX_PCT = float(os.getenv("EMA_5M_SL_MAX_PCT", "0.0100"))
@@ -159,16 +159,114 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         return BiasView(None,rsi,smarsi,e5,e9,close,f"1H NEUTRAL: EMA5/9 or RSI/SMARSI not aligned")
 
     def _trigger5(self, df5, bias_side):
-        if len(df5)<30 or bias_side is None:
-            return TriggerView(None,False,"NONE","NONE","5M WAIT: no 1H bias or insufficient bars")
-        d=self._prep5(df5); r,p=d.iloc[-1],d.iloc[-2]
-        f,s=float(r.ema_fast),float(r.ema_slow); fp,sp=float(p.ema_fast),float(p.ema_slow)
-        up=fp<=sp and f>s; down=fp>=sp and f<s
-        if bias_side==Side.LONG and up:
-            return TriggerView(Side.LONG,True,"A_EMA_CROSS","BESIGHT_A_CROSS_LONG","5M fresh EMA8/13 bullish cross aligned with 1H")
-        if bias_side==Side.SHORT and down:
-            return TriggerView(Side.SHORT,True,"A_EMA_CROSS","BESIGHT_A_CROSS_SHORT","5M fresh EMA8/13 bearish cross aligned with 1H")
-        return TriggerView(None,False,"NONE","NONE",f"5M WAIT: no fresh EMA8/13 cross aligned with {bias_side.value}")
+        """Dynamic early M5 trigger; all inputs are evaluated on closed candles."""
+        if len(df5) < 35 or bias_side is None:
+            return TriggerView(None, False, "NONE", "NONE",
+                               "5M WAIT: no 1H bias or insufficient bars")
+
+        d = self._prep5(df5)
+        close = d["close"].astype(float)
+        r, p, p2 = d.iloc[-1], d.iloc[-2], d.iloc[-3]
+        side_long = bias_side == Side.LONG
+
+        # RSI momentum: prioritize an early reclaim of the 45/55 zone,
+        # then the 50-line cross, while avoiding duplicate score stacking.
+        rsi = self._rsi(close, 14)
+        rv, rp = float(rsi.iloc[-1]), float(rsi.iloc[-2])
+        rpp = float(rsi.iloc[-3])
+        if side_long:
+            rsi_score = 30 if rp < 50 <= rv else (
+                20 if rp < 45 <= rv and rv > rp else
+                15 if rv > 50 and rv > rp > rpp else 0
+            )
+        else:
+            rsi_score = 30 if rp > 50 >= rv else (
+                20 if rp > 55 >= rv and rv < rp else
+                15 if rv < 50 and rv < rp < rpp else 0
+            )
+
+        # EMA: a fresh cross gets full weight; an early slope/price reclaim
+        # receives partial weight so the engine need not wait for the cross.
+        fast, slow = float(r.ema_fast), float(r.ema_slow)
+        prev_fast, prev_slow = float(p.ema_fast), float(p.ema_slow)
+        if side_long:
+            ema_score = 20 if prev_fast <= prev_slow and fast > slow else (
+                10 if fast > prev_fast and float(r.close) > fast else 0
+            )
+        else:
+            ema_score = 20 if prev_fast >= prev_slow and fast < slow else (
+                10 if fast < prev_fast and float(r.close) < fast else 0
+            )
+
+        # MACD histogram acceleration; use a single highest applicable tier.
+        macd_line = self._ema(close, 12) - self._ema(close, 26)
+        macd_signal = macd_line.ewm(span=9, adjust=False).mean()
+        hist = macd_line - macd_signal
+        hv, hp, hpp = float(hist.iloc[-1]), float(hist.iloc[-2]), float(hist.iloc[-3])
+        if side_long:
+            macd_score = 20 if hp <= 0 < hv else (
+                15 if hv > hp > hpp else 10 if hv > hp else 0
+            )
+        else:
+            macd_score = 20 if hp >= 0 > hv else (
+                15 if hv < hp < hpp else 10 if hv < hp else 0
+            )
+
+        # Micro structure uses only already-formed candles before the trigger bar.
+        lookback = 5
+        prior = d.iloc[-(lookback + 1):-1]
+        prior_high = float(prior["high"].max())
+        prior_low = float(prior["low"].min())
+        current_close = float(r.close)
+        prev_high, prev_low = float(p.high), float(p.low)
+        prev2_low, prev2_high = float(p2.low), float(p2.high)
+        if side_long:
+            bos = current_close > prior_high
+            higher_low = float(p.low) > prev2_low and current_close > prev_high
+            structure_score = 20 if bos else 15 if higher_low else 0
+        else:
+            bos = current_close < prior_low
+            lower_high = float(p.high) < prev2_high and current_close < prev_low
+            structure_score = 20 if bos else 15 if lower_high else 0
+
+        # Candle impulse: directional engulfing or a strong body closing near
+        # the directional extreme. Compare against the prior 10 completed bars.
+        body = abs(float(r.close) - float(r.open))
+        prior_bodies = (d["close"].iloc[-11:-1] - d["open"].iloc[-11:-1]).abs()
+        avg_body = float(prior_bodies.mean()) if len(prior_bodies) else 0.0
+        bar_range = max(float(r.high) - float(r.low), 1e-12)
+        close_location = (float(r.close) - float(r.low)) / bar_range
+        if side_long:
+            engulf = float(r.close) > float(r.open) and float(r.open) <= float(p.close) and float(r.close) >= float(p.open)
+            impulse = body >= 1.2 * max(avg_body, 1e-12) and close_location >= 0.75
+        else:
+            engulf = float(r.close) < float(r.open) and float(r.open) >= float(p.close) and float(r.close) <= float(p.open)
+            impulse = body >= 1.2 * max(avg_body, 1e-12) and close_location <= 0.25
+        candle_score = 10 if engulf or impulse else 0
+
+        total = float(rsi_score + ema_score + macd_score + structure_score + candle_score)
+        has_momentum = any(x > 0 for x in (rsi_score, ema_score, macd_score))
+        has_price_confirmation = structure_score > 0 or candle_score > 0
+
+        atr = float(r.atr) if pd.notna(r.atr) else 0.0
+        distance_atr = abs(current_close - float(r.ema_slow)) / atr if atr > 0 else float("inf")
+        parts = (f"RSI={rsi_score}/30 EMA={ema_score}/20 MACD={macd_score}/20 "
+                 f"STRUCT={structure_score}/20 CANDLE={candle_score}/10")
+        direction = "LONG" if side_long else "SHORT"
+
+        if distance_atr > 1.0:
+            return TriggerView(None, False, "NONE", "NONE",
+                               f"5M BLOCK {direction}: late entry distance={distance_atr:.2f} ATR | {parts}")
+        if total < 50 or not has_momentum or not has_price_confirmation:
+            return TriggerView(None, False, "NONE", "NONE",
+                               f"5M WAIT {direction}: score={total:.0f}/100 (min 50) "
+                               f"| momentum={'Y' if has_momentum else 'N'} "
+                               f"| price_confirm={'Y' if has_price_confirmation else 'N'} | {parts}")
+
+        tag = "BESIGHT_DYN_EARLY_LONG" if side_long else "BESIGHT_DYN_EARLY_SHORT"
+        return TriggerView(bias_side, True, "D_DYNAMIC_EARLY", tag,
+                           f"5M DYNAMIC EARLY {direction}: score={total:.0f}/100 "
+                           f"| distance={distance_atr:.2f} ATR | {parts}")
 
     def _context15(self, df15, side):
         if len(df15)<max(35,self.CONTEXT_MACD_SLOW+self.CONTEXT_MACD_SIGNAL+5):
