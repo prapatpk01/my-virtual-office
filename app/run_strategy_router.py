@@ -52,7 +52,7 @@ def _build_config() -> dict:
         "[PRODUCTION CONFIG] Independent Multi-Strategy v%s | symbols=%s | scan=%ss closed-bars-only | "
         "4 independent modules: TREND/RANGE/BREAKOUT/SMC-ICT | Arbiter conflict-aware | "
         "1H EMA8/13 RSI/SMARSI + 15M structure + 5M execution | "
-        "TP1=1R close50%% lock+0.15R | TP2 dynamic1.5-2.5R fallback2R",
+        "TP1=1R close50%% lock+0.15R | TP2 dynamic1.7-2.8R fallback2.2R | SL structure cap2.2ATR",
         IndependentMultiStrategy.VERSION, config["symbols"], config["interval"],
     )
     return config
