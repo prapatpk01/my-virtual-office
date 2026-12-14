@@ -28,7 +28,7 @@ Risk:
 - SL = recent 5M structure +/- 0.25 ATR
 - reject if initial SL distance < 0.35% or > 1.00%
 - TP1 = +1.12R; runtime trims 60% and moves remaining SL to BE+0.15R
-- TP2 = nearest 5M liquidity/swing target >= 1.3R; fallback 2R
+- TP2 = nearest confirmed 5M liquidity/swing pivot >= configured minimum R; no synthetic fallback
 """
 from __future__ import annotations
 
