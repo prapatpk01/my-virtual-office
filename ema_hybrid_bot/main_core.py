@@ -472,20 +472,15 @@ class Bot(base.Bot):
         try:
             df5, _df15, _df1h, _df4h = await self._entry_frames(symbol)
             prepared = self.strat._prep5(df5)
-            side = type(self.strat). __dict__.get("_unused")  # keep strategy imports out of core
-            side_value = getattr(self.strat, "Side", None)
-            if side_value is None:
-                from strategy import Side as _Side
-                side_value = _Side
-            stop, risk = self.strat._structure_stop(
-                prepared,
-                side_value.LONG if side_txt == "long" else side_value.SHORT,
-                entry,
-            )
-            valid, risk_pct = self.strat._sl_gate(entry, risk)
-            if not valid or risk <= 0:
-                _LOG.warning("[%s] legacy ATR recovery rejected: risk=%.6g (%.3f%%) outside strategy gate", symbol, risk, risk_pct*100)
+            atr = float(prepared["atr"].iloc[-1])
+            if not (atr > 0):
                 return False
+            # Legacy fallback: 1.5 x latest 5M ATR, bounded by the same
+            # minimum/maximum stop-distance limits used for new entries.
+            min_risk = entry * float(self.strat.SL_MIN_PCT)
+            max_risk = entry * float(self.strat.SL_MAX_PCT)
+            risk = min(max(1.5 * atr, min_risk), max_risk)
+            stop = entry - risk if side_txt == "long" else entry + risk
             tp1 = entry + self.TP1_R * risk if side_txt == "long" else entry - self.TP1_R * risk
             tp2 = entry + 1.68 * risk if side_txt == "long" else entry - 1.68 * risk
             pos["risk"] = float(risk)
@@ -493,8 +488,8 @@ class Bot(base.Bot):
             pos["sl"] = float(stop)
             pos["tp"] = float(tp2)
             pos["tp1_price"] = float(tp1)
-            pos["risk_source"] = "LEGACY_ATR_STRUCTURE_RECOVERY"
-            pos["risk_atr"] = float(prepared["atr"].iloc[-1])
+            pos["risk_source"] = "LEGACY_ATR_1_5X_5M"
+            pos["risk_atr"] = float(atr)
             pos["trigger"] = str(pos.get("trigger") or "LEGACY") + "|TP2_1_68R"
             self._save_state()
             _LOG.warning(
