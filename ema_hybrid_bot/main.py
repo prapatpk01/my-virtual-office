@@ -1,4 +1,4 @@
-"""EMA Hybrid BeSight runtime — 15M confirmation / 5M execution.
+"""EMA Hybrid BeSight V2.6 runtime — 1H bias / 5M entry / 15M quality.
 
 1H EMA5/9 + RSI14/SMARSI14 directional bias
 5M EMA8/13 fresh crossover aligned with 1H bias
@@ -66,20 +66,20 @@ def _setup_label_from_text(text: str) -> str | None:
 
 
 def _v25_runtime_text(text: str) -> str:
-    """Normalize inherited alert text to the active V2.5 strategy and remove stale HMA context."""
+    """Normalize inherited alert text to EMA Hybrid BeSight V2.6 and remove stale HMA context."""
     text = _BASE_RUNTIME_TEXT(text)
     if not isinstance(text, str):
         return text
 
     text = re.sub(
         r"EMA Hybrid A\+B QUALITY V2\.1",
-        "EMA Hybrid A+B+C+D+E QUALITY V2.5",
+        "EMA Hybrid BeSight V2.6",
         text,
         flags=re.IGNORECASE,
     )
     text = re.sub(
         r"\bA\+B QUALITY V2\.1\b",
-        "A+B+C+D+E QUALITY V2.5",
+        "BeSight V2.6",
         text,
         flags=re.IGNORECASE,
     )
@@ -87,7 +87,7 @@ def _v25_runtime_text(text: str) -> str:
     cleaned = []
     for line in text.splitlines():
         plain = line.replace("`", "").strip()
-        # Legacy inherited HMA line. EMA Hybrid V2.6 uses 1H directional bias and 15M execution.
+        # Legacy inherited HMA line; V2.6 uses 1H bias, 5M entry and 15M quality context.
         if plain.startswith("4H ") and "1H Q" in plain:
             continue
         cleaned.append(line)
@@ -361,9 +361,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → "
                 f"SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
                 "TP2: fixed `+1.68R` → close remaining `30%`\n"
-                "No 15M directional filter | Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | "
+                 "15M is quality-only (not a directional bias) | Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | "
                 "Open positions managed 24/7\n"
-                "Telegram: Entry + Setup A/B/C + TP1 + TP2/SL/TP1_LOCK alerts"
+                "Telegram: Entry + EMA8/13 Cross + 15M Quality + TP1 + TP2/SL/TP1_LOCK alerts"
             )
 
         _LOG.info(
