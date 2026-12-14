@@ -1,8 +1,8 @@
 """EMA Hybrid — BeSight Strategy Engine.
 
-15M bias:
-- LONG: close > SMA14, RSI14 >= 52, SMA14 slope > 0
-- SHORT: close < SMA14, RSI14 <= 48, SMA14 slope < 0
+1H confirmation:
+- LONG: close > SMA14, RSI14 > RSI-SMA14, SMA14 slope > 0
+- SHORT: close < SMA14, RSI14 < RSI-SMA14, SMA14 slope < 0
 
 5M setup A:
 - fresh EMA8/13 cross
@@ -69,7 +69,7 @@ class TriggerView:
 
 
 class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
-    """15M SMA14/RSI confirmation + 5M BeSight A/B/C entry routes."""
+    """1H SMA14/RSI-SMA confirmation + 5M BeSight A/B/C entry routes."""
 
     SL_BUFFER_ATR = float(os.getenv("EMA_ADV_SL_BUFFER_ATR", "0.25"))
     SL_MIN_PCT = float(os.getenv("EMA_5M_SL_MIN_PCT", "0.0035"))
@@ -80,11 +80,9 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     EMA_FAST = int(os.getenv("EMA_5M_FAST", "8"))
     EMA_SLOW = int(os.getenv("EMA_5M_SLOW", "13"))
 
-    RSI_LEN = int(os.getenv("EMA_15M_RSI_LEN", "14"))
-    SMA_LEN = int(os.getenv("EMA_15M_SMA_LEN", "14"))
-    BIAS_RSI_MID = float(os.getenv("EMA_15M_RSI_MID", "50"))
-    BIAS_RSI_LONG_MIN = float(os.getenv("EMA_15M_RSI_LONG_MIN", "52"))
-    BIAS_RSI_SHORT_MAX = float(os.getenv("EMA_15M_RSI_SHORT_MAX", "48"))
+    RSI_LEN = int(os.getenv("EMA_1H_RSI_LEN", "14"))
+    SMA_LEN = int(os.getenv("EMA_1H_SMA_LEN", "14"))
+    RSI_SMA_LEN = int(os.getenv("EMA_1H_RSI_SMA_LEN", "14"))
 
     PULLBACK_LOOKBACK = max(3, int(os.getenv("EMA_5M_PULLBACK_LOOKBACK", "6")))
     PULLBACK_TOUCH_ATR = float(os.getenv("EMA_5M_PULLBACK_TOUCH_ATR", "0.20"))
@@ -140,11 +138,12 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         d["atr"] = self._atr(d, self.cfg.atr_len)
         return d
 
-    def _prep15(self, frame: pd.DataFrame) -> pd.DataFrame:
+    def _prep1h(self, frame: pd.DataFrame) -> pd.DataFrame:
         d = frame.copy()
         c = d["close"].astype(float)
         d["sma14"] = c.rolling(self.SMA_LEN, min_periods=self.SMA_LEN).mean()
         d["rsi14"] = self._rsi(c, self.RSI_LEN)
+        d["rsi_sma14"] = d["rsi14"].rolling(self.RSI_SMA_LEN, min_periods=self.RSI_SMA_LEN).mean()
         return d
 
     def _quality_values_5m(self, d: pd.DataFrame) -> tuple[float, float]:
@@ -154,26 +153,31 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         except Exception:
             return 0.0, 100.0
 
-    def _bias15(self, df15: pd.DataFrame) -> BiasView:
-        """15M confirmation: SMA14 location/slope plus RSI14 threshold."""
-        if len(df15) < max(self.SMA_LEN, self.RSI_LEN) + 2:
-            return BiasView(None, 0.0, 0.0, 0.0, 0.0, "15M WARMUP")
-        d = self._prep15(df15)
+    def _bias1h(self, df1h: pd.DataFrame) -> BiasView:
+        """1H directional confirmation: price/SMA14, RSI vs RSI-SMA14, and SMA slope."""
+        min_bars = max(self.SMA_LEN, self.RSI_LEN + self.RSI_SMA_LEN) + 2
+        if len(df1h) < min_bars:
+            return BiasView(None, 0.0, 0.0, 0.0, 0.0, "1H WARMUP")
+        d = self._prep1h(df1h)
         r, p = d.iloc[-1], d.iloc[-2]
         close, sma = float(r.close), float(r.sma14)
         prev_sma = float(p.sma14)
         rsi = float(r.rsi14) if pd.notna(r.rsi14) else 50.0
+        rsi_sma = float(r.rsi_sma14) if pd.notna(r.rsi_sma14) else 50.0
         slope = sma - prev_sma
-        if close > sma and rsi >= self.BIAS_RSI_LONG_MIN and slope > 0:
-            return BiasView(Side.LONG, rsi, sma, close, slope, f"15M CONFIRM LONG: Close>SMA14 RSI={rsi:.1f} SMA slope UP")
-        if close < sma and rsi <= self.BIAS_RSI_SHORT_MAX and slope < 0:
-            return BiasView(Side.SHORT, rsi, sma, close, slope, f"15M CONFIRM SHORT: Close<SMA14 RSI={rsi:.1f} SMA slope DOWN")
-        return BiasView(None, rsi, sma, close, slope, f"15M WAIT: SMA14/RSI confirmation not aligned (RSI={rsi:.1f})")
+        if close > sma and rsi > rsi_sma and slope > 0:
+            return BiasView(Side.LONG, rsi, sma, close, slope,
+                f"1H CONFIRM LONG: Close>SMA14 RSI {rsi:.1f}>SMARSI {rsi_sma:.1f} SMA slope UP")
+        if close < sma and rsi < rsi_sma and slope < 0:
+            return BiasView(Side.SHORT, rsi, sma, close, slope,
+                f"1H CONFIRM SHORT: Close<SMA14 RSI {rsi:.1f}<SMARSI {rsi_sma:.1f} SMA slope DOWN")
+        return BiasView(None, rsi, sma, close, slope,
+            f"1H WAIT: price/SMA14, RSI/SMARSI or SMA slope not aligned (RSI={rsi:.1f} SMARSI={rsi_sma:.1f})")
 
     def _trigger5(self, df5: pd.DataFrame, bias_side: Optional[Side]) -> TriggerView:
         """Three independent 5M entry routes (OR): EMA cross, EMA13 reclaim, Micro BOS retest."""
         if len(df5) < 80 or bias_side is None:
-            return TriggerView(None, False, 0.0, 100.0, "NONE", "NONE", "5M WAIT: no 15M confirmation or insufficient bars")
+            return TriggerView(None, False, 0.0, 100.0, "NONE", "NONE", "5M WAIT: no 1H confirmation or insufficient bars")
         d = self._prep5(df5)
         r, p = d.iloc[-1], d.iloc[-2]
         adx, chop = self._quality_values_5m(d)
@@ -268,12 +272,12 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False):
         if has_open_position or not self._entry_schedule_open():
             return None
-        bias = self._bias15(df15)
+        bias = self._bias1h(df1h)
         trigger = self._trigger5(df5, bias.side)
         if not trigger.ready or trigger.side is None:
             return None
 
-        # 15M is contextual setup confirmation, not a second hard direction gate.
+        # 15M remains contextual structure only; 1H is the sole directional confirmation.
         d15 = df15.copy()
         d15["ema20"] = self._ema(d15.close.astype(float), 20)
         c15 = float(d15.close.iloc[-1])
@@ -301,7 +305,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         room_pct = abs(tp2-entry) / max(entry, 1e-12)
         structure_px = sl + self.SL_BUFFER_ATR*atr if trigger.side == Side.LONG else sl-self.SL_BUFFER_ATR*atr
         reason = (
-            f"EMA Hybrid BeSight Engine | {bias.reason} | 15M Confirmation=PASS | {trigger.setup} {trigger.trigger} | "
+            f"EMA Hybrid BeSight Engine | {bias.reason} | 5M Entry=PASS | {trigger.setup} {trigger.trigger} | "
             f"ADX5M={trigger.adx:.1f} CHOP5M={trigger.chop:.1f} | "
             f"SL={risk_pct*100:.2f}% | TP1=1.20R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
         )
@@ -311,7 +315,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         )
 
     def entry_status(self, df4h, df1h, df15, df5):
-        bias = self._bias15(df15)
+        bias = self._bias1h(df1h)
         trigger = self._trigger5(df5, bias.side)
         paper = bool(getattr(self.cfg, "paper", False))
         open_ = self._entry_schedule_open()
@@ -331,8 +335,8 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             sl_ok, risk_pct = self._sl_gate(entry, risk)
             sl_note = f" | SL={'PASS' if sl_ok else 'BLOCK'} {risk_pct*100:.2f}%"
         return (
-            f"BE SIGHT STRATEGY | 15M Confirm={direction} SMA14={bias.sma14:.6g} "
-            f"RSI={bias.rsi:.1f} | {trigger.reason} | "
+            f"BE SIGHT STRATEGY | 1H Confirm={direction} SMA14={bias.sma14:.6g} "
+            f"RSI={bias.rsi:.1f} vs SMARSI | {trigger.reason} | "
             f"A=EMA8/13 Cross OR B=EMA13 Reclaim OR C=MicroBOS+Retest | "
             f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
             f"TP1=1.20R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
