@@ -154,184 +154,80 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         except Exception:
             return 0.0, 100.0
 
-    def _bias15(self, df15: pd.DataFrame) -> BiasView:
-        if len(df15) < 30:
-            return BiasView(None, 0.0, 0.0, 0.0, 0.0, "15M WARMUP")
-
-        d = self._prep15(df15)
-        r, p = d.iloc[-1], d.iloc[-2]
-        if pd.isna(r.sma14) or pd.isna(r.rsi14) or pd.isna(p.sma14):
-            return BiasView(None, 0.0, 0.0, float(r.close), 0.0, "15M WARMUP")
-
-        close = float(r.close)
-        sma = float(r.sma14)
-        prev_sma = float(p.sma14)
-        slope = sma - prev_sma
-        rsi = float(r.rsi14)
-
-        if close > sma and rsi >= self.BIAS_RSI_LONG_MIN and slope > 0:
-            return BiasView(
-                Side.LONG, rsi, sma, close, slope,
-                f"15M BULL: Close>SMA{self.SMA_LEN} RSI={rsi:.1f}>={self.BIAS_RSI_LONG_MIN:.0f} SMA slope UP",
-            )
-        if close < sma and rsi <= self.BIAS_RSI_SHORT_MAX and slope < 0:
-            return BiasView(
-                Side.SHORT, rsi, sma, close, slope,
-                f"15M BEAR: Close<SMA{self.SMA_LEN} RSI={rsi:.1f}<={self.BIAS_RSI_SHORT_MAX:.0f} SMA slope DOWN",
-            )
-        return BiasView(
-            None, rsi, sma, close, slope,
-            f"15M NEUTRAL: need RSI>={self.BIAS_RSI_LONG_MIN:.0f}+UP slope or RSI<={self.BIAS_RSI_SHORT_MAX:.0f}+DOWN slope",
-        )
+    def _bias1h(self, df1h: pd.DataFrame) -> BiasView:
+        """1H EMA200 sets direction; EMA8/13 and RSI are momentum context, not extra hard gates."""
+        if len(df1h) < 220:
+            return BiasView(None, 0.0, 0.0, 0.0, 0.0, "1H WARMUP: need 220+ bars")
+        d = df1h.copy()
+        close = d["close"].astype(float)
+        d["ema200"] = self._ema(close, 200)
+        d["ema8"] = self._ema(close, 8)
+        d["ema13"] = self._ema(close, 13)
+        d["rsi14"] = self._rsi(close, 14)
+        r = d.iloc[-1]
+        px, ema200 = float(r.close), float(r.ema200)
+        rsi = float(r.rsi14) if pd.notna(r.rsi14) else 50.0
+        momentum = "EMA8>EMA13" if float(r.ema8) > float(r.ema13) else "EMA8<EMA13"
+        if px > ema200:
+            side = Side.LONG
+            note = "MOMENTUM+" if momentum == "EMA8>EMA13" and rsi >= 50 else "MOMENTUM MIXED"
+            return BiasView(side, rsi, ema200, px, float(r.ema8-r.ema13), f"1H BULL: Close>EMA200 | {momentum} RSI={rsi:.1f} {note}")
+        if px < ema200:
+            side = Side.SHORT
+            note = "MOMENTUM+" if momentum == "EMA8<EMA13" and rsi <= 50 else "MOMENTUM MIXED"
+            return BiasView(side, rsi, ema200, px, float(r.ema8-r.ema13), f"1H BEAR: Close<EMA200 | {momentum} RSI={rsi:.1f} {note}")
+        return BiasView(None, rsi, ema200, px, 0.0, "1H NEUTRAL: price at EMA200")
 
     def _trigger5(self, df5: pd.DataFrame, bias_side: Optional[Side]) -> TriggerView:
+        """Three independent 5M entry routes (OR): EMA cross, EMA13 reclaim, Micro BOS retest."""
         if len(df5) < 80 or bias_side is None:
-            return TriggerView(None, False, 0.0, 100.0, "NONE", "NONE", "5M WAIT: no valid 15M bias")
-
+            return TriggerView(None, False, 0.0, 100.0, "NONE", "NONE", "5M WAIT: no 1H direction or insufficient bars")
         d = self._prep5(df5)
         r, p = d.iloc[-1], d.iloc[-2]
         adx, chop = self._quality_values_5m(d)
-        prev_adx, _ = self._quality_values_5m(d.iloc[:-1])
-        quality_ok = adx >= self.ADX_MIN and chop <= self.CHOP_MAX
-        micro_bos_quality_ok = (
-            adx >= self.MICRO_BOS_ADX_MIN
-            and adx > prev_adx
-            and chop <= self.MICRO_BOS_CHOP_MAX
-        )
-
-        fast_now = float(r.ema_fast)
-        slow_now = float(r.ema_slow)
-        fast_prev = float(p.ema_fast)
-        slow_prev = float(p.ema_slow)
-
-        # Setup A — fresh cross + directional candle + expanding EMA spread.
-        cross_up = fast_prev <= slow_prev and fast_now > slow_now
-        cross_down = fast_prev >= slow_prev and fast_now < slow_now
-        bull_candle = float(r.close) > float(r.open)
-        bear_candle = float(r.close) < float(r.open)
-        long_spread_now = fast_now - slow_now
-        long_spread_prev = fast_prev - slow_prev
-        short_spread_now = slow_now - fast_now
-        short_spread_prev = slow_prev - fast_prev
-        long_spread_expanding = long_spread_now > 0 and long_spread_now > long_spread_prev
-        short_spread_expanding = short_spread_now > 0 and short_spread_now > short_spread_prev
-        rsi_now = float(r.rsi14) if pd.notna(r.rsi14) else float("nan")
-        rsi_prev = float(p.rsi14) if pd.notna(p.rsi14) else float("nan")
-        rsi_sma_now = float(r.rsi_sma14) if pd.notna(r.rsi_sma14) else float("nan")
-        rsi_ready = all(pd.notna(x) for x in (r.rsi14, p.rsi14, r.rsi_sma14))
-        setup_a_rsi_long = (
-            rsi_ready and rsi_now >= self.SETUP_A_RSI_LONG_MIN
-            and rsi_now > rsi_sma_now and rsi_now > rsi_prev
-        )
-        setup_a_rsi_short = (
-            rsi_ready and rsi_now <= self.SETUP_A_RSI_SHORT_MAX
-            and rsi_now < rsi_sma_now and rsi_now < rsi_prev
-        )
-        setup_a_long = cross_up and bull_candle and long_spread_expanding and setup_a_rsi_long
-        setup_a_short = cross_down and bear_candle and short_spread_expanding and setup_a_rsi_short
-
-        # Setup B — true EMA13 +/- ATR zone + trend/slope + reclaim or strict micro BOS.
+        fast, slow = float(r.ema_fast), float(r.ema_slow)
+        fast_p, slow_p = float(p.ema_fast), float(p.ema_slow)
         atr = max(float(r.atr), 1e-12)
-        pb_window = d.iloc[-(self.PULLBACK_LOOKBACK + 1):-1]
-        prior_high = float(d.high.iloc[-(self.BOS_LOOKBACK + 1):-1].max())
-        prior_low = float(d.low.iloc[-(self.BOS_LOOKBACK + 1):-1].min())
+        bull = float(r.close) > float(r.open)
+        bear = float(r.close) < float(r.open)
+        spread_up = fast > slow and (fast-slow) > (fast_p-slow_p)
+        spread_dn = fast < slow and (slow-fast) > (slow_p-fast_p)
 
-        pb_atr = pb_window["atr"].astype(float).clip(lower=1e-12)
-        zone_band = self.PULLBACK_TOUCH_ATR * pb_atr
-        zone_low = pb_window["ema_slow"].astype(float) - zone_band
-        zone_high = pb_window["ema_slow"].astype(float) + zone_band
-        overlap = (
-            pb_window["low"].astype(float).le(zone_high)
-            & pb_window["high"].astype(float).ge(zone_low)
-        )
-        true_zone_touch = bool(overlap.any())
+        cross_up = fast_p <= slow_p and fast > slow and bull
+        cross_dn = fast_p >= slow_p and fast < slow and bear
 
-        ema13_slope = slow_now - slow_prev
-        long_reclaim = float(p.close) <= slow_prev and float(r.close) > slow_now
-        short_reclaim = float(p.close) >= slow_prev and float(r.close) < slow_now
+        # EMA13 reclaim after a recent pullback/touch; no additional ADX/CHOP hard gate.
+        look = d.iloc[-7:-1]
+        touched_long = bool((look.low <= look.ema_slow + 0.25*look.atr).any())
+        touched_short = bool((look.high >= look.ema_slow - 0.25*look.atr).any())
+        reclaim_long = fast > slow and float(p.close) <= slow_p and float(r.close) > slow and bull and touched_long
+        reclaim_short = fast < slow and float(p.close) >= slow_p and float(r.close) < slow and bear and touched_short
 
-        raw_long_bos = float(r.close) > prior_high and float(p.close) <= prior_high
-        raw_short_bos = float(r.close) < prior_low and float(p.close) >= prior_low
-        break_buffer = self.MICRO_BOS_BREAK_ATR * atr
-        strict_long_bos = (
-            raw_long_bos
-            and float(r.close) >= prior_high + break_buffer
-            and long_spread_expanding
-        )
-        strict_short_bos = (
-            raw_short_bos
-            and float(r.close) <= prior_low - break_buffer
-            and short_spread_expanding
-        )
-
-        long_trend_intact = fast_now > slow_now and ema13_slope > 0
-        short_trend_intact = fast_now < slow_now and ema13_slope < 0
-
-        reclaim_long = long_trend_intact and true_zone_touch and long_reclaim
-        reclaim_short = short_trend_intact and true_zone_touch and short_reclaim
-        micro_bos_long = long_trend_intact and true_zone_touch and strict_long_bos
-        micro_bos_short = short_trend_intact and true_zone_touch and strict_short_bos
+        # Micro BOS + retest: break recent 3-bar structure, then current/previous bar retests
+        # the broken level and closes back in the trend direction.
+        prior = d.iloc[-5:-2]
+        prior_high, prior_low = float(prior.high.max()), float(prior.low.min())
+        recent_break_long = float(d.close.iloc[-2]) > prior_high
+        recent_break_short = float(d.close.iloc[-2]) < prior_low
+        retest_long = recent_break_long and float(r.low) <= prior_high + 0.15*atr and float(r.close) > prior_high and bull
+        retest_short = recent_break_short and float(r.high) >= prior_low - 0.15*atr and float(r.close) < prior_low and bear
 
         if bias_side == Side.LONG:
-            if setup_a_long and quality_ok:
-                return TriggerView(
-                    Side.LONG, True, adx, chop, "A_EMA_CROSS", "EMA5M_CROSS_UP",
-                    "5M READY LONG: A cross + bullish candle + spread expanding + RSI14>=45 above RSI-SMA14 and rising",
-                )
-            if reclaim_long and quality_ok:
-                return TriggerView(
-                    Side.LONG, True, adx, chop, "B_PULLBACK_RECLAIM", "PULLBACK_RECLAIM_LONG",
-                    "5M READY LONG: B1 true-zone RECLAIM + EMA13 slope UP",
-                )
-            if micro_bos_long and micro_bos_quality_ok:
-                return TriggerView(
-                    Side.LONG, True, adx, chop, "B_PULLBACK_RECLAIM", "PULLBACK_MICRO_BOS_LONG",
-                    f"5M READY LONG: B2 MICRO_BOS break>={self.MICRO_BOS_BREAK_ATR:.2f}ATR + spread expanding + ADX rising",
-                )
+            if cross_up:
+                return TriggerView(Side.LONG, True, adx, chop, "A_EMA_CROSS", "BESIGHT_A_CROSS_LONG", "5M READY LONG: A EMA8/13 cross")
+            if reclaim_long:
+                return TriggerView(Side.LONG, True, adx, chop, "B_EMA13_RECLAIM", "BESIGHT_B_RECLAIM_LONG", "5M READY LONG: B EMA13 reclaim after pullback")
+            if retest_long and spread_up:
+                return TriggerView(Side.LONG, True, adx, chop, "C_MICRO_BOS_RETEST", "BESIGHT_C_BOS_RETEST_LONG", "5M READY LONG: C Micro BOS + retest")
+            return TriggerView(None, False, adx, chop, "NONE", "NONE", f"5M WAIT LONG: no A/B/C trigger | ADX={adx:.1f} CHOP={chop:.1f}")
 
-            if raw_long_bos and true_zone_touch and long_trend_intact:
-                return TriggerView(
-                    Side.LONG, False, adx, chop, "NONE", "NONE",
-                    f"5M MICRO_BOS_FILTERED LONG | ADX={adx:.1f} prev={prev_adx:.1f} CHOP={chop:.1f}",
-                )
-            raw = "EMA_CROSS" if cross_up else "PULLBACK_RECLAIM" if reclaim_long else "WAIT"
-            if cross_up and not setup_a_long:
-                raw = "EMA_CROSS_RSI_FILTERED" if not setup_a_rsi_long else "EMA_CROSS_CONFIRM"
-            suffix = " FILTERED" if raw != "WAIT" and not quality_ok else ""
-            return TriggerView(
-                Side.LONG, False, adx, chop, "NONE", "NONE",
-                f"5M {raw}{suffix} LONG",
-            )
-
-        if setup_a_short and quality_ok:
-            return TriggerView(
-                Side.SHORT, True, adx, chop, "A_EMA_CROSS", "EMA5M_CROSS_DOWN",
-                "5M READY SHORT: A cross + bearish candle + spread expanding + RSI14<=55 below RSI-SMA14 and falling",
-            )
-        if reclaim_short and quality_ok:
-            return TriggerView(
-                Side.SHORT, True, adx, chop, "B_PULLBACK_RECLAIM", "PULLBACK_RECLAIM_SHORT",
-                "5M READY SHORT: B1 true-zone RECLAIM + EMA13 slope DOWN",
-            )
-        if micro_bos_short and micro_bos_quality_ok:
-            return TriggerView(
-                Side.SHORT, True, adx, chop, "B_PULLBACK_RECLAIM", "PULLBACK_MICRO_BOS_SHORT",
-                f"5M READY SHORT: B2 MICRO_BOS break>={self.MICRO_BOS_BREAK_ATR:.2f}ATR + spread expanding + ADX rising",
-            )
-
-        if raw_short_bos and true_zone_touch and short_trend_intact:
-            return TriggerView(
-                Side.SHORT, False, adx, chop, "NONE", "NONE",
-                f"5M MICRO_BOS_FILTERED SHORT | ADX={adx:.1f} prev={prev_adx:.1f} CHOP={chop:.1f}",
-            )
-        raw = "EMA_CROSS" if cross_down else "PULLBACK_RECLAIM" if reclaim_short else "WAIT"
-        if cross_down and not setup_a_short:
-            raw = "EMA_CROSS_RSI_FILTERED" if not setup_a_rsi_short else "EMA_CROSS_CONFIRM"
-        suffix = " FILTERED" if raw != "WAIT" and not quality_ok else ""
-        return TriggerView(
-            Side.SHORT, False, adx, chop, "NONE", "NONE",
-            f"5M {raw}{suffix} SHORT",
-        )
+        if cross_dn:
+            return TriggerView(Side.SHORT, True, adx, chop, "A_EMA_CROSS", "BESIGHT_A_CROSS_SHORT", "5M READY SHORT: A EMA8/13 cross")
+        if reclaim_short:
+            return TriggerView(Side.SHORT, True, adx, chop, "B_EMA13_RECLAIM", "BESIGHT_B_RECLAIM_SHORT", "5M READY SHORT: B EMA13 reclaim after pullback")
+        if retest_short and spread_dn:
+            return TriggerView(Side.SHORT, True, adx, chop, "C_MICRO_BOS_RETEST", "BESIGHT_C_BOS_RETEST_SHORT", "5M READY SHORT: C Micro BOS + retest")
+        return TriggerView(None, False, adx, chop, "NONE", "NONE", f"5M WAIT SHORT: no A/B/C trigger | ADX={adx:.1f} CHOP={chop:.1f}")
 
     def _structure_stop(self, d: pd.DataFrame, side: Side, entry: float) -> tuple[float, float]:
         atr = max(float(d.atr.iloc[-1]), 1e-12)
@@ -380,11 +276,20 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False):
         if has_open_position or not self._entry_schedule_open():
             return None
-
-        bias = self._bias15(df15)
+        bias = self._bias1h(df1h)
         trigger = self._trigger5(df5, bias.side)
         if not trigger.ready or trigger.side is None:
             return None
+
+        # 15M is contextual setup confirmation, not a second hard direction gate.
+        d15 = df15.copy()
+        d15["ema20"] = self._ema(d15.close.astype(float), 20)
+        c15 = float(d15.close.iloc[-1])
+        e15 = float(d15.ema20.iloc[-1])
+        recent15 = d15.iloc[-6:]
+        hhhl = float(recent15.high.iloc[-1]) > float(recent15.high.iloc[0]) and float(recent15.low.iloc[-1]) > float(recent15.low.iloc[0])
+        lhll = float(recent15.high.iloc[-1]) < float(recent15.high.iloc[0]) and float(recent15.low.iloc[-1]) < float(recent15.low.iloc[0])
+        structure15 = "BULL" if c15 > e15 and hhhl else "BEAR" if c15 < e15 and lhll else "MIXED"
 
         symbol = str(getattr(df15, "attrs", {}).get("symbol") or getattr(df5, "attrs", {}).get("symbol") or "")
         if symbol and callable(self.correlation_guard) and self.correlation_guard(symbol, trigger.side):
@@ -395,42 +300,38 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         sl, risk = self._structure_stop(d5, trigger.side, entry)
         if risk <= 0:
             return None
-
         sl_ok, risk_pct = self._sl_gate(entry, risk)
         if not sl_ok:
             return None
-
         tp2, rr, target_type = self._tp2(d5, trigger.side, entry, risk)
         atr = max(float(d5.atr.iloc[-1]), 1e-12)
         trend = Trend.BULL if trigger.side == Side.LONG else Trend.BEAR
-        room_pct = abs(tp2 - entry) / max(entry, 1e-12)
-        structure_px = (
-            sl + self.SL_BUFFER_ATR * atr
-            if trigger.side == Side.LONG
-            else sl - self.SL_BUFFER_ATR * atr
-        )
-
+        room_pct = abs(tp2-entry) / max(entry, 1e-12)
+        structure_px = sl + self.SL_BUFFER_ATR*atr if trigger.side == Side.LONG else sl-self.SL_BUFFER_ATR*atr
         reason = (
-            f"EMA Hybrid A+B QUALITY V2.1 | {bias.reason} | {trigger.setup} | {trigger.trigger} | "
+            f"EMA Hybrid BeSight Engine | {bias.reason} | 15M Structure={structure15} "
+            f"(context only) | {trigger.setup} {trigger.trigger} | "
             f"ADX5M={trigger.adx:.1f} CHOP5M={trigger.chop:.1f} | "
-            f"SL={risk_pct*100:.2f}% ({self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% gate) | "
-            f"TP1=1.22R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
+            f"SL={risk_pct*100:.2f}% | TP1=1.22R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
         )
-
         return EntrySignal(
-            trigger.side, entry, sl, tp2, trend,
-            bias.rsi, trigger.adx, trigger.chop,
+            trigger.side, entry, sl, tp2, trend, bias.rsi, trigger.adx, trigger.chop,
             SetupType.PULLBACK, trigger.trigger, room_pct, atr, structure_px, reason,
         )
 
     def entry_status(self, df4h, df1h, df15, df5):
-        bias = self._bias15(df15)
+        bias = self._bias1h(df1h)
         trigger = self._trigger5(df5, bias.side)
         paper = bool(getattr(self.cfg, "paper", False))
         open_ = self._entry_schedule_open()
         sched = "24/7 PAPER(OPEN)" if paper else f"24/5 LIVE({'OPEN' if open_ else 'WEEKEND_CLOSED'})"
-        side = bias.side.value if bias.side is not None else "NEUTRAL"
-
+        direction = bias.side.value if bias.side is not None else "NEUTRAL"
+        structure = "MIXED"
+        if len(df15) >= 25:
+            d15 = df15.copy()
+            d15["ema20"] = self._ema(d15.close.astype(float), 20)
+            r = d15.iloc[-1]
+            structure = "BULL" if float(r.close)>float(r.ema20) else "BEAR" if float(r.close)<float(r.ema20) else "MIXED"
         sl_note = ""
         if trigger.ready and trigger.side is not None and len(df5) >= 80:
             d5 = self._prep5(df5)
@@ -438,13 +339,11 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             _, risk = self._structure_stop(d5, trigger.side, entry)
             sl_ok, risk_pct = self._sl_gate(entry, risk)
             sl_note = f" | SL={'PASS' if sl_ok else 'BLOCK'} {risk_pct*100:.2f}%"
-
         return (
-            f"A+B QUALITY V2.1 | 15M Bias={side} Close={bias.close:.6g} SMA{self.SMA_LEN}={bias.sma14:.6g} "
-            f"RSI{self.RSI_LEN}={bias.rsi:.1f} Slope={bias.slope:.6g} | "
-            f"5M={trigger.reason} ADX={trigger.adx:.1f} CHOP={trigger.chop:.1f}{sl_note} | "
-            f"A=EMA{self.EMA_FAST}/{self.EMA_SLOW} Cross+confirm+spread+RSI{self.SETUP_A_RSI_LEN}>={self.SETUP_A_RSI_LONG_MIN:.0f}/<={self.SETUP_A_RSI_SHORT_MAX:.0f}+RSI-SMA{self.SETUP_A_RSI_SMA_LEN}+momentum | "
-            f"B1=EMA13 reclaim ADX>={self.ADX_MIN:.0f}/CHOP<={self.CHOP_MAX:.0f} | "
-            f"B2=MicroBOS break>={self.MICRO_BOS_BREAK_ATR:.2f}ATR + ADX>={self.MICRO_BOS_ADX_MIN:.0f} rising + CHOP<={self.MICRO_BOS_CHOP_MAX:.0f} + spread | "
-            f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% | Schedule={sched}"
+            f"BE SIGHT STRATEGY | 1H Bias={direction} EMA200={bias.sma14:.6g} "
+            f"RSI={bias.rsi:.1f} Momentum={bias.reason} | 15M Structure={structure} "
+            f"(context) | {trigger.reason} | "
+            f"A=EMA8/13 Cross OR B=EMA13 Reclaim OR C=MicroBOS+Retest | "
+            f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
+            f"TP1=1.22R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
         )
