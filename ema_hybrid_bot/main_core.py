@@ -458,6 +458,54 @@ class Bot(base.Bot):
         )
         return await super()._manage(symbol, st)
 
+    async def _recover_legacy_atr_levels(self, symbol: str, pos: dict) -> bool:
+        """Assign a deterministic BeSight structural ATR stop/R plan to a legacy PAPER position."""
+        if not self.cfg.paper:
+            return False
+        entry = float(pos.get("entry") or 0.0)
+        side_txt = str(pos.get("side") or "").lower()
+        if entry <= 0 or side_txt not in ("long", "short"):
+            return False
+        # Do not overwrite a risk/stop already recorded for this position.
+        if float(pos.get("risk") or 0.0) > 0 or float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0) > 0:
+            return False
+        try:
+            df5, _df15, _df1h, _df4h = await self._entry_frames(symbol)
+            prepared = self.strat._prep5(df5)
+            side = type(self.strat). __dict__.get("_unused")  # keep strategy imports out of core
+            side_value = getattr(self.strat, "Side", None)
+            if side_value is None:
+                from strategy import Side as _Side
+                side_value = _Side
+            stop, risk = self.strat._structure_stop(
+                prepared,
+                side_value.LONG if side_txt == "long" else side_value.SHORT,
+                entry,
+            )
+            valid, risk_pct = self.strat._sl_gate(entry, risk)
+            if not valid or risk <= 0:
+                _LOG.warning("[%s] legacy ATR recovery rejected: risk=%.6g (%.3f%%) outside strategy gate", symbol, risk, risk_pct*100)
+                return False
+            tp1 = entry + self.TP1_R * risk if side_txt == "long" else entry - self.TP1_R * risk
+            tp2 = entry + 1.68 * risk if side_txt == "long" else entry - 1.68 * risk
+            pos["risk"] = float(risk)
+            pos["initial_sl"] = float(stop)
+            pos["sl"] = float(stop)
+            pos["tp"] = float(tp2)
+            pos["tp1_price"] = float(tp1)
+            pos["risk_source"] = "LEGACY_ATR_STRUCTURE_RECOVERY"
+            pos["risk_atr"] = float(prepared["atr"].iloc[-1])
+            pos["trigger"] = str(pos.get("trigger") or "LEGACY") + "|TP2_1_68R"
+            self._save_state()
+            _LOG.warning(
+                "[%s] legacy PAPER risk recovered from current 5M structure/ATR: entry=%.8g SL=%.8g risk=%.8g TP1=%.8g TP2=%.8g",
+                symbol, entry, stop, risk, tp1, tp2,
+            )
+            return True
+        except Exception as exc:
+            _LOG.exception("[%s] legacy ATR risk recovery failed: %s", symbol, exc)
+            return False
+
     async def _build_stats_report(self) -> str:
         if not self.cfg.paper:
             inherited = await super()._build_stats_report()
@@ -501,6 +549,12 @@ class Bot(base.Bot):
                 is_besight = any(tag in trigger for tag in (
                     "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
                 ))
+                # Legacy PAPER positions without an original stop get a deterministic
+                # structural stop from the active 5M ATR/structure model.
+                if not self.cfg.paper:
+                    pass
+                elif float(pos.get("risk") or 0.0) <= 0 and float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0) <= 0:
+                    await self._recover_legacy_atr_levels(symbol, pos)
                 risk = float(pos.get("risk") or 0.0)
                 initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
                 active_sl = float(pos.get("sl") or 0.0)
