@@ -111,9 +111,9 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         self._live_tz = ZoneInfo(tz)
 
     def _entry_schedule_open(self) -> bool:
-        if bool(getattr(self.cfg, "paper", False)):
-            return True
-        return datetime.now(timezone.utc).astimezone(self._live_tz).weekday() < 5
+        # Session gating is handled by EMA Hybrid runtime for commodities only.
+        # Keep the strategy available 24/7 so crypto is never weekend-blocked.
+        return True
 
     @staticmethod
     def _ema(series: pd.Series, n: int) -> pd.Series:
@@ -198,8 +198,8 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
 
         # EMA13 reclaim after a recent pullback/touch; no additional ADX/CHOP hard gate.
         look = d.iloc[-7:-1]
-        touched_long = bool((look.low <= look.ema_slow + 0.25*look.atr).any())
-        touched_short = bool((look.high >= look.ema_slow - 0.25*look.atr).any())
+        touched_long = bool(((look.low <= look.ema_slow + 0.25*look.atr) & (look.high >= look.ema_slow - 0.25*look.atr)).any())
+        touched_short = bool(((look.high >= look.ema_slow - 0.25*look.atr) & (look.low <= look.ema_slow + 0.25*look.atr)).any())
         reclaim_long = fast > slow and float(p.close) <= slow_p and float(r.close) > slow and bull and touched_long
         reclaim_short = fast < slow and float(p.close) >= slow_p and float(r.close) < slow and bear and touched_short
 
