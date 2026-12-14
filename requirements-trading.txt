@@ -23,6 +23,8 @@ scipy>=1.11.0
 pandas>=2.1.0
 matplotlib>=3.8.0
 mplfinance>=0.12.10b0
+# Compatibility dependency required by the chart-rendering stack
+six>=1.16.0
 
 # Optional: for loading .env file automatically
 # python-dotenv>=1.0.0
