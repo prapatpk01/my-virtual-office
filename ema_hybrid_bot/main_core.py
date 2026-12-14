@@ -86,8 +86,8 @@ def _ema_runtime_text(text: str) -> str:
         return text
     replacements = (
         (" | Final TP `", " | TP2 Liquidity/Swing `"),
-        ("T1 `+0.6%` → lock `+0.3%` | T2 `+1.0%` → lock `+0.7%`", "TP1 `+1R` → trim `60%` + SL `BE+0.15R` | TP2 `Liquidity/Swing`"),
-        ("Stage 1 `+0.7%` → lock `+0.4%` | Stage 2 `+1.1%` → lock `+0.75%`", "TP1 `+1R` → trim `60%` + SL `BE+0.15R` | TP2 `Liquidity/Swing`"),
+        ("T1 `+0.6%` → lock `+0.3%` | T2 `+1.0%` → lock `+0.7%`", "TP1 `+1.22R` → trim `70%` + SL `BE+0.15R` | TP2 `+1.68R` close remaining `30%`"),
+        ("Stage 1 `+0.7%` → lock `+0.4%` | Stage 2 `+1.1%` → lock `+0.75%`", "TP1 `+1.22R` → trim `70%` + SL `BE+0.15R` | TP2 `+1.68R` close remaining `30%`"),
         ("15M `PULLBACK` → 5M `", "5M Trigger `"),
     )
     for old, new in replacements:
@@ -110,8 +110,8 @@ async def _await_if_needed(value):
 
 
 class Bot(base.Bot):
-    TP1_R = 1.12
-    TP1_TRIM_PCT = float(os.getenv("EMA_ADV_TP1_TRIM_PCT", "0.60"))
+    TP1_R = 1.22
+    TP1_TRIM_PCT = 0.70
     TP1_LOCK_R = float(os.getenv("EMA_ADV_TP1_LOCK_R", "0.15"))
 
     def __init__(self):
@@ -360,21 +360,20 @@ class Bot(base.Bot):
         trigger_tag = str(pos.get("trigger") or "").upper()
         # Only a target explicitly tagged from a confirmed 5M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
-        tp2_is_confirmed_swing = (
-            "TP2_5M_SWING_HIGH" in trigger_tag if side == "long"
-            else "TP2_5M_SWING_LOW" in trigger_tag
+        tp2_is_fixed_r = "TP2_1_68R" in trigger_tag
+        sl_hit = (side == "long" and active_sl > 0 and price <= active_sl) or (side == "short" and active_sl > 0 and price >= active_sl)
+        tp2_hit = tp2_is_fixed_r and risk > 0 and tp2 > 0 and (
+            (side == "long" and price >= tp2) or (side == "short" and price <= tp2)
         )
-        if self.cfg.paper:
-            sl_hit = (side == "long" and active_sl > 0 and price <= active_sl) or (side == "short" and active_sl > 0 and price >= active_sl)
-            tp2_hit = tp2_is_confirmed_swing and ((side == "long" and tp2 > 0 and price >= tp2) or (side == "short" and tp2 > 0 and price <= tp2))
-            if sl_hit or tp2_hit:
-                close_side = "sell" if side == "long" else "buy"
-                final_order = await self.client.create_order(symbol, close_side, live_amount, pos_side=side, reduce_only=True)
-                exit_reason = "TP2" if tp2_hit else ("TP1_LOCK" if pos.get("tp1_done") else "SL")
-                row = self._paper_trade_finalize(symbol, pos, final_order, exit_reason)
+        if sl_hit or tp2_hit:
+            close_side = "sell" if side == "long" else "buy"
+            final_order = await self.client.create_order(symbol, close_side, live_amount, pos_side=side, reduce_only=True)
+            exit_reason = "TP2" if tp2_hit else ("TP1_LOCK" if pos.get("tp1_done") else "SL")
+            row = self._paper_trade_finalize(symbol, pos, final_order, exit_reason) if self.cfg.paper else None
+            if self.cfg.paper:
                 await self._send_exit_alert(symbol, pos, exit_reason, price, row)
-                self._save_state()
-                return await self._report_close(symbol, st, hint=exit_reason)
+            self._save_state()
+            return await self._report_close(symbol, st, hint=exit_reason)
 
         if risk > 0 and not bool(pos.get("tp1_done")):
             tp1 = entry + self.TP1_R*risk if side == "long" else entry - self.TP1_R*risk
@@ -386,7 +385,7 @@ class Bot(base.Bot):
                 trimmed = 0.0
                 tp1_net = 0.0
 
-                if trim_contracts > 0 and rem_contracts > 0:
+                if trim_contracts > 0 and rem_contracts > 0 and trim_base < live_amount:
                     close_side = "sell" if side == "long" else "buy"
                     order = await self.client.create_order(symbol, close_side, trim_base, pos_side=side, reduce_only=True)
                     trimmed = float(order.amount or trim_base)
@@ -394,7 +393,8 @@ class Bot(base.Bot):
                     await asyncio.sleep(0.15)
                     live_amount = await self.client.fetch_position_amount(symbol, side)
                 else:
-                    _LOG.info("[%s] TP1 hit but 60%% partial is below contract-lot constraints; keeping full runner", symbol)
+                    _LOG.info("[%s] TP1 hit but 70%% trim is below contract-lot constraints; retrying without moving SL", symbol)
+                    return
 
                 if live_amount > 0:
                     lock_sl = entry + self.TP1_LOCK_R*risk if side == "long" else entry - self.TP1_LOCK_R*risk
@@ -417,7 +417,7 @@ class Bot(base.Bot):
                         f"Trigger: `{str(pos.get('trigger') or '—')}`\n"
                         f"{trim_msg} | remaining `{live_amount:.8g}`\n"
                         f"SL → `BE+{self.TP1_LOCK_R:.2f}R` = `{lock_sl:.6g}`\n"
-                        f"TP2 Liquidity/Swing = `{tp2:.6g}`"
+                        f"TP2 `1.68R` = `{tp2:.6g}`"
                     )
                     _LOG.info("[%s] TP1 %.2fR hit px=%.8g trim=%.8g remain=%.8g tp1_net=%.6f lock=%.8g tp2=%.8g synced=%s", symbol, self.TP1_R, price, trimmed, live_amount, tp1_net, lock_sl, tp2, synced)
                     return
@@ -425,7 +425,7 @@ class Bot(base.Bot):
         self._view[symbol] = (
             f"OPEN {side.upper()} | setup={_setup_key_from_trigger(str(pos.get('trigger') or ''))} | px={price:.8g} | "
             f"SL={float(pos.get('sl') or 0):.8g} | TP1={'DONE' if pos.get('tp1_done') else f'{self.TP1_R:.1f}R'} | "
-            f"TP2={tp2:.8g} LIQ/SWING"
+            f"TP2={tp2:.8g} (1.68R)"
         )
         return await super()._manage(symbol, st)
 
@@ -473,33 +473,36 @@ class Bot(base.Bot):
                     "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
                 ))
                 risk = float(pos.get("risk") or 0.0)
-                # The active BeSight entry gate only permits initial risk of 0.35%-1.00%.
-                # Reject legacy/corrupt risk values instead of printing fabricated targets.
-                risk_pct = risk / entry if entry > 0 and risk > 0 else 0.0
-                risk_valid = is_besight and 0.0035 <= risk_pct <= 0.0100
-                tp1 = (
-                    entry + self.TP1_R * risk if side == "long" and risk_valid
-                    else entry - self.TP1_R * risk if side == "short" and risk_valid
-                    else 0.0
-                )
-                tp2 = float(pos.get("tp") or 0.0)
-                tp2_kind = "5M_SWING_HIGH" if "TP2_5M_SWING_HIGH" in trigger else (
-                    "5M_SWING_LOW" if "TP2_5M_SWING_LOW" in trigger else ""
-                )
-                tp2_valid = (
-                    is_besight and tp2_kind and tp2 > 0 and entry > 0
-                    and ((side == "long" and tp2 > entry) or (side == "short" and tp2 < entry))
-                    and risk_valid and abs(tp2 - entry) / risk >= self.strat.TP2_MIN_RR
-                )
+                initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+                if risk <= 0 and entry > 0 and initial_sl > 0:
+                    risk = abs(entry - initial_sl)
                 active_sl = float(pos.get("sl") or 0.0)
+                # If TP1 already happened, BE+0.15R lock is a recoverable source of initial R.
+                if risk <= 0 and pos.get("tp1_done") and entry > 0 and active_sl > 0:
+                    lock_distance = (active_sl - entry) if side == "long" else (entry - active_sl)
+                    if lock_distance > 0:
+                        risk = lock_distance / self.TP1_LOCK_R
+                risk_pct = risk / entry if entry > 0 and risk > 0 else 0.0
+                risk_valid = (
+                    risk > 0 and entry > 0 and side in ("long", "short")
+                    and 0.0035 <= risk_pct <= 0.0100
+                    and ((side == "long" and (initial_sl > 0 and initial_sl < entry or pos.get("tp1_done") and active_sl > entry))
+                         or (side == "short" and (initial_sl > entry or pos.get("tp1_done") and 0 < active_sl < entry)))
+                )
+                tp1 = entry + self.TP1_R * risk if side == "long" and risk_valid else (
+                    entry - self.TP1_R * risk if side == "short" and risk_valid else 0.0
+                )
+                tp2 = entry + 1.68 * risk if side == "long" and risk_valid else (
+                    entry - 1.68 * risk if side == "short" and risk_valid else 0.0
+                )
                 sl_label = "ACTIVE SL" if pos.get("tp1_done") else "SL"
-                tp1_text = f"{tp1:.6g}" if tp1 > 0 else "UNVERIFIED (legacy risk)"
-                tp2_text = f"{tp2:.6g} ({tp2_kind})" if tp2_valid else "UNVERIFIED (not a confirmed swing)"
-                sl_text = f"{active_sl:.6g}" if active_sl > 0 else "UNVERIFIED (SL missing)"
+                tp1_text = f"{tp1:.6g}" if tp1 > 0 else "NEEDS ORIGINAL STOP (R unavailable)"
+                tp2_text = f"{tp2:.6g} (1.68R)" if tp2 > 0 else "NEEDS ORIGINAL STOP (R unavailable)"
+                sl_text = f"{active_sl:.6g}" if active_sl > 0 else "NEEDS STOP RECOVERY"
                 open_lines.extend([
                     f"📌 {symbol.split('/')[0]} {side.upper() or '?'} @ {entry:.6g} | {setup}",
                     f"   🎯 TP1: {tp1_text} ({'DONE' if pos.get('tp1_done') else 'WAIT'}) | Target {self.TP1_R:.2f}R",
-                    f"   🎯 TP2: {tp2_text} (Liquidity/Swing)",
+                    f"   🎯 TP2: {tp2_text} (30% runner)",
                     f"   🛑 {sl_label}: {sl_text}",
                 ])
 
@@ -522,7 +525,7 @@ class Bot(base.Bot):
             "",
             f"💰 Balance: ${balance:.2f}",
             *(open_lines or ["📌 No open positions"]),
-            "Source: PAPER EMA Hybrid 2TP journal",
+            "Source: PAPER EMA Hybrid 2-stage R plan",
             "",
             sep,
             f"OVERALL — {month_label}",
@@ -589,7 +592,7 @@ class Bot(base.Bot):
                 f"5M Quality: ADX `≥{self.strat.ADX_MIN:.0f}` | CHOP `≤{self.strat.CHOP_MAX:.0f}`\n"
                 f"SL: `5M structure + {self.strat.SL_BUFFER_ATR:.2f} ATR`\n"
                 f"TP1: `+{self.TP1_R:.2f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → SL `BE+{self.TP1_LOCK_R:.2f}R`\n"
-                f"TP2: `next 15M liquidity/swing target` with room `≥{self.strat.TP2_MIN_RR:.2f}R`\n"
+                f"TP2: `+1.68R` → close remaining `30%`\n"
                 "Telegram: Entry + Setup Engine + TP1 + TP2/SL/TP1_LOCK alerts\n"
                 "PAPER entries: `24/7` | LIVE entries: `24/5` | Open positions managed: `24/7`"
             )
