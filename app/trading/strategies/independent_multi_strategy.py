@@ -91,9 +91,9 @@ class TrendStrategyModule(_Module):
         if ema_gap_atr < 0.08:
             return None
         direction = None
-        if e8[-1] > e13[-1] and rsi[-1] >= 52 and rsi[-1] > rsi_sma[-1]:
+        if e8[-1] > e13[-1] and rsi[-1] > rsi_sma[-1]:
             direction = "long"
-        elif e8[-1] < e13[-1] and rsi[-1] <= 48 and rsi[-1] < rsi_sma[-1]:
+        elif e8[-1] < e13[-1] and rsi[-1] < rsi_sma[-1]:
             direction = "short"
         if not direction:
             return None
