@@ -363,54 +363,152 @@ class SMCICTStrategyModule(_Module):
 
 
 class Arbiter:
-    """Scores independent candidates and resolves directional conflicts."""
+    """Multi-Strategy-specific weighted arbiter; independent of EMA Hybrid rules."""
     MODULES = {
-        "TREND": ("MS_WEIGHT_TREND", 1.0),
-        "RANGE": ("MS_WEIGHT_RANGE", 0.9),
-        "BREAKOUT": ("MS_WEIGHT_BREAKOUT", 1.0),
-        "SMC_ICT": ("MS_WEIGHT_SMC", 1.1),
+        "TREND": ("MS_WEIGHT_TREND", 1.0, 0.64),
+        "RANGE": ("MS_WEIGHT_RANGE", 0.9, 0.76),
+        "BREAKOUT": ("MS_WEIGHT_BREAKOUT", 1.0, 0.68),
+        "SMC_ICT": ("MS_WEIGHT_SMC", 1.1, 0.78),
     }
 
     def __init__(self):
-        self.min_confidence = _env_float("MS_ARB_MIN_CONFIDENCE", 0.56)
-        self.conflict_ratio = _env_float("MS_ARB_CONFLICT_RATIO", 1.20)
-        self.confluence_bonus = _env_float("MS_ARB_CONFLUENCE_BONUS", 0.035)
+        # Confidence remains on the module's 0..1 scale. These are NOT
+        # EMA-Hybrid's 59/100 score rules.
+        self.min_confidence = _env_float("MS_ARB_MIN_CONFIDENCE", 0.62)
+        self.conflict_ratio = _env_float("MS_ARB_CONFLICT_RATIO", 1.35)
+        self.confluence_bonus = _env_float("MS_ARB_CONFLUENCE_BONUS", 0.025)
+        self.conflict_penalty = _env_float("MS_ARB_CONFLICT_PENALTY", 0.04)
+
+    def _module_weight(self, module):
+        env, default, _ = self.MODULES[module]
+        return min(3.0, max(0.10, _env_float(env, default)))
 
     def choose(self, candidates):
         if not candidates:
-            return None, {"reason": "NO_MODULE_CANDIDATE", "scores": {}}
-        side_scores = {"long": 0.0, "short": 0.0}
-        side_weights = {"long": 0.0, "short": 0.0}
-        for c in candidates:
-            env, default = self.MODULES[c["module"]]
-            weight = max(0.01, _env_float(env, default))
-            side_scores[c["direction"]] += weight * c["confidence"]
-            side_weights[c["direction"]] += weight
-        normalized = {
-            side: side_scores[side] / side_weights[side] if side_weights[side] else 0.0
-            for side in ("long", "short")
-        }
-        active = [s for s in ("long", "short") if side_weights[s] > 0]
+            return None, {
+                "reason": "NO_MODULE_CANDIDATE",
+                "scores": {"long": 0.0, "short": 0.0},
+                "support": {"long": 0.0, "short": 0.0},
+                "confluence": {"long": [], "short": []},
+            }
+
+        # One candidate per module is expected. Ignore malformed/duplicate
+        # candidates defensively so one module cannot amplify its own vote.
+        unique = {}
+        invalid = []
+        for candidate in candidates:
+            module = candidate.get("module")
+            direction = candidate.get("direction")
+            confidence = _f(candidate.get("confidence"), -1.0)
+            if module not in self.MODULES or direction not in ("long", "short") or not (0.0 <= confidence <= 0.99):
+                invalid.append(str(module))
+                continue
+            previous = unique.get(module)
+            if previous is None or confidence > _f(previous.get("confidence")):
+                unique[module] = candidate
+        valid = list(unique.values())
+        if not valid:
+            return None, {
+                "reason": "NO_VALID_CANDIDATE",
+                "scores": {"long": 0.0, "short": 0.0},
+                "invalid_candidates": invalid,
+            }
+
+        groups = {"long": [], "short": []}
+        for candidate in valid:
+            groups[candidate["direction"]].append(candidate)
+
+        side = {}
+        for direction, group in groups.items():
+            weighted = [(c, self._module_weight(c["module"])) for c in group]
+            weight_sum = sum(weight for _, weight in weighted)
+            support = sum(_f(c["confidence"]) * weight for c, weight in weighted)
+            quality = support / weight_sum if weight_sum else 0.0
+            bonus = min(0.06, self.confluence_bonus * max(0, len(group) - 1))
+            side[direction] = {
+                "quality": quality,
+                "support": support,
+                "weight": weight_sum,
+                "count": len(group),
+                "modules": [c["module"] for c in group],
+                "bonus": bonus,
+                "score": min(0.99, quality + bonus),
+            }
+
+        active = [direction for direction in ("long", "short") if groups[direction]]
+        conflict_penalty = 0.0
         if len(active) == 2:
-            hi, lo = max(normalized.values()), min(normalized.values())
-            if lo <= 0 or hi / max(lo, 1e-12) < self.conflict_ratio:
-                return None, {"reason": "DIRECTION_CONFLICT", "scores": normalized}
-        direction = max(active, key=lambda s: normalized[s])
-        same = [c for c in candidates if c["direction"] == direction]
-        score = normalized[direction] + self.confluence_bonus * max(0, len(same)-1)
-        score = min(0.99, score)
+            long_support, short_support = side["long"]["support"], side["short"]["support"]
+            high, low = max(long_support, short_support), min(long_support, short_support)
+            support_ratio = high / max(low, 1e-12)
+            # A meaningful opposing vote blocks entry. A clearly weaker
+            # opposing vote is recorded and penalizes, but does not veto.
+            if support_ratio < self.conflict_ratio:
+                return None, {
+                    "reason": "DIRECTION_CONFLICT",
+                    "scores": {d: round(side[d]["score"], 4) for d in ("long", "short")},
+                    "quality": {d: round(side[d]["quality"], 4) for d in ("long", "short")},
+                    "support": {d: round(side[d]["support"], 4) for d in ("long", "short")},
+                    "support_ratio": round(support_ratio, 3),
+                    "conflict_ratio_required": self.conflict_ratio,
+                    "confluence": {d: side[d]["modules"] for d in ("long", "short")},
+                }
+            direction = "long" if long_support > short_support else "short"
+            conflict_penalty = self.conflict_penalty
+        else:
+            direction = active[0]
+
+        chosen_side = side[direction]
+        score = max(0.0, chosen_side["score"] - conflict_penalty)
+        if chosen_side["count"] == 1:
+            module = chosen_side["modules"][0]
+            single_min = self.MODULES[module][2]
+            if chosen_side["quality"] < single_min:
+                return None, {
+                    "reason": "SINGLE_MODULE_BELOW_QUALITY",
+                    "scores": {d: round(side[d]["score"], 4) for d in ("long", "short")},
+                    "quality": round(chosen_side["quality"], 4),
+                    "single_module_minimum": single_min,
+                    "selected_direction": direction,
+                    "confluence": chosen_side["modules"],
+                }
         if score < self.min_confidence:
-            return None, {"reason": "BELOW_ARB_MIN_CONFIDENCE", "scores": normalized, "confidence": score}
-        winner = max(same, key=lambda c: (
-            c["confidence"] * max(0.01, _env_float(self.MODULES[c["module"]][0], self.MODULES[c["module"]][1])),
-            c["rr"],
-        ))
+            return None, {
+                "reason": "BELOW_ARB_MIN_CONFIDENCE",
+                "scores": {d: round(side[d]["score"], 4) for d in ("long", "short")},
+                "confidence": round(score, 4),
+                "minimum": self.min_confidence,
+                "selected_direction": direction,
+            }
+
+        same_direction = groups[direction]
+        winner = max(
+            same_direction,
+            key=lambda c: (
+                _f(c.get("confidence")) * self._module_weight(c["module"]),
+                _f(c.get("rr")),
+            ),
+        )
         out = dict(winner)
         out["arbiter_confidence"] = score
-        out["confluence"] = [c["module"] for c in same]
-        return out, {"reason": "SELECTED", "scores": normalized, "confidence": score,
-                     "confluence": out["confluence"]}
-
+        out["confluence"] = chosen_side["modules"]
+        return out, {
+            "reason": "SELECTED",
+            "selected_direction": direction,
+            "scores": {d: round(side[d]["score"], 4) for d in ("long", "short")},
+            "quality": {d: round(side[d]["quality"], 4) for d in ("long", "short")},
+            "support": {d: round(side[d]["support"], 4) for d in ("long", "short")},
+            "support_ratio": round(
+                max(side["long"]["support"], side["short"]["support"])
+                / max(min(side["long"]["support"], side["short"]["support"]), 1e-12), 3
+            ) if len(active) == 2 else None,
+            "confidence": round(score, 4),
+            "minimum": self.min_confidence,
+            "conflict_penalty": conflict_penalty,
+            "confluence": chosen_side["modules"],
+            "candidate_count": len(valid),
+            "invalid_candidates": invalid,
+        }
 
 def _env_float(name, default):
     try:
@@ -591,6 +689,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "selected_setup": selected["setup"] if selected else None,
             "selected_score": round(selected["arbiter_confidence"], 3) if selected else None,
             "score_threshold": self.arbiter.min_confidence,
+            "arbiter_model": "MULTI_STRATEGY_WEIGHTED_SUPPORT_V2",
             "trend": h1_diag["bias"], "structure": structure["label"],
             "location": selected["module"] if selected else "NO_SETUP",
             "htf_1h": h1_diag,
