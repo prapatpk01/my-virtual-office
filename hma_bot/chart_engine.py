@@ -167,7 +167,11 @@ def build_entry_chart(
 
         _price_label(ax, entry, "ENTRY", "#f0f6fc", "--", 1.0)
         _price_label(ax, sl, "SL", "#ff4d4f", "-", 1.25)
-        _price_label(ax, final_tp, "TP", "#3fb950", "-", 1.25)
+        if np.isfinite(float(tp1)) and float(tp1) > 0 and np.isfinite(float(tp2)) and float(tp2) > 0 and not np.isclose(float(tp1), float(tp2)):
+            _price_label(ax, float(tp1), "TP1", "#58a6ff", "--", 1.0)
+            _price_label(ax, float(tp2), "TP2", "#3fb950", "-", 1.25)
+        else:
+            _price_label(ax, final_tp, "TP", "#3fb950", "-", 1.25)
         if np.isfinite(swing_high):
             _price_label(ax, swing_high, "SWING H", "#8b949e", ":", 0.85)
         if np.isfinite(swing_low):
