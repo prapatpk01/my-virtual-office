@@ -50,9 +50,9 @@ class SentinelV9Strategy(SentinelV81Strategy):
         "REV": 7.5,
     }
 
-    DYNAMIC_TP_MIN_R = 1.50
-    DYNAMIC_TP_MAX_R = 2.50
-    DYNAMIC_TP_FALLBACK_R = 2.00
+    DYNAMIC_TP_MIN_R = 1.70
+    DYNAMIC_TP_MAX_R = 2.80
+    DYNAMIC_TP_FALLBACK_R = 2.20
 
     def __init__(self, symbol: str, **kwargs):
         super().__init__(symbol, **kwargs)
