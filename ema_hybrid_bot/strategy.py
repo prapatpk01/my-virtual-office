@@ -74,7 +74,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     SL_BUFFER_ATR = float(os.getenv("EMA_ADV_SL_BUFFER_ATR", "0.25"))
     SL_MIN_PCT = float(os.getenv("EMA_5M_SL_MIN_PCT", "0.0035"))
     SL_MAX_PCT = float(os.getenv("EMA_5M_SL_MAX_PCT", "0.0100"))
-    TP2_MIN_RR = float(os.getenv("EMA_ADV_TP2_MIN_RR", "1.58"))
+    TP2_MIN_RR = float(os.getenv("EMA_ADV_TP2_MIN_RR", "1.60"))
     TP2_FALLBACK_R = float(os.getenv("EMA_ADV_TP2_FALLBACK_R", "2.0"))
 
     EMA_FAST = int(os.getenv("EMA_5M_FAST", "8"))
@@ -193,8 +193,8 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         spread_up = fast > slow and (fast-slow) > (fast_p-slow_p)
         spread_dn = fast < slow and (slow-fast) > (slow_p-fast_p)
 
-        cross_up = fast_p <= slow_p and fast > slow and bull
-        cross_dn = fast_p >= slow_p and fast < slow and bear
+        cross_up = fast_p <= slow_p and fast > slow and bull and spread_up
+        cross_dn = fast_p >= slow_p and fast < slow and bear and spread_dn
 
         # EMA13 reclaim after a recent pullback/touch; no additional ADX/CHOP hard gate.
         look = d.iloc[-7:-1]
@@ -312,7 +312,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             f"EMA Hybrid BeSight Engine | {bias.reason} | 15M Structure={structure15} "
             f"(context only) | {trigger.setup} {trigger.trigger} | "
             f"ADX5M={trigger.adx:.1f} CHOP5M={trigger.chop:.1f} | "
-            f"SL={risk_pct*100:.2f}% | TP1=1.22R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
+            f"SL={risk_pct*100:.2f}% | TP1=1.20R trim60% + SL BE+0.15R | TP2={target_type} {rr:.2f}R"
         )
         return EntrySignal(
             trigger.side, entry, sl, tp2, trend, bias.rsi, trigger.adx, trigger.chop,
@@ -345,5 +345,5 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             f"(context) | {trigger.reason} | "
             f"A=EMA8/13 Cross OR B=EMA13 Reclaim OR C=MicroBOS+Retest | "
             f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
-            f"TP1=1.22R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
+            f"TP1=1.20R trim60% BE+0.15R TP2=Liquidity/Swing or 2R | Schedule={sched}{sl_note}"
         )
