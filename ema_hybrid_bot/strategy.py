@@ -1,4 +1,4 @@
-"""EMA Hybrid A+B Quality V2.1.
+"""EMA Hybrid — BeSight Strategy Engine.
 
 15M bias:
 - LONG: close > SMA14, RSI14 >= 52, SMA14 slope > 0
@@ -69,7 +69,7 @@ class TriggerView:
 
 
 class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
-    """15M quality bias + Setup A cross + Setup B reclaim/strict micro BOS."""
+    """1H EMA200 direction + 15M context + 5M BeSight A/B/C entry routes."""
 
     SL_BUFFER_ATR = float(os.getenv("EMA_ADV_SL_BUFFER_ATR", "0.25"))
     SL_MIN_PCT = float(os.getenv("EMA_5M_SL_MIN_PCT", "0.0035"))
