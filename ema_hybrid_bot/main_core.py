@@ -110,7 +110,7 @@ async def _await_if_needed(value):
 
 
 class Bot(base.Bot):
-    TP1_R = float(os.getenv("EMA_ADV_TP1_R", "1.20"))
+    TP1_R = float(os.getenv("EMA_ADV_TP1_R", "1.12"))
     TP1_TRIM_PCT = float(os.getenv("EMA_ADV_TP1_TRIM_PCT", "0.60"))
     TP1_LOCK_R = float(os.getenv("EMA_ADV_TP1_LOCK_R", "0.15"))
 
@@ -461,23 +461,34 @@ class Bot(base.Bot):
                 setup = _setup_label_from_trigger(str(pos.get("trigger") or ""))
                 entry = float(pos.get("entry") or 0.0)
                 side = str(pos.get("side") or "").lower()
+                trigger = str(pos.get("trigger") or "").upper()
+                is_besight = any(tag in trigger for tag in (
+                    "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
+                ))
                 risk = float(pos.get("risk") or 0.0)
-                if risk <= 0:
-                    initial_sl = float(pos.get("initial_sl") or pos.get("sl") or 0.0)
-                    risk = abs(entry - initial_sl) if entry > 0 and initial_sl > 0 else 0.0
-                # Do not fabricate TP1 at entry when a legacy position has no
-                # original risk distance. A valid TP1 requires a positive risk.
+                # The active BeSight entry gate only permits initial risk of 0.35%-1.00%.
+                # Reject legacy/corrupt risk values instead of printing fabricated targets.
+                risk_pct = risk / entry if entry > 0 and risk > 0 else 0.0
+                risk_valid = is_besight and 0.0035 <= risk_pct <= 0.0100
                 tp1 = (
-                    entry + self.TP1_R * risk if side == "long" and risk > 0
-                    else entry - self.TP1_R * risk if side == "short" and risk > 0
+                    entry + self.TP1_R * risk if side == "long" and risk_valid
+                    else entry - self.TP1_R * risk if side == "short" and risk_valid
                     else 0.0
                 )
                 tp2 = float(pos.get("tp") or 0.0)
+                tp2_kind = "5M_SWING_HIGH" if "TP2_5M_SWING_HIGH" in trigger else (
+                    "5M_SWING_LOW" if "TP2_5M_SWING_LOW" in trigger else ""
+                )
+                tp2_valid = (
+                    is_besight and tp2_kind and tp2 > 0 and entry > 0
+                    and ((side == "long" and tp2 > entry) or (side == "short" and tp2 < entry))
+                    and risk_valid and abs(tp2 - entry) / risk >= self.strat.TP2_MIN_RR
+                )
                 active_sl = float(pos.get("sl") or 0.0)
                 sl_label = "ACTIVE SL" if pos.get("tp1_done") else "SL"
-                tp1_text = f"{tp1:.6g}" if tp1 > 0 else "N/A (legacy risk missing)"
-                tp2_text = f"{tp2:.6g}" if tp2 > 0 else "N/A (not stored)"
-                sl_text = f"{active_sl:.6g}" if active_sl > 0 else "N/A (not stored)"
+                tp1_text = f"{tp1:.6g}" if tp1 > 0 else "UNVERIFIED (legacy risk)"
+                tp2_text = f"{tp2:.6g} ({tp2_kind})" if tp2_valid else "UNVERIFIED (not a confirmed swing)"
+                sl_text = f"{active_sl:.6g}" if active_sl > 0 else "UNVERIFIED (SL missing)"
                 open_lines.extend([
                     f"📌 {symbol.split('/')[0]} {side.upper() or '?'} @ {entry:.6g} | {setup}",
                     f"   🎯 TP1: {tp1_text} ({'DONE' if pos.get('tp1_done') else 'WAIT'}) | Target {self.TP1_R:.2f}R",
