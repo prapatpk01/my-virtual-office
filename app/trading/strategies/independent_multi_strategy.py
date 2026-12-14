@@ -121,35 +121,109 @@ class RangeStrategyModule(_Module):
     name, weight_env, default_weight = "RANGE", "MS_WEIGHT_RANGE", 0.9
 
     def evaluate(self, ctx):
-        c15, c5 = ctx["c15"], ctx["c5"]
-        if len(c15) < 35 or len(c5) < 20:
+        c15, c5, h1 = ctx["c15"], ctx["c5"], ctx["h1"]
+        if len(c15) < 40 or len(c5) < 30 or len(h1) < 30:
             return None
-        _, hi15, lo15, cl15, _ = _ohlc(c15)
+        op15, hi15, lo15, cl15, _ = _ohlc(c15)
         op, hi, lo, cl, vol = _ohlc(c5)
-        atr15 = ctx["atr15"]
-        if atr15 <= 0:
+        hclose = _ohlc(h1)[3]
+        atr15, atr5 = ctx["atr15"], ctx["atr5"]
+        if atr15 <= 0 or atr5 <= 0:
             return None
-        top, bottom = max(hi15[-32:-1]), min(lo15[-32:-1])
+
+        # Define the range from completed 15m bars, excluding the active bar.
+        top, bottom = max(hi15[-33:-1]), min(lo15[-33:-1])
         width = top - bottom
         width_atr = width / atr15
-        if not (2.0 <= width_atr <= 7.0):
+        if width <= 0 or not (2.0 <= width_atr <= 7.0):
             return None
-        location = (ctx["price"] - bottom) / max(width, 1e-12)
-        bullish, bearish = cl[-1] > op[-1], cl[-1] < op[-1]
-        lower_reject = lo[-1] < bottom + 0.22 * width and cl[-1] > op[-1] and cl[-1] > lo[-1] + 0.55 * (hi[-1] - lo[-1])
-        upper_reject = hi[-1] > top - 0.22 * width and cl[-1] < op[-1] and cl[-1] < lo[-1] + 0.45 * (hi[-1] - lo[-1])
-        if location <= 0.28 and lower_reject and bullish:
+        location = (ctx["price"] - bottom) / width
+        if not (0.0 <= location <= 1.0):
+            return None
+
+        # Do not fade a strong 1H directional market. A mild/neutral bias is
+        # permitted only when the oscillator is no longer accelerating away.
+        e8, e13 = self_ema(hclose, 8), self_ema(hclose, 13)
+        rsi = self_rsi(hclose, 14)
+        rsi_ma = self_sma(rsi, 7)
+        if not all(np.isfinite(x) for x in (e8[-1], e13[-1], rsi[-1], rsi_ma[-1])):
+            return None
+        h1_bull = e8[-1] > e13[-1]
+        h1_bear = e8[-1] < e13[-1]
+        long_htf_ok = not (h1_bear and rsi[-1] < 46 and rsi[-1] < rsi_ma[-1])
+        short_htf_ok = not (h1_bull and rsi[-1] > 54 and rsi[-1] > rsi_ma[-1])
+
+        # Require a recent 15m liquidity raid and a confirmed close back inside
+        # the range, followed by a 15m change-of-character through local structure.
+        sweep_lookback = 4
+        long_sweep = any(
+            lo15[i] < bottom and cl15[i] > bottom
+            for i in range(max(1, len(c15) - sweep_lookback), len(c15))
+        )
+        short_sweep = any(
+            hi15[i] > top and cl15[i] < top
+            for i in range(max(1, len(c15) - sweep_lookback), len(c15))
+        )
+        m15_choch_long = cl15[-1] > max(hi15[-5:-1])
+        m15_choch_short = cl15[-1] < min(lo15[-5:-1])
+
+        # 5m confirmation: micro-BOS must occur after the raid, then the latest
+        # closed candle must retest/reclaim the broken level with rejection.
+        micro_high = max(hi[-5:-1])
+        micro_low = min(lo[-5:-1])
+        bull_bos = cl[-2] > max(hi[-6:-2]) or cl[-1] > micro_high
+        bear_bos = cl[-2] < min(lo[-6:-2]) or cl[-1] < micro_low
+        bull_retest = (
+            lo[-1] <= micro_high + 0.12 * atr5
+            and cl[-1] > micro_high and cl[-1] > op[-1]
+            and cl[-1] >= lo[-1] + 0.60 * max(hi[-1] - lo[-1], 1e-12)
+        )
+        bear_retest = (
+            hi[-1] >= micro_low - 0.12 * atr5
+            and cl[-1] < micro_low and cl[-1] < op[-1]
+            and cl[-1] <= lo[-1] + 0.40 * max(hi[-1] - lo[-1], 1e-12)
+        )
+
+        long_ok = (
+            location <= 0.30 and long_htf_ok and long_sweep
+            and m15_choch_long and bull_bos and bull_retest
+        )
+        short_ok = (
+            location >= 0.70 and short_htf_ok and short_sweep
+            and m15_choch_short and bear_bos and bear_retest
+        )
+        if long_ok:
+            conf = 0.78 + (0.04 if h1_bull else 0.0)
             return self.candidate(
-                ctx, "long", 0.70 + max(0.0, 0.28 - location) * 0.4,
-                "RANGE_LOW_REJECTION", "RANGE_RECLAIM", 1.6,
-                {"range_width_atr": round(width_atr, 2), "location": round(location, 3)},
+                ctx, "long", conf, "RANGE_LOW_SWEEP_CHOCH_RETEST",
+                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 1.8,
+                {
+                    "range_width_atr": round(width_atr, 2),
+                    "location": round(location, 3),
+                    "15m_sweep": "sell_side_reclaimed",
+                    "15m_choch": "bullish",
+                    "5m_micro_bos": "confirmed",
+                    "5m_retest": "reclaimed",
+                    "1h_bias": "BULLISH" if h1_bull else "BEARISH" if h1_bear else "FLAT",
+                    "1h_rsi": round(float(rsi[-1]), 2),
+                },
                 stop=bottom - 0.15 * atr15,
             )
-        if location >= 0.72 and upper_reject and bearish:
+        if short_ok:
+            conf = 0.78 + (0.04 if h1_bear else 0.0)
             return self.candidate(
-                ctx, "short", 0.70 + max(0.0, location - 0.72) * 0.4,
-                "RANGE_HIGH_REJECTION", "RANGE_REJECTION", 1.6,
-                {"range_width_atr": round(width_atr, 2), "location": round(location, 3)},
+                ctx, "short", conf, "RANGE_HIGH_SWEEP_CHOCH_RETEST",
+                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 1.8,
+                {
+                    "range_width_atr": round(width_atr, 2),
+                    "location": round(location, 3),
+                    "15m_sweep": "buy_side_reclaimed",
+                    "15m_choch": "bearish",
+                    "5m_micro_bos": "confirmed",
+                    "5m_retest": "rejected",
+                    "1h_bias": "BULLISH" if h1_bull else "BEARISH" if h1_bear else "FLAT",
+                    "1h_rsi": round(float(rsi[-1]), 2),
+                },
                 stop=top + 0.15 * atr15,
             )
         return None
