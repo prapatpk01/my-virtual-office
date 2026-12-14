@@ -75,7 +75,7 @@ class TrendStrategyModule(_Module):
 
     def evaluate(self, ctx):
         h1, c5 = ctx["h1"], ctx["c5"]
-        if len(h1) < 40 or len(c5) < 25:
+        if len(h1) < 40 or len(c5) < 30:
             return None
         _, _, _, hclose, _ = _ohlc(h1)
         op, hi, lo, cl, vol = _ohlc(c5)
@@ -97,27 +97,48 @@ class TrendStrategyModule(_Module):
         if not direction:
             return None
         ema9 = self_ema(cl, 9)
+        ema12, ema26 = self_ema(cl, 12), self_ema(cl, 26)
+        if not all(np.isfinite(x) for x in (ema9[-1], ema12[-2], ema12[-1], ema26[-2], ema26[-1])):
+            return None
         atr5 = ctx["atr5"]
         bullish, bearish = cl[-1] > op[-1], cl[-1] < op[-1]
         candle_body = abs(cl[-1] - op[-1])
         if direction == "long":
             pullback = lo[-1] <= ema9[-1] + 0.25 * atr5 and cl[-1] > ema9[-1] and bullish
             micro = cl[-1] > max(hi[-4:-1]) and bullish
+            ema_cross = ema12[-2] <= ema26[-2] and ema12[-1] > ema26[-1]
             not_extended = cl[-1] - ema9[-1] <= 0.85 * atr5 and candle_body <= 1.35 * atr5
         else:
             pullback = hi[-1] >= ema9[-1] - 0.25 * atr5 and cl[-1] < ema9[-1] and bearish
             micro = cl[-1] < min(lo[-4:-1]) and bearish
+            ema_cross = ema12[-2] >= ema26[-2] and ema12[-1] < ema26[-1]
             not_extended = ema9[-1] - cl[-1] <= 0.85 * atr5 and candle_body <= 1.35 * atr5
-        if not (not_extended and (pullback or micro)):
+        if not (not_extended and (pullback or micro or ema_cross)):
             return None
-        conf = 0.64 + 0.08 * int(pullback) + 0.07 * int(micro)
+        triggers = []
+        if pullback:
+            triggers.append("PULLBACK_RECLAIM")
+        if micro:
+            triggers.append("MICRO_BOS")
+        if ema_cross:
+            triggers.append("EMA12_26_CROSSOVER")
+        setup = "TREND_" + "_OR_".join(
+            name for flag, name in ((pullback, "PULLBACK"), (micro, "MICRO_BOS"), (ema_cross, "EMA12_26_CROSS"))
+            if flag
+        )
+        conf = 0.64 + 0.08 * int(pullback) + 0.07 * int(micro) + 0.06 * int(ema_cross)
         conf += min(0.04, ema_gap_atr * 0.04)
         return self.candidate(
-            ctx, direction, conf, "TREND_PULLBACK" if pullback else "TREND_MICRO_BOS",
-            "PULLBACK_RECLAIM" if pullback else "MICRO_BOS_PULLBACK", 2.2,
+            ctx, direction, conf, setup,
+            "+".join(triggers), 2.2,
             {"1h_ema8": round(float(e8[-1]), 6), "1h_ema13": round(float(e13[-1]), 6),
              "ema_gap_atr": round(ema_gap_atr, 3),
              "rsi": round(float(rsi[-1]), 2), "smarsi": round(float(rsi_sma[-1]), 2),
+             "5m_ema12": round(float(ema12[-1]), 6),
+             "5m_ema26": round(float(ema26[-1]), 6),
+             "5m_ema_crossover": bool(ema_cross),
+             "entry_checks": {"pullback_reclaim": bool(pullback), "micro_bos": bool(micro),
+                              "ema12_26_crossover": bool(ema_cross)},
              "not_extended": True},
         )
 
