@@ -532,8 +532,9 @@ class Bot(base.Bot):
             if self.open_position_count() >= self.cfg.max_positions:
                 self._view[symbol] = f"EMA HYBRID POSITION LIMIT | MAX {self.cfg.max_positions}"
                 return
-            px = float(df15["close"].iloc[-1]) if len(df15) else 0.0
-            self._view[symbol] = f"15M px={px:.6g} | {self.strat.entry_status(df4h, df1h, df15, df5)}"
+            # BeSight executes on 5M; 15M is context only. Show the active entry price/timeframe.
+            px = float(df5["close"].iloc[-1]) if len(df5) else 0.0
+            self._view[symbol] = f"5M px={px:.6g} | {self.strat.entry_status(df4h, df1h, df15, df5)}"
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid view error: {str(exc)[:140]}"
 
