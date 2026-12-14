@@ -153,13 +153,30 @@ class Bot(base.Bot):
                     line = line.strip()
                     if not line:
                         continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError as exc:
-                        _LOG.warning("[EMA STATS] malformed journal row skipped: %s", exc)
-                        continue
-                    if isinstance(row, dict):
-                        rows.append(row)
+                    # Recover adjacent JSON objects if an earlier writer left
+                    # multiple records on one physical line (JSONL corruption).
+                    decoder = json.JSONDecoder()
+                    cursor = 0
+                    recovered = 0
+                    while cursor < len(line):
+                        while cursor < len(line) and line[cursor].isspace():
+                            cursor += 1
+                        if cursor >= len(line):
+                            break
+                        try:
+                            row, end = decoder.raw_decode(line, cursor)
+                        except json.JSONDecodeError as exc:
+                            _LOG.warning(
+                                "[EMA STATS] journal parse stopped at offset %d: %s",
+                                cursor, exc,
+                            )
+                            break
+                        if isinstance(row, dict):
+                            rows.append(row)
+                            recovered += 1
+                        cursor = end
+                    if recovered == 0:
+                        _LOG.warning("[EMA STATS] journal line contained no recoverable records")
         except (FileNotFoundError, OSError):
             return []
 
