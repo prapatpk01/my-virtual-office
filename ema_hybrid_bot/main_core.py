@@ -57,11 +57,7 @@ def _setup_key_from_trigger(trigger: str) -> str:
         return "B_EMA13_RECLAIM"
     if "BESIGHT_C_BOS_RETEST_" in t:
         return "C_MICRO_BOS_RETEST"
-    if "EMA5M_CROSS_" in t:
-        return "A_EMA_CROSS"
-    if "PULLBACK_" in t:
-        return "B_PULLBACK_RECLAIM"
-    return "UNKNOWN"
+    return "LEGACY"
 
 def _setup_label_from_trigger(trigger: str) -> str:
     key = _setup_key_from_trigger(trigger)
@@ -69,8 +65,8 @@ def _setup_label_from_trigger(trigger: str) -> str:
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
         "B_EMA13_RECLAIM": "B · EMA13 RECLAIM",
         "C_MICRO_BOS_RETEST": "C · MICRO BOS + RETEST",
-        "B_PULLBACK_RECLAIM": "B · PULLBACK RECLAIM/BOS",
-    }.get(key, "UNKNOWN")
+        "LEGACY": "LEGACY / PRE-BESIGHT",
+    }.get(key, "LEGACY / PRE-BESIGHT")
 
 
 def _setup_label_from_text(text: str) -> str | None:
@@ -81,8 +77,6 @@ def _setup_label_from_text(text: str) -> str | None:
         return "B · EMA13 RECLAIM"
     if "BESIGHT_C_BOS_RETEST_" in upper:
         return "C · MICRO BOS + RETEST"
-    if "PULLBACK_RECLAIM_" in upper or "PULLBACK_MICRO_BOS_" in upper:
-        return "B · PULLBACK RECLAIM/BOS"
     return None
 
 
@@ -420,9 +414,11 @@ class Bot(base.Bot):
 
         def row_setup_key(r: dict) -> str:
             explicit = str(r.get("setup") or "")
-            if explicit in {"A_EMA_CROSS", "B_PULLBACK_RECLAIM"}:
-                return explicit
-            return _setup_key_from_trigger(str(r.get("trigger") or ""))
+            trigger = str(r.get("trigger") or "")
+            key = _setup_key_from_trigger(trigger)
+            if key in {"A_EMA_CROSS", "B_EMA13_RECLAIM", "C_MICRO_BOS_RETEST"}:
+                return key
+            return "LEGACY"
 
         mw, ml, mnet, mpf, mwr = metrics(month_rows)
         sw, sl, snet, spf, swr = metrics(rows)
@@ -452,14 +448,10 @@ class Bot(base.Bot):
 
         by_setup = []
         setup_names = (
-            ("A_EMA_CROSS", "A EMA CROSS"),
-            ("B_EMA13_RECLAIM", "B EMA13 RECLAIM"),
-            ("B_PULLBACK_RECLAIM", "B PULLBACK"),
-            ("C_MICRO_BOS_RETEST", "C MICRO BOS"),
-            ("UNKNOWN", "UNCLASSIFIED LEGACY"),
-            ("C_BOLL_MACD_KDJ", "C BOLL/MACD/KDJ"),
-            ("D_MA5_MA20", "D MA5/MA20"),
-            ("E_MACD_VOLUME", "E MACD/VOLUME"),
+            ("A_EMA_CROSS", "A · EMA8/13 CROSS"),
+            ("B_EMA13_RECLAIM", "B · EMA13 RECLAIM"),
+            ("C_MICRO_BOS_RETEST", "C · MICRO BOS + RETEST"),
+            ("LEGACY", "LEGACY · PRE-BESIGHT"),
         )
         for key, label in setup_names:
             block = [r for r in month_rows if row_setup_key(r) == key]
