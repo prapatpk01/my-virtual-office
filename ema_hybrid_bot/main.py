@@ -419,11 +419,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                "15M Confirmation: Close>SMA14 + RSI≥52 + SMA slope UP for LONG | "
-                "Close<SMA14 + RSI≤48 + SMA slope DOWN for SHORT\n"
+                "1H Confirmation: LONG Close>SMA14 + RSI14>SMARSI14 + SMA slope UP | "
+                "SHORT Close<SMA14 + RSI14<SMARSI14 + SMA slope DOWN\n"
                 "5M Entry: BeSight A EMA8/13 fresh cross | B EMA13 pullback/reclaim | "
                 "C Micro BOS + retest (OR entry routes)\n"
-                "Entry confirmation: 15M direction must align with 5M setup\n"
+                "5M Entry direction must align with 1H confirmation; 15M is context only\n"
                 f"SL: Structure + `{self.strat.SL_BUFFER_ATR:.2f} ATR` buffer | "
                 f"Gate `{self.strat.SL_MIN_PCT*100:.2f}%–{self.strat.SL_MAX_PCT*100:.2f}%`\n"
                 f"TP1: `+{self.TP1_R:.1f}R` → trim `{self.TP1_TRIM_PCT*100:.0f}%` → "
@@ -438,7 +438,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         _LOG.info(
             "EMA Hybrid BeSight active: 1H confirmation / 5M entry, "
             "A/B/C BeSight triggers, structure SL, TP1 trim and TP2 liquidity target, "
-            "15M confirmation, 5M BeSight entry routes, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
+            "1H RSI/SMARSI confirmation, 5M BeSight entry routes, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
         )
 
 
