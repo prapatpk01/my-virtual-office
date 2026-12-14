@@ -51,25 +51,36 @@ def _ohlcv_to_df(raw):
 
 def _setup_key_from_trigger(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "BESIGHT_A_CROSS_" in t:
+        return "A_EMA_CROSS"
+    if "BESIGHT_B_RECLAIM_" in t:
+        return "B_EMA13_RECLAIM"
+    if "BESIGHT_C_BOS_RETEST_" in t:
+        return "C_MICRO_BOS_RETEST"
     if "EMA5M_CROSS_" in t:
         return "A_EMA_CROSS"
     if "PULLBACK_" in t:
         return "B_PULLBACK_RECLAIM"
     return "UNKNOWN"
 
-
 def _setup_label_from_trigger(trigger: str) -> str:
     key = _setup_key_from_trigger(trigger)
     return {
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
+        "B_EMA13_RECLAIM": "B · EMA13 RECLAIM",
+        "C_MICRO_BOS_RETEST": "C · MICRO BOS + RETEST",
         "B_PULLBACK_RECLAIM": "B · PULLBACK RECLAIM/BOS",
     }.get(key, "UNKNOWN")
 
 
 def _setup_label_from_text(text: str) -> str | None:
     upper = str(text or "").upper()
-    if "EMA5M_CROSS_" in upper:
+    if "BESIGHT_A_CROSS_" in upper or "EMA5M_CROSS_" in upper:
         return "A · EMA8/13 CROSS"
+    if "BESIGHT_B_RECLAIM_" in upper:
+        return "B · EMA13 RECLAIM"
+    if "BESIGHT_C_BOS_RETEST_" in upper:
+        return "C · MICRO BOS + RETEST"
     if "PULLBACK_RECLAIM_" in upper or "PULLBACK_MICRO_BOS_" in upper:
         return "B · PULLBACK RECLAIM/BOS"
     return None
