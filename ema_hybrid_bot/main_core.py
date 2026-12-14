@@ -453,7 +453,12 @@ class Bot(base.Bot):
         by_setup = []
         setup_names = (
             ("A_EMA_CROSS", "A EMA CROSS"),
+            ("B_EMA13_RECLAIM", "B EMA13 RECLAIM"),
             ("B_PULLBACK_RECLAIM", "B PULLBACK"),
+            ("C_MICRO_BOS_RETEST", "C MICRO BOS"),
+            ("C_BOLL_MACD_KDJ", "C BOLL/MACD/KDJ"),
+            ("D_MA5_MA20", "D MA5/MA20"),
+            ("E_MACD_VOLUME", "E MACD/VOLUME"),
         )
         for key, label in setup_names:
             block = [r for r in month_rows if row_setup_key(r) == key]
@@ -486,7 +491,7 @@ class Bot(base.Bot):
             sep,
             f"BY SETUP — {month_label}",
             sep,
-            *(by_setup or ["(no completed A/B setup trades this month)"]),
+            *(by_setup or ["(no completed BeSight setup trades this month)"]),
             "",
             sep,
             f"SINCE {since_label}",
