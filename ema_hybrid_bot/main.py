@@ -217,7 +217,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     item.pop("_remaining", None)
                     os.makedirs(self.cfg.state_dir, exist_ok=True)
                     with open(self._strategy_library_path, "a", encoding="utf-8") as f:
-                        f.write(json.dumps({"type": "outcome", **item}, separators=(",", ":")) + "\\n")
+                        f.write(json.dumps({"type": "outcome", **item}, separators=(",", ":")) + chr(10))
                     pending.remove(item)
             signals = self._strategy_library.evaluate(symbol, df5, df15, df1h)
             for signal in signals:
@@ -226,7 +226,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 pending.append(row)
                 os.makedirs(self.cfg.state_dir, exist_ok=True)
                 with open(self._strategy_library_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"type": "signal", **signal.to_dict()}, separators=(",", ":")) + "\\n")
+                    f.write(json.dumps({"type": "signal", **signal.to_dict()}, separators=(",", ":")) + chr(10))
                 _LOG.info("[STRATEGY LIBRARY PAPER] %s %s %s confidence=%.1f data=%s",
                           symbol, signal.strategy_id, signal.direction, signal.confidence, signal.data_quality)
         except Exception as exc:
