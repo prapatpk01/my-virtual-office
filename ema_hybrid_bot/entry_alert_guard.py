@@ -30,6 +30,8 @@ def _env_bool(name: str, default: bool) -> bool:
 
 def _setup_key(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "BESIGHT_DYN_EARLY_" in t:
+        return "D_DYNAMIC_EARLY"
     if "MACD_VOLUME_" in t:
         return "E_MACD_VOLUME"
     if "MA5_MA20_" in t:
@@ -45,6 +47,7 @@ def _setup_key(trigger: str) -> str:
 
 def _setup_label(trigger: str) -> str:
     return {
+        "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY ENTRY",
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
         "B_PULLBACK_RECLAIM": "B · PULLBACK RECLAIM/BOS",
         "C_BOLL_MACD_KDJ": "C · BOLL+MACD+KDJ REVERSAL",
@@ -271,7 +274,7 @@ class EntryAlertGuardMixin:
             return None
         plain = text.replace("`", "").replace("*", "")
         upper = plain.upper()
-        if "STRUCTURE SL" not in upper or "MARGIN $" not in upper:
+        if not re.search(r"\bSL\b", upper) or "MARGIN $" not in upper:
             return None
         for symbol in getattr(self.cfg, "symbols", []):
             root = self._root(symbol)
@@ -368,41 +371,103 @@ class EntryAlertGuardMixin:
         pos["setup"] = key
         return True
 
+    def _recovery_levels(self, pos: dict) -> dict:
+        """Read the original entry risk plan; never substitute current ATR for stored levels."""
+        side = str(pos.get("side") or "").lower()
+        entry = float(pos.get("entry") or 0.0)
+        initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+        active_sl = float(pos.get("sl") or 0.0)
+        risk = float(pos.get("risk") or 0.0)
+
+        if risk <= 0 and entry > 0 and initial_sl > 0:
+            risk = abs(entry - initial_sl)
+        if risk <= 0 and entry > 0 and float(pos.get("tp1_price") or 0.0) > 0:
+            tp1_stored = float(pos.get("tp1_price") or 0.0)
+            tp1_r = float(getattr(self, "TP1_R", 1.22) or 1.22)
+            risk = abs(tp1_stored - entry) / tp1_r if tp1_r > 0 else 0.0
+        if initial_sl <= 0 and entry > 0 and risk > 0 and side in {"long", "short"}:
+            initial_sl = entry - risk if side == "long" else entry + risk
+
+        tp1 = float(pos.get("tp1_price") or 0.0)
+        if tp1 <= 0 and entry > 0 and risk > 0 and side in {"long", "short"}:
+            tp1_r = float(getattr(self, "TP1_R", 1.22) or 1.22)
+            tp1 = entry + tp1_r * risk if side == "long" else entry - tp1_r * risk
+
+        tp2 = float(pos.get("tp") or 0.0)
+        if tp2 <= 0 and entry > 0 and risk > 0 and side in {"long", "short"}:
+            trigger = str(pos.get("trigger") or "").upper()
+            tp2_r = float(pos.get("tp2_rr") or (1.68 if "TP2_1_68R" in trigger else 0.0))
+            if tp2_r > 0:
+                tp2 = entry + tp2_r * risk if side == "long" else entry - tp2_r * risk
+
+        return {
+            "entry": entry,
+            "initial_sl": initial_sl,
+            "active_sl": active_sl or initial_sl,
+            "risk": risk,
+            "tp1": tp1,
+            "tp2": tp2,
+            "tp1_rr": abs(tp1 - entry) / risk if tp1 > 0 and risk > 0 else 0.0,
+            "tp2_rr": abs(tp2 - entry) / risk if tp2 > 0 and risk > 0 else 0.0,
+        }
+
     def _recovery_caption(self, symbol: str, pos: dict) -> str:
         side = str(pos.get("side") or "?").upper()
-        entry = float(pos.get("entry") or 0.0)
-        sl = float(pos.get("sl") or 0.0)
-        tp = float(pos.get("tp") or 0.0)
+        levels = self._recovery_levels(pos)
+        entry = levels["entry"]
         trigger = str(pos.get("trigger") or "—")
         setup = _setup_label(trigger)
         margin = float(pos.get("margin_usd") or getattr(self.cfg, "margin_per_position_usd", 0.0) or 0.0)
         leverage = int(pos.get("leverage") or getattr(self.cfg, "leverage", 0) or 0)
-        tp1 = "DONE" if pos.get("tp1_done") else "WAIT"
+        tp1_status = "DONE" if pos.get("tp1_done") else "WAIT"
+        initial_sl_text = f"{levels['initial_sl']:.8g}" if levels["initial_sl"] > 0 else "UNAVAILABLE (original SL not stored)"
+        active_sl_text = f"{levels['active_sl']:.8g}" if levels["active_sl"] > 0 else "UNAVAILABLE"
+        tp1_text = (
+            f"{levels['tp1']:.8g} ({levels['tp1_rr']:.2f}R)"
+            if levels["tp1"] > 0 else "UNAVAILABLE (original risk not stored)"
+        )
+        tp2_text = (
+            f"{levels['tp2']:.8g} ({levels['tp2_rr']:.2f}R)"
+            if levels["tp2"] > 0 else "UNAVAILABLE (original target not stored)"
+        )
         return (
             f"⚠️ ENTRY ALERT RECOVERY\n"
             f"{'🟢' if side == 'LONG' else '🔴'} {self._root(symbol)} {side} @ {entry:.8g}\n"
             f"Setup Engine: {setup}\n"
             f"Trigger: {trigger}\n"
-            f"EMA Hybrid A+B+C+D+E QUALITY V2.5\n"
-            f"Structure SL {sl:.8g} | TP2 Liquidity/Swing {tp:.8g}\n"
-            f"TP1 status: {tp1}\n"
-            f"Margin ${margin:.2f} × x{leverage}\n"
-            f"Reason: original entry chart/Telegram delivery was not confirmed; position management remained active."
+            f"EMA Hybrid BeSight V2.6 | 1H Bias · 15M Context · 5M Entry\n"
+            f"Initial SL: {initial_sl_text}\n"
+            f"Active SL: {active_sl_text}\n"
+            f"TP1: {tp1_text} | Close 70% | Status: {tp1_status}\n"
+            f"TP2: {tp2_text} | Close remaining 30%\n"
+            f"Margin $" + f"{margin:.2f} × x{leverage}\n"
+            f"Reason: original entry alert delivery was not confirmed; position management remained active."
         )
 
     async def _send_entry_recovery_alert(self, symbol: str, pos: dict) -> bool:
         caption = self._recovery_caption(symbol, pos)
+        levels = self._recovery_levels(pos)
         chart = None
         try:
-            df5, _df15, _df1h, _df4h = await self._entry_frames(symbol)
-            if len(df5):
-                side = str(pos.get("side") or "").upper()
-                entry = float(pos.get("entry") or 0.0)
-                sl = float(pos.get("sl") or 0.0)
-                tp = float(pos.get("tp") or 0.0)
+            df5, df15, _df1h, _df4h = await self._entry_frames(symbol)
+            side = str(pos.get("side") or "").upper()
+            entry = levels["entry"]
+            active_sl = levels["active_sl"]
+            tp1 = levels["tp1"]
+            tp2 = levels["tp2"]
+
+            if df5 is not None and len(df5):
                 chart = build_entry_chart(
-                    symbol, df5, side, entry, sl, tp, tp,
+                    symbol, df5, side, entry, active_sl, tp1, tp2,
                     ema_fast_len=8, ema_slow_len=13, tf_label="5M",
+                )
+            if not chart and df15 is not None and len(df15):
+                self._entry_alert_log(
+                    "warning", "5M recovery chart unavailable; retrying with 15M candles for %s", symbol,
+                )
+                chart = build_entry_chart(
+                    symbol, df15, side, entry, active_sl, tp1, tp2,
+                    ema_fast_len=8, ema_slow_len=13, tf_label="15M FALLBACK",
                 )
         except Exception as exc:
             self._entry_alert_log(
@@ -421,6 +486,11 @@ class EntryAlertGuardMixin:
                 )
 
         if not ok:
+            self._entry_alert_log(
+                "error",
+                "recovery chart/photo unavailable for %s; sending text fallback only (chart attachment could not be confirmed)",
+                symbol,
+            )
             try:
                 ok = bool(await self.tg.send_text(caption))
             except Exception as exc:
@@ -434,8 +504,8 @@ class EntryAlertGuardMixin:
             pos["ema_entry_alert_recovered"] = True
             self._save_state()
             self._entry_alert_log(
-                "warning", "recovered missing entry alert for %s setup=%s trigger=%s",
-                symbol, _setup_key(str(pos.get("trigger") or "")), pos.get("trigger"),
+                "warning", "recovered missing entry alert for %s setup=%s trigger=%s chart_attached=%s",
+                symbol, _setup_key(str(pos.get("trigger") or "")), pos.get("trigger"), bool(chart),
             )
         return ok
 
