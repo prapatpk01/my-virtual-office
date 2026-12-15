@@ -196,6 +196,10 @@ class Bot(base.Bot):
             "q_1h": sig.q_1h,
             "room_pct": sig.room_pct,
             "trigger": sig.trigger,
+            "strategy_id": (
+                getattr(self.strat, "last_engine_status", {}).get("selected")
+                or ("BESIGHT" if str(sig.trigger).upper().startswith("BESIGHT") else "LEGACY")
+            ),
         }
         self._save_state()
 

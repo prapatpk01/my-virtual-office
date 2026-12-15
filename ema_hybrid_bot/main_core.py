@@ -250,6 +250,9 @@ class Bot(base.Bot):
             "exit_type": exit_reason,
             "setup": setup_key,
             "trigger": trigger,
+            "engine": str(pos.get("strategy_id") or (
+                "BESIGHT" if trigger.upper().startswith("BESIGHT") else "LEGACY"
+            )).upper(),
         }
         self._append_ema_trade(row)
         pos["ema_trade_journaled"] = True
@@ -663,6 +666,19 @@ class Bot(base.Bot):
             f"Win rate : {swr:.0f}%" if rows else "Win rate : —",
             f"Profit Factor : {pf_text(spf)}" if rows else "Profit Factor : —",
             f"Net PnL  : ${snet:+.2f}",
+            "",
+            "BY ENGINE — SINCE",
+            sep,
+            *(
+                [
+                    f"{engine:12s} {len(block)} trades | {metrics(block)[4]:.0f}% WR"
+                    for engine, block in (
+                        (name, [r for r in rows if str(r.get("engine") or ("BESIGHT" if str(r.get("trigger") or "").upper().startswith("BESIGHT") else "LEGACY")).upper() == name])
+                        for name in ("BESIGHT", "MTF_STACK", "MA_CROSS", "LEGACY")
+                    )
+                    if block
+                ] or ["(no engine-attributed trades in this period)"]
+            ),
         ])
 
     def _set_view_v3(self, symbol: str, df5, df15, df1h, df4h):
