@@ -261,6 +261,25 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 frame.attrs["symbol"] = symbol
             except Exception:
                 pass
+
+        # Independent research observer: no order, risk, or production strategy writes.
+        try:
+            if not hasattr(self, "_besight_improved_paper"):
+                from besight_improved_paper import BeSightImprovedPaperObserver
+                self._besight_improved_paper = BeSightImprovedPaperObserver(
+                    self.cfg.state_dir, self.cfg.strategy_config()
+                )
+                _LOG.info(
+                    "[BESIGHT IMPROVED PAPER] initialized | 1H=HMA16/32+Structure+RSI | "
+                    "15M=Structure+EMA20+ADX+CHOP | 5M=existing BeSight trigger | "
+                    "journal=%s/besight_improved_paper.jsonl",
+                    self.cfg.state_dir,
+                )
+            df5, df15, df1h, df4h = frames
+            self._besight_improved_paper.observe(symbol, df5, df15, df1h, df4h)
+        except Exception as exc:
+            _LOG.warning("[%s] BeSight Improved PAPER observer unavailable: %s", symbol, exc)
+
         return frames
 
     def _load_symbol_cooldowns(self) -> dict:
