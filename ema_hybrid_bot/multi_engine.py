@@ -8,6 +8,8 @@ class MultiEngineRouter:
     def __init__(self, besight):
         self.besight = besight
         self.last_cross = {}
+        self.last_selected = None
+
 
     @staticmethod
     def _ema(s, n):
@@ -137,7 +139,8 @@ class MultiEngineRouter:
 
     def generate(self, df4h, df1h, df15, df5):
         self._df1h=df1h
-        # Evaluate each engine on the same fully-closed frames. BeSight is preserved unchanged.
+        self.last_selected = None
+        self.besight.last_engine_status = {"selected": None}
         for engine in ("BESIGHT","MTF_STACK","MA_CROSS"):
             if engine=="BESIGHT":
                 sig=self.besight._generate_besight_entry(df4h,df1h,df15,df5,False)
@@ -146,5 +149,7 @@ class MultiEngineRouter:
             else:
                 sig=self._ma(df5)
             if sig is not None:
+                self.last_selected = engine
+                self.besight.last_engine_status = {"selected": engine}
                 return sig
         return None

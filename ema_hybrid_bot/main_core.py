@@ -250,9 +250,13 @@ class Bot(base.Bot):
             "exit_type": exit_reason,
             "setup": setup_key,
             "trigger": trigger,
-            "engine": str(pos.get("strategy_id") or (
-                "BESIGHT" if trigger.upper().startswith("BESIGHT") else "LEGACY"
-            )).upper(),
+            "engine": str(
+                pos.get("strategy_id")
+                or ("MTF_STACK" if trigger.upper().startswith("MTF_STACK")
+                    else "MA_CROSS" if trigger.upper().startswith("MA_CROSS")
+                    else "BESIGHT" if trigger.upper().startswith("BESIGHT")
+                    else "LEGACY")
+            ).upper(),
         }
         self._append_ema_trade(row)
         pos["ema_trade_journaled"] = True
@@ -671,9 +675,14 @@ class Bot(base.Bot):
             sep,
             *(
                 [
-                    f"{engine:12s} {len(block)} trades | {metrics(block)[4]:.0f}% WR"
+                    f"{engine:12s} {len(block)} trades | {metrics(block)[4]:.0f}% WR | PF {pf_text(metrics(block)[3])} | ${metrics(block)[2]:+.2f}"
                     for engine, block in (
-                        (name, [r for r in rows if str(r.get("engine") or ("BESIGHT" if str(r.get("trigger") or "").upper().startswith("BESIGHT") else "LEGACY")).upper() == name])
+                        (name, [r for r in rows if str(r.get("engine") or (
+                            "MTF_STACK" if str(r.get("trigger") or "").upper().startswith("MTF_STACK")
+                            else "MA_CROSS" if str(r.get("trigger") or "").upper().startswith("MA_CROSS")
+                            else "BESIGHT" if str(r.get("trigger") or "").upper().startswith("BESIGHT")
+                            else "LEGACY"
+                        )).upper() == name])
                         for name in ("BESIGHT", "MTF_STACK", "MA_CROSS", "LEGACY")
                     )
                     if block

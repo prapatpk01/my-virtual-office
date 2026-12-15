@@ -408,13 +408,16 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             return None
         mode = os.getenv("STRATEGY_MODE", "multi").strip().lower()
         if mode != "multi":
+            self.last_engine_status = {"selected": "BESIGHT"}
             return self._generate_besight_entry(df4h, df1h, df15, df5, has_open_position)
         from multi_engine import MultiEngineRouter
         router = getattr(self, "_multi_engine_router", None)
         if router is None:
             router = MultiEngineRouter(self)
             self._multi_engine_router = router
-        return router.generate(df4h, df1h, df15, df5)
+        sig = router.generate(df4h, df1h, df15, df5)
+        self.last_engine_status = {"selected": router.last_selected}
+        return sig
 
     def entry_status(self, df4h, df1h, df15, df5):
         bias=self._bias1h(df1h); trigger=self._trigger5(df5,bias.side)
