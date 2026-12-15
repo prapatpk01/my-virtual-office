@@ -71,6 +71,25 @@ class BeSightImprovedStrategyMixin:
         return BiasView(None, rv, 50.0, fast, slow, price,
                         f"1H NEUTRAL: HMA/RSI/structure not aligned (structure={structure}, RSI={rv:.1f})")
 
+    def entry_status(self, df4h, df1h, df15, df5):
+        """Render the active BeSight Improved state in /viewlog."""
+        bias = self._bias1h(df1h)
+        trigger = self._trigger5(df5, bias.side)
+        context = self._context15(df15, bias.side) if bias.side is not None else None
+        schedule = "24/7 PAPER" if bool(getattr(self.cfg, "paper", False)) else "24/5 LIVE"
+        direction = bias.side.value if bias.side is not None else "NEUTRAL"
+        context_text = (
+            f"{context.reason} | ENTRY "
+            f"{'PASS' if context.score >= self.CONTEXT_QUALITY_MIN and context.confirmed else 'BLOCK'}"
+            if context else "15M Q=— (no 1H bias)"
+        )
+        return (
+            f"EMA HYBRID BESIGHT IMPROVED | 1H={direction} "
+            f"HMA16={bias.ema5:.6g}/HMA32={bias.ema9:.6g} "
+            f"RSI14={bias.rsi:.1f} | {trigger.reason} | {context_text} | "
+            f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}"
+        )
+
     def _context15(self, df15, side):
         ContextView = self._base_module.ContextView
         Side = self._base_module.Side
