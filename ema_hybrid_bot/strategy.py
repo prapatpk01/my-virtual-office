@@ -408,22 +408,34 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             return None
         mode = os.getenv("STRATEGY_MODE", "multi").strip().lower()
         if mode != "multi":
+            self.last_engine_status = {"mode": mode, "active": ["BESIGHT"], "candidates": [], "selected": None}
             return self._generate_besight_entry(df4h, df1h, df15, df5, has_open_position)
         from multi_engine import MultiEngineRouter
         router = getattr(self, "_multi_engine_router", None)
         if router is None:
             router = MultiEngineRouter(self)
             self._multi_engine_router = router
-        return router.generate(df4h, df1h, df15, df5)
+        sig = router.generate(df4h, df1h, df15, df5)
+        self.last_engine_status = {
+            "mode": "multi", "active": ["BESIGHT", "MTF_STACK", "MA_CROSS"],
+            "candidates": list(getattr(router, "last_candidates", [])),
+            "selected": getattr(router, "last_selected", None),
+        }
+        return sig
 
     def entry_status(self, df4h, df1h, df15, df5):
+        status = getattr(self, "last_engine_status", None) or {
+            "mode": os.getenv("STRATEGY_MODE", "multi").strip().lower(),
+            "active": ["BESIGHT", "MTF_STACK", "MA_CROSS"], "candidates": [], "selected": None
+        }
+        prefix = "ENGINES[" + status["mode"] + "]:" + ",".join(status["active"]) + " | candidates=" + (",".join(status["candidates"]) or "none") + " | selected=" + (status["selected"] or "none") + " | "
         bias=self._bias1h(df1h); trigger=self._trigger5(df5,bias.side)
         context=self._context15(df15,bias.side) if bias.side is not None else None
         schedule="24/7 PAPER" if bool(getattr(self.cfg,"paper",False)) else "24/5 LIVE"
         direction=bias.side.value if bias.side is not None else "NEUTRAL"
         context_text=(f"{context.reason} | ENTRY {'PASS' if context.score>=self.CONTEXT_QUALITY_MIN and context.confirmed else 'BLOCK'}"
                       if context else "15M Q=— (no 1H bias)")
-        return (f"EMA HYBRID BESIGHT V2.6 | 1H={direction} EMA5={bias.ema5:.6g}/EMA9={bias.ema9:.6g} "
+        return (prefix+f"EMA HYBRID BESIGHT V2.6 | 1H={direction} EMA5={bias.ema5:.6g}/EMA9={bias.ema9:.6g} "
                 f"RSI14={bias.rsi:.1f}/SMARSI14={bias.smarsi:.1f} | {trigger.reason} | {context_text} | "
                 f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
                 f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}")
