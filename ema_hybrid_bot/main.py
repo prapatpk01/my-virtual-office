@@ -420,8 +420,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"Symbols: {', '.join(self.cfg.symbols)}\n"
                 f"Balance: {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f}/position "
                 f"| Leverage x{self.cfg.leverage} | Max {self.cfg.max_positions} positions\n\n"
-                "ENGINE 1 — BESIGHT\n"
+                "ENGINE 1 — BESIGHT (ACTIVE)\n"
                 "1H EMA5/9 + RSI/SMARSI bias | 15M context quality >=60 | 5M dynamic entry score >=50\n"
+                "PAPER CANDIDATE — BESIGHT_IMPROVED (NO ORDERS)\n"
+                "1H HMA16/32 + slope + Market Structure + RSI14>50/<50 | 15M Structure + EMA20 + ADX14 + CHOP14 (quality >=60) | 5M existing BeSight entry trigger\n"
+                "Parallel paper journal: besight_improved_paper.jsonl | TP1 1.22R (70%) | BE+0.15R | TP2 1.68R (30%)\n"
                 "ENGINE 2 — MTF STACK\n"
                 "4H close vs EMA200 | 1H ADX/DI + CHOP + RSI filter | 5M fresh EMA8/13 crossover\n"
                 "ENGINE 3 — MA CROSSOVER\n"
@@ -434,8 +437,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         _LOG.info(
             "EMA Hybrid Multi-Engine active: BESIGHT + MTF_STACK + MA_CROSS; shared risk=BeSight; "
-            "single EMA8/13 cross trigger, 15M context scoring, structure SL, TP1 trim and TP2 risk target, "
-            "1H EMA5/9 + RSI/SMARSI bias, 5M EMA8/13 cross, 15M quality filter, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
+            "active BESIGHT: 1H EMA5/9 + RSI/SMARSI; separate BESIGHT_IMPROVED PAPER candidate: 1H HMA16/32 + structure + RSI, "
+            "15M structure/EMA20/ADX/CHOP quality, 5M existing entry trigger; MTF_STACK and MA_CROSS unchanged; "
+            "shared Risk Manager and Execution unchanged"
         )
 
 
