@@ -142,19 +142,18 @@ def _pivots(values,kind,left=2,right=2):
 
 
 def _trend_1h(candles):
-    """1H bias: EMA5/9 alignment plus RSI14 relative to its 14-period SMA (SMARSI)."""
+    """Closed-candle 1H bias: EMA8/13 alignment, close vs EMA8, RSI14 vs SMARSI14."""
     c=_series(candles,"close",4)
     if len(c)<35:return {"bias":"NEUTRAL","score":0.0}
-    e5=ema(c,5); e9=ema(c,9); r=_rsi(c,14); rs=_sma(r,14)
-    long_ok=e5[-1]>e9[-1] and r[-1]>rs[-1]
-    short_ok=e5[-1]<e9[-1] and r[-1]<rs[-1]
+    e8=ema(c,8); e13=ema(c,13); r=_rsi(c,14); rs=_sma(r,14)
+    long_ok=e8[-1]>e13[-1] and c[-1]>e8[-1] and r[-1]>rs[-1]
+    short_ok=e8[-1]<e13[-1] and c[-1]<e8[-1] and r[-1]<rs[-1]
     bias="LONG" if long_ok else "SHORT" if short_ok else "NEUTRAL"
-    spread=abs(e5[-1]-e9[-1])/max(abs(c[-1]),1e-12)*10000.0
+    spread=abs(e8[-1]-e13[-1])/max(abs(c[-1]),1e-12)*10000.0
     rsi_edge=abs(r[-1]-rs[-1])
     score=min(100.0,60.0+min(spread,20.0)+min(rsi_edge,20.0)) if bias!="NEUTRAL" else 40.0
-    return {"bias":bias,"score":score,"close":c[-1],"ema5":e5[-1],"ema9":e9[-1],
+    return {"bias":bias,"score":score,"close":c[-1],"ema8":e8[-1],"ema13":e13[-1],
             "rsi14":r[-1],"smarsi14":rs[-1],"long_ok":long_ok,"short_ok":short_ok}
-
 
 def _entry_cross_5m(candles):
     """M5 entry trigger: fresh EMA8/13 cross on the latest closed candle."""
@@ -309,6 +308,100 @@ def _micro_confirm(candles,direction,ifvg):
     return {"confirmed":True,"armed":armed,"entry_ready":ready,"direction":direction,"reason":reason,"level":level,"break_index":bi,"break_age":age,"swing":swing,"distance_atr":distance/max(atr,1e-12)}
 
 
+
+def _sweep_5m(candles,direction):
+    """Detect a recent liquidity sweep and reclaim; returns the swept level and bar."""
+    h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
+    if len(c)<35:return {"valid":False,"reason":"WARMUP"}
+    _,atr=_atr(candles); start=max(5,len(c)-18); found=None
+    for i in range(start,len(c)):
+        left=max(0,i-12)
+        if direction=="LONG":
+            level=min(l[left:i]) if i>left else l[i]
+            if l[i]<level-0.03*atr and c[i]>level:
+                found={"valid":True,"level":level,"extreme":l[i],"index":i,"age":len(c)-1-i,"atr":atr}
+        else:
+            level=max(h[left:i]) if i>left else h[i]
+            if h[i]>level+0.03*atr and c[i]<level:
+                found={"valid":True,"level":level,"extreme":h[i],"index":i,"age":len(c)-1-i,"atr":atr}
+    return found or {"valid":False,"reason":"NO_LIQUIDITY_SWEEP","atr":atr}
+
+
+def _mss_displacement_5m(candles,direction):
+    """Micro CHOCH/BOS with displacement; a recent MSS can arm a retest entry."""
+    o=_series(candles,"open",1); h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
+    if len(c)<35:return {"valid":False,"reason":"WARMUP"}
+    _,atr=_atr(candles); ph=_pivots(h,"high",1,1); pl=_pivots(l,"low",1,1)
+    start=max(0,len(c)-14)
+    if direction=="LONG":
+        levels=[p for p in ph if p[0]>=start-12 and p[0]<len(c)-1]
+        if not levels:return {"valid":False,"reason":"NO_MICRO_HIGH"}
+        level=levels[-1][1]
+        breaks=[i for i in range(max(levels[-1][0]+1,start),len(c)) if c[i]>level]
+        if not breaks:return {"valid":False,"reason":"WAIT_CHOCH_BOS","level":level}
+        bi=breaks[-1]; body=c[bi]-o[bi]; displacement=body>=0.45*atr and c[bi]>h[bi-1]
+        kind="CHOCH" if len([p for p in ph if p[0]<bi])>=1 else "BOS"
+    else:
+        levels=[p for p in pl if p[0]>=start-12 and p[0]<len(c)-1]
+        if not levels:return {"valid":False,"reason":"NO_MICRO_LOW"}
+        level=levels[-1][1]
+        breaks=[i for i in range(max(levels[-1][0]+1,start),len(c)) if c[i]<level]
+        if not breaks:return {"valid":False,"reason":"WAIT_CHOCH_BOS","level":level}
+        bi=breaks[-1]; body=o[bi]-c[bi]; displacement=body>=0.45*atr and c[bi]<l[bi-1]
+        kind="CHOCH" if len([p for p in pl if p[0]<bi])>=1 else "BOS"
+    age=len(c)-1-bi
+    return {"valid":True,"level":level,"index":bi,"age":age,"kind":kind,
+            "displacement":bool(displacement),"armed":age<=BOS_ARM_BARS,
+            "reason":"MSS_DISPLACEMENT" if displacement else "MSS_NO_DISPLACEMENT","atr":atr}
+
+
+def _entry_zone_5m(candles,direction,ifvg):
+    """OB OR FVG OR IFVG are alternative zones; require fresh retest/rejection."""
+    o=_series(candles,"open",1); h=_series(candles,"high",2); l=_series(candles,"low",3); c=_series(candles,"close",4)
+    if len(c)<35:return {"valid":False,"reason":"WARMUP"}
+    _,atr=_atr(candles); zones=[]
+    if ifvg.get("valid"):
+        zones.append({"type":"IFVG","low":float(ifvg["zone_low"]),"high":float(ifvg["zone_high"]),"index":int(ifvg.get("fvg_index",0))})
+    # Find the latest unmitigated three-candle FVG.
+    for i in range(max(2,len(c)-24),len(c)-2):
+        if direction=="LONG" and l[i]>h[i-2]:
+            zl,zh=h[i-2],l[i]
+            if not any(l[j]<=zl for j in range(i+1,len(c)-1)):
+                zones.append({"type":"FVG","low":zl,"high":zh,"index":i})
+        elif direction=="SHORT" and h[i]<l[i-2]:
+            zl,zh=h[i],l[i-2]
+            if not any(h[j]>=zh for j in range(i+1,len(c)-1)):
+                zones.append({"type":"FVG","low":zl,"high":zh,"index":i})
+    # Order block: last opposite candle before a displacement candle.
+    for i in range(max(3,len(c)-12),len(c)-1):
+        body=abs(c[i]-o[i])
+        if body<0.45*atr:continue
+        if direction=="LONG" and c[i]>o[i]:
+            candidates=[j for j in range(max(0,i-5),i) if c[j]<o[j]]
+            if candidates:
+                j=candidates[-1]; zones.append({"type":"OB","low":l[j],"high":o[j],"index":j})
+        if direction=="SHORT" and c[i]<o[i]:
+            candidates=[j for j in range(max(0,i-5),i) if c[j]>o[j]]
+            if candidates:
+                j=candidates[-1]; zones.append({"type":"OB","low":o[j],"high":h[j],"index":j})
+    for z in sorted(zones,key=lambda x:x["index"],reverse=True):
+        if z["index"]>=len(c)-1:continue
+        low,high=float(z["low"]),float(z["high"]); tol=0.12*atr
+        if direction=="LONG":
+            touched=l[-1]<=high+tol and h[-1]>=low
+            rejected=c[-1]>high and c[-1]>o[-1]
+        else:
+            touched=h[-1]>=low-tol and l[-1]<=high
+            rejected=c[-1]<low and c[-1]<o[-1]
+        if touched and rejected:
+            return {"valid":True,"type":z["type"],"zone_low":low,"zone_high":high,
+                    "index":z["index"],"age":len(c)-1-z["index"],"retest":True,"rejection":True}
+    return {"valid":False,"reason":"NO_FRESH_ZONE_REJECTION","zones_found":len(zones)}
+
+
+def _m15_direction_ok(structure,direction):
+    return bool(structure.get("allow_long")) if direction=="LONG" else bool(structure.get("allow_short"))
+
 def _momentum_quality(c5m,direction):
     c5=_series(c5m,"close",4)
     r5=_rsi(c5); rs5=_sma(r5,14)
@@ -350,17 +443,18 @@ def _runner_trails(c5m, atr5):
 
 
 def compute(c5m,c15m=None,c1h=None):
-    """Build V8.1 signals using only closed 1H, 15M and 5M candles."""
+    """Hybrid SMC + ICT signals using closed 1H, 15M and 5M candles only."""
     if c15m is None or c1h is None:return {}
     if len(c5m)<70 or len(c15m)<50 or len(c1h)<60:return {}
 
     trend=_trend_1h(c1h)
     structure=_structure_15m(c15m)
     context15=_context_15m(c15m,structure)
-    entry=_entry_cross_5m(c5m)
-    # Retain legacy SMC diagnostics for dashboards/telemetry; they are no longer entry gates.
-    amd=_amd_5m(c5m)
+    amd=_amd_5m(c5m)  # Context/bonus only; not a mandatory sequence.
     il=_ifvg_5m(c5m,"LONG"); is_=_ifvg_5m(c5m,"SHORT")
+    sweep_l=_sweep_5m(c5m,"LONG"); sweep_s=_sweep_5m(c5m,"SHORT")
+    mss_l=_mss_displacement_5m(c5m,"LONG"); mss_s=_mss_displacement_5m(c5m,"SHORT")
+    zone_l=_entry_zone_5m(c5m,"LONG",il); zone_s=_entry_zone_5m(c5m,"SHORT",is_)
     ml=_micro_confirm(c5m,"LONG",il); ms1=_micro_confirm(c5m,"SHORT",is_)
     ql=_apply_m15_context(_momentum_quality(c5m,"LONG"),context15,"LONG")
     qs=_apply_m15_context(_momentum_quality(c5m,"SHORT"),context15,"SHORT")
@@ -368,54 +462,63 @@ def compute(c5m,c15m=None,c1h=None):
     c5=_series(c5m,"close",4); o5=_series(c5m,"open",1); h5=_series(c5m,"high",2); l5=_series(c5m,"low",3); v5=_series(c5m,"volume",5)
     c15=_series(c15m,"close",4); e15=ema(c15,20)
     _,a5=_atr(c5m); rtl,rts=_runner_trails(c5m,a5)
+    m15_long=_m15_direction_ok(structure,"LONG"); m15_short=_m15_direction_ok(structure,"SHORT")
 
-    # Entry requires only aligned 1H bias + a fresh M5 EMA8/13 cross + passing M15-adjusted quality.
-    long_base=(trend.get("bias")=="LONG" and entry.get("long_cross"))
-    short_base=(trend.get("bias")=="SHORT" and entry.get("short_cross"))
+    # Liquidity sweep is the primary SMC trigger. MSS + displacement is an
+    # alternative early ICT trigger; CHOCH/BOS need not occur in a rigid sequence.
+    long_trigger=(sweep_l.get("valid") and (mss_l.get("valid") or mss_l.get("armed",False))) or (mss_l.get("valid") and mss_l.get("displacement"))
+    short_trigger=(sweep_s.get("valid") and (mss_s.get("valid") or mss_s.get("armed",False))) or (mss_s.get("valid") and mss_s.get("displacement"))
+    long_base=(trend.get("bias")=="LONG" and m15_long and long_trigger and zone_l.get("valid"))
+    short_base=(trend.get("bias")=="SHORT" and m15_short and short_trigger and zone_s.get("valid"))
     long_sig=bool(long_base and ql.get("pass")); short_sig=bool(short_base and qs.get("pass"))
     d="LONG" if long_sig else "SHORT" if short_sig else "NONE"
-    chosen=il if d=="LONG" else is_ if d=="SHORT" else {}
+    chosen=zone_l if d=="LONG" else zone_s if d=="SHORT" else {}
     micro=ml if d=="LONG" else ms1 if d=="SHORT" else {}
     quality=ql if d=="LONG" else qs if d=="SHORT" else {}
-    sl=0.0; cycle=""
-    # Structural M5 stop: latest confirmed pivot within 20 bars, with a recent-range fallback.
+    sl=0.0
     ph5=_pivots(h5,"high",2,2); pl5=_pivots(l5,"low",2,2)
     recent_ph=[p for p in ph5 if p[0]>=len(c5)-20]
     recent_pl=[p for p in pl5 if p[0]>=len(c5)-20]
     swing_low=recent_pl[-1][1] if recent_pl else min(l5[-20:])
     swing_high=recent_ph[-1][1] if recent_ph else max(h5[-20:])
     if d=="LONG":
-        sl=float(swing_low)-.15*a5
+        anchor=float(sweep_l.get("extreme",swing_low)); sl=min(float(swing_low),anchor)-.15*a5
     elif d=="SHORT":
-        sl=float(swing_high)+.15*a5
+        anchor=float(sweep_s.get("extreme",swing_high)); sl=max(float(swing_high),anchor)+.15*a5
 
     long_blockers=[]; short_blockers=[]
-    if trend.get("bias")!="LONG": long_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
-    if not entry.get("long_cross"): long_blockers.append("M5_NO_EMA8_13_CROSS_UP")
-    if not ql.get("pass"): long_blockers.append("KDJ_VETO_LONG" if ql.get("veto") else f"QUALITY_{ql.get('score',0):.0f}")
-    if trend.get("bias")!="SHORT": short_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
-    if not entry.get("short_cross"): short_blockers.append("M5_NO_EMA8_13_CROSS_DOWN")
-    if not qs.get("pass"): short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
+    if trend.get("bias")!="LONG":long_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
+    if not m15_long:long_blockers.append("M15_STRUCTURE_NOT_LONG")
+    if not long_trigger:long_blockers.append("M5_WAIT_SWEEP_OR_MSS_DISPLACEMENT")
+    if not zone_l.get("valid"):long_blockers.append("M5_WAIT_OB_FVG_IFVG_RETEST_REJECTION")
+    if not ql.get("pass"):long_blockers.append("KDJ_VETO_LONG" if ql.get("veto") else f"QUALITY_{ql.get('score',0):.0f}")
+    if trend.get("bias")!="SHORT":short_blockers.append("1H_"+str(trend.get("bias","NEUTRAL")))
+    if not m15_short:short_blockers.append("M15_STRUCTURE_NOT_SHORT")
+    if not short_trigger:short_blockers.append("M5_WAIT_SWEEP_OR_MSS_DISPLACEMENT")
+    if not zone_s.get("valid"):short_blockers.append("M5_WAIT_OB_FVG_IFVG_RETEST_REJECTION")
+    if not qs.get("pass"):short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
 
-    trigger=(f"1H EMA5/9 + RSI/SMARSI {trend['bias']} → M5 EMA8/13 {entry['reason']} "
-             f"→ M15 CONTEXT {context15['state']} ADX14={context15['adx14']:.1f} "
+    cycle=str((sweep_l if d=="LONG" else sweep_s if d=="SHORT" else {}).get("index",""))
+    trigger=(f"1H EMA8/13+RSI/SMARSI {trend['bias']} → M15 {structure.get('state')} → "
+             f"M5 SWEEP/MSS+DISPLACEMENT → {chosen.get('type','ZONE')} RETEST+REJECTION → "
              f"QUALITY={quality.get('score',0):.0f} {d}") if d!="NONE" else ""
-    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_EMA_CROSS_ENTRY_V9","open":o5[-1],"high":h5[-1],"low":l5[-1],
+    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_SMC_ICT_ENTRY_V10","open":o5[-1],"high":h5[-1],"low":l5[-1],
             "close":c5[-1],"volume":v5[-1],"atr5":a5,"m15_close":c15[-1],"m15_ema20":e15[-1],
-            "entry_cross":entry,"entry_ema8":float(entry.get("ema8",0.0)),
-            "entry_ema13":float(entry.get("ema13",0.0)),
-            "m15_context":context15,"m15_adx14":float(context15.get("adx14",0.0)),
-            "m15_adx_rising":bool(context15.get("adx_rising",False)),
+            "entry_cross":{"long_cross":False,"short_cross":False,"reason":"SMC_ICT"},
+            "entry_ema8":0.0,"entry_ema13":0.0,"m15_context":context15,
+            "m15_adx14":float(context15.get("adx14",0.0)),"m15_adx_rising":bool(context15.get("adx_rising",False)),
             "m15_context_state":str(context15.get("state","WARMUP")),
             "trend_bias":trend.get("bias","NEUTRAL"),"trend_score":float(trend.get("score",0)),
             "trend":trend,"tss_bias":trend.get("bias","NEUTRAL"),"tss_score":float(trend.get("score",0)),
             "structure":structure.get("state","UNKNOWN"),"structure_bias":structure.get("bias","NEUTRAL"),
             "m15":structure,"amd_timeframe":"5M","amd_phase":amd.get("phase","WAIT"),"amd":amd,
             "amd_cycle_id":cycle,"ifvg_long":il,"ifvg_short":is_,"micro_long":ml,"micro_short":ms1,
+            "sweep_long":sweep_l,"sweep_short":sweep_s,"mss_long":mss_l,"mss_short":mss_s,
+            "zone_long":zone_l,"zone_short":zone_s,
             "quality_long":ql,"quality_short":qs,"quality_score":float(quality.get("score",0) or 0),
             "quality_pass":bool(quality.get("pass")),"quality_veto":bool(quality.get("veto")),
             "micro_confirmed":bool(micro.get("confirmed")),"micro_armed":bool(micro.get("armed")),
-            "pullback_ready":bool(micro.get("entry_ready")),"micro_level":float(micro.get("level",0) or 0),
+            "pullback_ready":bool(chosen.get("valid")),"micro_level":float(micro.get("level",0) or 0),
             "micro_swing":float(micro.get("swing",0) or 0),"ifvg_valid":bool(chosen.get("valid")),
             "ifvg_low":float(chosen.get("zone_low",0) or 0),"ifvg_high":float(chosen.get("zone_high",0) or 0),
             "manipulation_low":float(amd.get("manipulation_low",0) or 0),
@@ -429,6 +532,8 @@ def compute(c5m,c15m=None,c1h=None):
             "ifvg_valid_long":bool(il.get("valid")),"ifvg_valid_short":bool(is_.get("valid")),
             "runner_exit_long":bool(structure.get("choch_down")),
             "runner_exit_short":bool(structure.get("choch_up"))}
+
+
 
 
 class IndicatorEngine:
