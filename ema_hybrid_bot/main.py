@@ -267,7 +267,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             if not hasattr(self, "_besight_improved_paper"):
                 from besight_improved_paper import BeSightImprovedPaperObserver
                 self._besight_improved_paper = BeSightImprovedPaperObserver(
-                    self.cfg.state_dir, self.cfg.strategy_config()
+                    self.cfg.state_dir, self.cfg.strategy_config(), type(self.strat)
                 )
                 _LOG.info(
                     "[BESIGHT IMPROVED PAPER] initialized | 1H=HMA16/32+Structure+RSI | "
