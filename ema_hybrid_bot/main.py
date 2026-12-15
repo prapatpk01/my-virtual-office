@@ -1,8 +1,8 @@
-"""EMA Hybrid BeSight V2.6 runtime — 1H bias / 5M entry / 15M quality.
+"""EMA Hybrid BeSight Improved runtime — HMA 1H bias / 5M entry / 15M quality.
 
-1H EMA5/9 + RSI14/SMARSI14 directional bias
+1H HMA16/32 + slope + market structure + RSI14 directional bias
 5M EMA8/13 fresh crossover aligned with 1H bias
-15M Structure + MACD + CHOP14 + ADX14 dynamic context score (60/100 minimum)
+15M Structure + EMA20 + ADX14 + CHOP14 context score (60/100 minimum)
 
 Keeps the proven EMA Hybrid runtime/journal/Telegram lifecycle code in main_core.py,
 plus XAU/XAG correlation protection and sync/async client compatibility.
@@ -171,6 +171,23 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     def __init__(self):
         super().__init__()
+        # Promote BeSight Improved to the production BeSight signal path.
+        # The inherited runtime continues to own sizing, orders, SL/TP execution,
+        # position state, and all shared risk controls.
+        from besight_improved_paper import BeSightImprovedStrategyMixin
+        base_strategy_class = type(self.strat)
+        improved_class = type(
+            "BeSightImprovedStrategy",
+            (BeSightImprovedStrategyMixin, base_strategy_class),
+            {},
+        )
+        self.strat = improved_class(self.cfg.strategy_config())
+        import sys
+        self.strat._base_module = sys.modules[base_strategy_class.__module__]
+        _LOG.info(
+            "[BESIGHT IMPROVED] ACTIVE | 1H=HMA16/32+slope+structure+RSI14 | "
+            "15M=Structure+EMA20+ADX14+CHOP14 >=60 | 5M=existing BeSight trigger"
+        )
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }
@@ -262,23 +279,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             except Exception:
                 pass
 
-        # Independent research observer: no order, risk, or production strategy writes.
-        try:
-            if not hasattr(self, "_besight_improved_paper"):
-                from besight_improved_paper import BeSightImprovedPaperObserver
-                self._besight_improved_paper = BeSightImprovedPaperObserver(
-                    self.cfg.state_dir, self.cfg.strategy_config(), type(self.strat)
-                )
-                _LOG.info(
-                    "[BESIGHT IMPROVED PAPER] initialized | 1H=HMA16/32+Structure+RSI | "
-                    "15M=Structure+EMA20+ADX+CHOP | 5M=existing BeSight trigger | "
-                    "journal=%s/besight_improved_paper.jsonl",
-                    self.cfg.state_dir,
-                )
-            df5, df15, df1h, df4h = frames
-            self._besight_improved_paper.observe(symbol, df5, df15, df1h, df4h)
-        except Exception as exc:
-            _LOG.warning("[%s] BeSight Improved PAPER observer unavailable: %s", symbol, exc)
+        # BeSight Improved is now the active BeSight engine; no shadow PAPER observer.
 
         return frames
 
@@ -414,17 +415,15 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid Multi-Engine V1.1 | {mode}*\n"
+                f"📈 *EMA Hybrid Multi-Engine V1.2 | {mode}*\n"
                 "Engines: BESIGHT, MTF_STACK, MA_CROSS | Shared Risk: BeSight\n"
                 "Mode: MULTI\n"
                 f"Symbols: {', '.join(self.cfg.symbols)}\n"
                 f"Balance: {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f}/position "
                 f"| Leverage x{self.cfg.leverage} | Max {self.cfg.max_positions} positions\n\n"
-                "ENGINE 1 — BESIGHT (ACTIVE)\n"
-                "1H EMA5/9 + RSI/SMARSI bias | 15M context quality >=60 | 5M dynamic entry score >=50\n"
-                "PAPER CANDIDATE — BESIGHT_IMPROVED (NO ORDERS)\n"
+                "ENGINE 1 — BESIGHT IMPROVED (ACTIVE)\n"
                 "1H HMA16/32 + slope + Market Structure + RSI14>50/<50 | 15M Structure + EMA20 + ADX14 + CHOP14 (quality >=60) | 5M existing BeSight entry trigger\n"
-                "Parallel paper journal: besight_improved_paper.jsonl | TP1 1.22R (70%) | BE+0.15R | TP2 1.68R (30%)\n"
+                "TP1 1.22R (70%) | SL to BE+0.15R | TP2 1.68R (30%)\n"
                 "ENGINE 2 — MTF STACK\n"
                 "4H close vs EMA200 | 1H ADX/DI + CHOP + RSI filter | 5M fresh EMA8/13 crossover\n"
                 "ENGINE 3 — MA CROSSOVER\n"
@@ -437,9 +436,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         _LOG.info(
             "EMA Hybrid Multi-Engine active: BESIGHT + MTF_STACK + MA_CROSS; shared risk=BeSight; "
-            "active BESIGHT: 1H EMA5/9 + RSI/SMARSI; separate BESIGHT_IMPROVED PAPER candidate: 1H HMA16/32 + structure + RSI, "
-            "15M structure/EMA20/ADX/CHOP quality, 5M existing entry trigger; MTF_STACK and MA_CROSS unchanged; "
-            "shared Risk Manager and Execution unchanged"
+            "active BESIGHT_IMPROVED: 1H HMA16/32 + slope + structure + RSI14; "
+            "15M structure/EMA20/ADX/CHOP quality, 5M existing BeSight entry trigger; "
+            "MTF_STACK and MA_CROSS unchanged; shared Risk Manager and Execution unchanged"
         )
 
 
