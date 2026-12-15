@@ -115,7 +115,7 @@ class Bot(base.Bot):
         sl_dist = abs(float(sig.entry_price) - float(sig.stop_loss))
         tp_dist = abs(float(sig.take_profit) - float(sig.entry_price))
         is_r_plan_runtime = hasattr(self, "TP1_R")
-        signal_atr = float(getattr(sig, "atr", 0.0) or 0.0)
+        signal_atr = float(getattr(sig, "atr", getattr(sig, "atr15", 0.0)) or 0.0)
 
         # EMA Hybrid must never open without a valid entry-time ATR risk plan.
         # The strategy derives its structural SL from the closed 5M ATR; keep
