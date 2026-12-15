@@ -49,7 +49,7 @@ class MultiEngineRouter:
             SetupType.PULLBACK,f"{tag}|ENGINE_TP2",abs(tp2-entry)/entry,atr,sl,reason)
 
     def _mtf(self, df4h, df1h, df5):
-        if not (self._closed(df4h,205) and self._closed(df1h,60) and self._closed(df5,60)): return None
+        if not all(self._closed(x,60) for x in (df4h,df1h,df5)): return None
         h4=df4h.close.astype(float); ema200=self._ema(h4,200).iloc[-1]; c4=h4.iloc[-1]
         if c4>ema200: side="long"
         elif c4<ema200: side="short"
@@ -137,8 +137,7 @@ class MultiEngineRouter:
 
     def generate(self, df4h, df1h, df15, df5):
         self._df1h=df1h
-        # Evaluate every engine on the same closed candles before selecting a signal.
-        candidates = []
+        # Evaluate each engine on the same fully-closed frames. BeSight is preserved unchanged.
         for engine in ("BESIGHT","MTF_STACK","MA_CROSS"):
             if engine=="BESIGHT":
                 sig=self.besight._generate_besight_entry(df4h,df1h,df15,df5,False)
@@ -147,13 +146,5 @@ class MultiEngineRouter:
             else:
                 sig=self._ma(df5)
             if sig is not None:
-                candidates.append((engine, sig))
-        self.last_candidates = [name for name, _ in candidates]
-        if not candidates:
-            self.last_selected = None
-            return None
-        priority = [x.strip().upper() for x in os.getenv("ENGINE_PRIORITY", "BESIGHT,MTF_STACK,MA_CROSS").split(",")]
-        candidates.sort(key=lambda item: priority.index(item[0]) if item[0] in priority else len(priority))
-        selected_name, selected = candidates[0]
-        self.last_selected = selected_name
-        return selected
+                return sig
+        return None

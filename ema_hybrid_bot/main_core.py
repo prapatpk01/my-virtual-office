@@ -127,11 +127,6 @@ class Bot(base.Bot):
     def __init__(self):
         super().__init__()
         self.strat = EMAHybridProStrategy(self.cfg.strategy_config())
-        mode = os.getenv("STRATEGY_MODE", "multi").strip().lower()
-        if mode == "multi":
-            _LOG.info("[ENGINE ROUTER] mode=MULTI active=BESIGHT,MTF_STACK,MA_CROSS shared_risk=BeSight")
-        else:
-            _LOG.warning("[ENGINE ROUTER] mode=%s active=BESIGHT only", mode)
         self._okx_reconnect_lock = asyncio.Lock()
         self._ema_journal_path = os.path.join(self.cfg.state_dir, "ema_hybrid_trades.jsonl")
         self.ema_journal = self._load_ema_journal()

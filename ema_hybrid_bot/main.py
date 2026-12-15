@@ -331,7 +331,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID BESIGHT 1H CONFIRM / 5M ENTRY [%s] symbols=%s margin=$%.2f "
+            "=== EMA HYBRID MULTI-ENGINE [%s] mode=MULTI engines=BESIGHT,MTF_STACK,MA_CROSS shared_risk=BeSight symbols=%s margin=$%.2f "
             "leverage=x%d max_pos=%d balance=%.2f ===",
             "PAPER" if self.cfg.paper else "LIVE",
             self.cfg.symbols,
@@ -348,7 +348,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid BeSight V2.6 1H/5M | {mode}*\n"
+                f"📈 *EMA Hybrid Multi-Engine V1.0 | {mode}*\n"
+                f"Engines: `BESIGHT, MTF_STACK, MA_CROSS` | Shared Risk: `BeSight`\\n"
+                f"Mode: `MULTI`\\n"
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
@@ -367,7 +369,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             )
 
         _LOG.info(
-            "EMA Hybrid BeSight active: 1H confirmation / 5M entry, "
+            "EMA Hybrid Multi-Engine active: BESIGHT + MTF_STACK + MA_CROSS; shared risk=BeSight; "
             "single EMA8/13 cross trigger, 15M context scoring, structure SL, TP1 trim and TP2 risk target, "
             "1H EMA5/9 + RSI/SMARSI bias, 5M EMA8/13 cross, 15M quality filter, guaranteed entry alerts, SL sanity, metal correlation guard and await-compat"
         )
