@@ -68,6 +68,9 @@ class EntryAlertGuardMixin:
     ENTRY_ALERT_EXISTING_MAX_AGE_SEC = float(
         os.getenv("EMA_ENTRY_ALERT_EXISTING_MAX_AGE_SEC", str(6 * 60 * 60))
     )
+    ENTRY_ALERT_RECOVERY_RETRY_SEC = max(
+        30.0, float(os.getenv("EMA_ENTRY_ALERT_RECOVERY_RETRY_SEC", "60"))
+    )
     PAPER_START_BALANCE = float(os.getenv("EMA_PAPER_START_BALANCE", "10000"))
 
     def __init__(self, *args, **kwargs):
@@ -475,39 +478,52 @@ class EntryAlertGuardMixin:
                 exc_info=True,
             )
 
-        ok = False
+        photo_ok = False
         if chart:
             try:
-                ok = bool(await self.tg._send_photo(chart, caption))
+                photo_ok = bool(await self.tg._send_photo(chart, caption))
             except Exception as exc:
                 self._entry_alert_log(
                     "error", "recovery photo send failed for %s: %s", symbol, exc,
                     exc_info=True,
                 )
 
-        if not ok:
-            self._entry_alert_log(
-                "error",
-                "recovery chart/photo unavailable for %s; sending text fallback only (chart attachment could not be confirmed)",
-                symbol,
-            )
-            try:
-                ok = bool(await self.tg.send_text(caption))
-            except Exception as exc:
-                self._entry_alert_log(
-                    "error", "recovery text send failed for %s: %s", symbol, exc,
-                    exc_info=True,
-                )
-
-        if ok:
+        if photo_ok:
             pos["ema_entry_alerted"] = True
             pos["ema_entry_alert_recovered"] = True
+            pos["ema_entry_alert_chart_sent"] = True
+            pos["ema_entry_alert_last_attempt_ms"] = int(time.time() * 1000)
             self._save_state()
             self._entry_alert_log(
-                "warning", "recovered missing entry alert for %s setup=%s trigger=%s chart_attached=%s",
-                symbol, _setup_key(str(pos.get("trigger") or "")), pos.get("trigger"), bool(chart),
+                "info", "recovered entry alert WITH chart for %s setup=%s trigger=%s",
+                symbol, _setup_key(str(pos.get("trigger") or "")), pos.get("trigger"),
             )
-        return ok
+            return True
+
+        # Preserve a text safety notice, but do not mark the alert complete.
+        # The manager will retry chart delivery at a throttled interval.
+        if not pos.get("ema_entry_text_fallback_sent"):
+            try:
+                text_ok = bool(await self.tg.send_text(caption))
+            except Exception as exc:
+                self._entry_alert_log(
+                    "error", "recovery text fallback failed for %s: %s", symbol, exc,
+                    exc_info=True,
+                )
+                text_ok = False
+            if text_ok:
+                pos["ema_entry_text_fallback_sent"] = True
+                pos["ema_entry_text_fallback_ms"] = int(time.time() * 1000)
+                self._save_state()
+
+        pos["ema_entry_alert_last_attempt_ms"] = int(time.time() * 1000)
+        self._save_state()
+        self._entry_alert_log(
+            "warning",
+            "recovery alert for %s has no confirmed chart attachment; will retry in %.0fs",
+            symbol, self.ENTRY_ALERT_RECOVERY_RETRY_SEC,
+        )
+        return False
 
     async def _look_for_entry(self, symbol: str, st: dict):
         before_open = bool(st.get("pos"))
@@ -546,18 +562,23 @@ class EntryAlertGuardMixin:
 
     async def _manage(self, symbol: str, st: dict):
         pos = st.get("pos") or {}
-        trigger = str(pos.get("trigger") or "").upper()
-        if (
-            self.ENTRY_ALERT_RECOVER_EXISTING_E
-            and pos
-            and trigger.startswith("MACD_VOLUME_")
-            and not pos.get("ema_entry_alerted")
-            and not pos.get("ema_entry_recovery_attempted")
-        ):
-            pos["ema_entry_recovery_attempted"] = True
-            self._save_state()
+        if pos and not pos.get("ema_entry_alerted"):
             opened_ms = int(pos.get("opened_ms") or 0)
             age_sec = max(0.0, time.time() - opened_ms / 1000.0) if opened_ms else 0.0
-            if opened_ms and age_sec <= self.ENTRY_ALERT_EXISTING_MAX_AGE_SEC:
+            last_attempt_ms = int(pos.get("ema_entry_alert_last_attempt_ms") or 0)
+            retry_due = (
+                last_attempt_ms <= 0
+                or (time.time() * 1000 - last_attempt_ms)
+                >= self.ENTRY_ALERT_RECOVERY_RETRY_SEC * 1000
+            )
+            trigger = str(pos.get("trigger") or "").upper()
+            is_existing_legacy_e = trigger.startswith("MACD_VOLUME_")
+            should_recover = (
+                retry_due
+                and opened_ms > 0
+                and age_sec <= self.ENTRY_ALERT_EXISTING_MAX_AGE_SEC
+                and (self.ENTRY_ALERT_RECOVER_EXISTING_E or not is_existing_legacy_e)
+            )
+            if should_recover:
                 await self._send_entry_recovery_alert(symbol, pos)
         return await super()._manage(symbol, st)
