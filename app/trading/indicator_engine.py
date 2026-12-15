@@ -466,8 +466,8 @@ def compute(c5m,c15m=None,c1h=None):
 
     # Liquidity sweep is the primary SMC trigger. MSS + displacement is an
     # alternative early ICT trigger; CHOCH/BOS need not occur in a rigid sequence.
-    long_trigger=(sweep_l.get("valid") and (mss_l.get("valid") or mss_l.get("armed",False))) or (mss_l.get("valid") and mss_l.get("displacement"))
-    short_trigger=(sweep_s.get("valid") and (mss_s.get("valid") or mss_s.get("armed",False))) or (mss_s.get("valid") and mss_s.get("displacement"))
+    long_trigger=bool(sweep_l.get("valid") or (mss_l.get("valid") and mss_l.get("displacement")))
+    short_trigger=bool(sweep_s.get("valid") or (mss_s.get("valid") and mss_s.get("displacement")))
     long_base=(trend.get("bias")=="LONG" and m15_long and long_trigger and zone_l.get("valid"))
     short_base=(trend.get("bias")=="SHORT" and m15_short and short_trigger and zone_s.get("valid"))
     long_sig=bool(long_base and ql.get("pass")); short_sig=bool(short_base and qs.get("pass"))
@@ -498,7 +498,7 @@ def compute(c5m,c15m=None,c1h=None):
     if not zone_s.get("valid"):short_blockers.append("M5_WAIT_OB_FVG_IFVG_RETEST_REJECTION")
     if not qs.get("pass"):short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
 
-    cycle=str((sweep_l if d=="LONG" else sweep_s if d=="SHORT" else {}).get("index",""))
+    cycle=_ts(c5m[int((sweep_l if d=="LONG" else sweep_s if d=="SHORT" else {}).get("index",len(c5m)-1))]) if d!="NONE" else ""
     trigger=(f"1H EMA8/13+RSI/SMARSI {trend['bias']} → M15 {structure.get('state')} → "
              f"M5 SWEEP/MSS+DISPLACEMENT → {chosen.get('type','ZONE')} RETEST+REJECTION → "
              f"QUALITY={quality.get('score',0):.0f} {d}") if d!="NONE" else ""
