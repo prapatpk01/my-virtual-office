@@ -771,7 +771,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         }
         candidates, module_errors, module_status, module_diagnostics = [], {}, {}, {}
         for module in self.modules:
-            module.last_diagnostic = "EVALUATING"
+            module.last_diagnostic = "NO_SETUP_OR_MODULE_FILTER"
             try:
                 candidate = module.evaluate(ctx)
                 module_diagnostics[module.name] = module.last_diagnostic
