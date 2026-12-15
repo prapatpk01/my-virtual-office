@@ -186,6 +186,53 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._cooldown_path = os.path.join(self.cfg.state_dir, 'symbol_cooldowns.json')
         self._symbol_cooldowns = self._load_symbol_cooldowns()
 
+    async def _entry_frames(self, symbol: str):
+        """Observe closed-candle strategy-library signals without affecting live entries."""
+        frames = await super()._entry_frames(symbol)
+        try:
+            from strategy_library import StrategyLibrary
+            import json
+            import os
+            df5, df15, df1h, df4h = frames
+            if not hasattr(self, "_strategy_library"):
+                self._strategy_library = StrategyLibrary()
+                self._strategy_library_last_bar = {}
+                self._strategy_library_pending = {}
+                self._strategy_library_path = os.path.join(self.cfg.state_dir, "strategy_library_paper.jsonl")
+            if df5 is None or len(df5) < 50:
+                return frames
+            bar_key = df5.index[-1].isoformat() if hasattr(df5.index[-1], "isoformat") else str(df5.index[-1])
+            if self._strategy_library_last_bar.get(symbol) == bar_key:
+                return frames
+            self._strategy_library_last_bar[symbol] = bar_key
+            price = float(df5.close.iloc[-1])
+            pending = self._strategy_library_pending.setdefault(symbol, [])
+            for item in list(pending):
+                item["_remaining"] = int(item.get("_remaining", 12)) - 1
+                if item["_remaining"] <= 0:
+                    direction = 1.0 if item["direction"] == "LONG" else -1.0
+                    item["forward_return_pct"] = direction * (price / item["price"] - 1.0) * 100.0
+                    item["forward_bars"] = 12
+                    item["outcome"] = "UP" if item["forward_return_pct"] > 0 else "DOWN" if item["forward_return_pct"] < 0 else "FLAT"
+                    item.pop("_remaining", None)
+                    os.makedirs(self.cfg.state_dir, exist_ok=True)
+                    with open(self._strategy_library_path, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"type": "outcome", **item}, separators=(",", ":")) + "\\n")
+                    pending.remove(item)
+            signals = self._strategy_library.evaluate(symbol, df5, df15, df1h)
+            for signal in signals:
+                row = signal.to_dict()
+                row["_remaining"] = 12
+                pending.append(row)
+                os.makedirs(self.cfg.state_dir, exist_ok=True)
+                with open(self._strategy_library_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "signal", **signal.to_dict()}, separators=(",", ":")) + "\\n")
+                _LOG.info("[STRATEGY LIBRARY PAPER] %s %s %s confidence=%.1f data=%s",
+                          symbol, signal.strategy_id, signal.direction, signal.confidence, signal.data_quality)
+        except Exception as exc:
+            _LOG.warning("[%s] strategy library paper observer unavailable: %s", symbol, exc)
+        return frames
+
     def _install_client_await_compat(self) -> None:
         """Wrap legacy sync helpers so awaited EMA lifecycle code is safe."""
         quantize = getattr(self.client, "quantize_amount", None)
