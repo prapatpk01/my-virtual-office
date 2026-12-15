@@ -12,10 +12,10 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-import strategy as besight_strategy
+import sys
 
 
-class BeSightImprovedStrategy(besight_strategy.EMAHybridProStrategy):
+class BeSightImprovedStrategyMixin:
     """HMA16/32 + 1H structure/RSI bias, 15M structure/EMA20/ADX/CHOP quality."""
 
     CONTEXT_QUALITY_MIN = 60.0
@@ -37,7 +37,8 @@ class BeSightImprovedStrategy(besight_strategy.EMAHybridProStrategy):
         return cls._wma(raw, root)
 
     def _bias1h(self, df1h):
-        from strategy import BiasView, Side
+        BiasView = self._base_module.BiasView
+        Side = self._base_module.Side
 
         if len(df1h) < 45:
             return BiasView(None, 50, 50, 0, 0, 0, "1H WARMUP")
@@ -71,7 +72,8 @@ class BeSightImprovedStrategy(besight_strategy.EMAHybridProStrategy):
                         f"1H NEUTRAL: HMA/RSI/structure not aligned (structure={structure}, RSI={rv:.1f})")
 
     def _context15(self, df15, side):
-        from strategy import ContextView, Side
+        ContextView = self._base_module.ContextView
+        Side = self._base_module.Side
 
         if len(df15) < 40:
             return ContextView(0, 0, 100, "WARMUP", "WARMUP", 0, 0, 0, 0, False, "15M WARMUP")
@@ -157,8 +159,12 @@ class BeSightImprovedPaperObserver:
     BE_LOCK_R = 0.15
     MAX_BARS = 96  # 8 hours on 5m candles
 
-    def __init__(self, state_dir: str, config=None):
-        self.strategy = BeSightImprovedStrategy(config)
+    def __init__(self, state_dir: str, config=None, base_strategy_class=None):
+        if base_strategy_class is None:
+            raise TypeError('base_strategy_class is required for isolated PAPER observer')
+        improved_class = type('BeSightImprovedStrategy', (BeSightImprovedStrategyMixin, base_strategy_class), {})
+        self.strategy = improved_class(config)
+        self.strategy._base_module = sys.modules[base_strategy_class.__module__]
         self.state_dir = state_dir
         self.path = os.path.join(state_dir, "besight_improved_paper.jsonl")
         self.pending = {}
