@@ -1,0 +1,150 @@
+"""Concurrent entry signal engines sharing the BeSight execution/risk manager."""
+from __future__ import annotations
+import math
+import os
+import pandas as pd
+
+class MultiEngineRouter:
+    def __init__(self, besight):
+        self.besight = besight
+        self.last_cross = {}
+
+    @staticmethod
+    def _ema(s, n):
+        return s.astype(float).ewm(span=n, adjust=False).mean()
+
+    @staticmethod
+    def _rsi(s, n=14):
+        d=s.astype(float).diff()
+        up=d.clip(lower=0).ewm(alpha=1/n,adjust=False,min_periods=n).mean()
+        dn=(-d.clip(upper=0)).ewm(alpha=1/n,adjust=False,min_periods=n).mean()
+        return 100-100/(1+up/dn.replace(0,1e-12))
+
+    @staticmethod
+    def _adx_chop(d, n=14):
+        h,l,c=d.high.astype(float),d.low.astype(float),d.close.astype(float)
+        pc=c.shift()
+        tr=pd.concat([h-l,(h-pc).abs(),(l-pc).abs()],axis=1).max(axis=1)
+        up,down=h.diff(),-l.diff()
+        atr=tr.ewm(alpha=1/n,adjust=False,min_periods=n).mean()
+        pdi=100*up.where((up>down)&(up>0),0).ewm(alpha=1/n,adjust=False,min_periods=n).mean()/atr.replace(0,1e-12)
+        mdi=100*down.where((down>up)&(down>0),0).ewm(alpha=1/n,adjust=False,min_periods=n).mean()/atr.replace(0,1e-12)
+        dx=100*(pdi-mdi).abs()/(pdi+mdi).replace(0,1e-12)
+        adx=dx.ewm(alpha=1/n,adjust=False,min_periods=n).mean()
+        chop=100*(tr.rolling(n).sum()/(h.rolling(n).max()-l.rolling(n).min()).replace(0,1e-12)).apply(lambda x: math.log10(max(x,1e-12)))/math.log10(n)
+        return adx,pdi,mdi,chop,atr
+
+    @staticmethod
+    def _closed(d, minimum=60):
+        return d is not None and len(d)>=minimum and {"open","high","low","close"}.issubset(d.columns)
+
+    def _signal(self, side, entry, sl, tp2, tag, atr, reason, df5, score=0):
+        from strategy import EntrySignal, Trend, SetupType, Side
+        if entry<=0 or atr<=0 or (side=="long" and not (sl<entry<tp2)) or (side=="short" and not (tp2<entry<sl)):
+            return None
+        s=Side.LONG if side=="long" else Side.SHORT
+        trend=Trend.BULL if side=="long" else Trend.BEAR
+        risk=abs(entry-sl)
+        return EntrySignal(s,float(entry),float(sl),float(tp2),trend,50.0,0.0,50.0,
+            SetupType.PULLBACK,f"{tag}|ENGINE_TP2",abs(tp2-entry)/entry,atr,sl,reason)
+
+    def _mtf(self, df4h, df1h, df5):
+        if not all(self._closed(x,60) for x in (df4h,df1h,df5)): return None
+        h4=df4h.close.astype(float); ema200=self._ema(h4,200).iloc[-1]; c4=h4.iloc[-1]
+        if c4>ema200: side="long"
+        elif c4<ema200: side="short"
+        else: return None
+        adx,pdi,mdi,chop,_=self._adx_chop(df1h)
+        rsi=self._rsi(df1h.close)
+        rsima=rsi.rolling(14,min_periods=14).mean()
+        a=float(adx.iloc[-1]); ch=float(chop.iloc[-1]); rv=float(rsi.iloc[-1]); rm=float(rsima.iloc[-1])
+        if not all(pd.notna(x) for x in (a,ch,rv,rm)): return None
+        aligned=(float(pdi.iloc[-1])>float(mdi.iloc[-1])) if side=="long" else (float(mdi.iloc[-1])>float(pdi.iloc[-1]))
+        r_ok=(rv>rm and 40<rv<72) if side=="long" else (rv<rm and 28<rv<60)
+        if a<18 or ch>55 or not aligned or not r_ok: return None
+        f,s=self._ema(df5.close,8),self._ema(df5.close,13)
+        cross=(f.iloc[-2]<=s.iloc[-2] and f.iloc[-1]>s.iloc[-1]) if side=="long" else (f.iloc[-2]>=s.iloc[-2] and f.iloc[-1]<s.iloc[-1])
+        if not cross: return None
+        key=("MTF_STACK",str(df5.index[-1]))
+        if self.last_cross.get("MTF_STACK")==key: return None
+        self.last_cross["MTF_STACK"]=key
+        return self._structural_signal(df5,side,"MTF_STACK","MTF Stack 4H EMA200 + 1H ADX/DI/CHOP/RSI + 5M EMA8/13 fresh cross")
+
+    def _ma(self, df5):
+        if not self._closed(df5,80): return None
+        short=int(os.getenv("MA_CROSS_SHORT_LEN","9")); long=int(os.getenv("MA_CROSS_LONG_LEN","21"))
+        if short<2 or long<=short: return None
+        typ=os.getenv("MA_CROSS_TYPE","EMA").upper()
+        src=os.getenv("MA_CROSS_SOURCE","close")
+        if src not in df5.columns: src="close"
+        x=df5[src].astype(float)
+        def ma(n):
+            if typ=="SMA": return x.rolling(n).mean()
+            if typ=="WMA": return x.rolling(n).apply(lambda z: sum((i+1)*v for i,v in enumerate(z))/sum(range(1,n+1)),raw=True)
+            if typ=="RMA": return x.ewm(alpha=1/n,adjust=False,min_periods=n).mean()
+            if typ=="VWMA": return (x*df5.volume.astype(float)).rolling(n).sum()/df5.volume.astype(float).rolling(n).sum().replace(0,1e-12)
+            return self._ema(x,n)
+        fast,slow=ma(short),ma(long)
+        side="long" if fast.iloc[-2]<=slow.iloc[-2] and fast.iloc[-1]>slow.iloc[-1] else "short" if fast.iloc[-2]>=slow.iloc[-2] and fast.iloc[-1]<slow.iloc[-1] else None
+        if side is None: return None
+        if os.getenv("MA_CROSS_HTF_FILTER","true").lower() in ("1","true","yes"):
+            htf_len=int(os.getenv("MA_CROSS_HTF_EMA_LEN","200"))
+            # Closed 1H candle is the HTF confirmation timeframe by default.
+            htf=self._ema(self.besight._ema(df5.close,1) if False else df5.close, htf_len)
+            # Use 1H closed frame supplied by caller via cached attribute.
+            d1=getattr(self,"_df1h",None)
+            if d1 is None or len(d1)<htf_len+2: return None
+            htf=self._ema(d1.close,htf_len).iloc[-1]
+            if (side=="long" and float(d1.close.iloc[-1])<=htf) or (side=="short" and float(d1.close.iloc[-1])>=htf): return None
+        key=("MA_CROSS",str(df5.index[-1]))
+        if self.last_cross.get("MA_CROSS")==key: return None
+        self.last_cross["MA_CROSS"]=key
+        return self._structural_signal(df5,side,"MA_CROSS",f"MA Crossover {typ} {short}/{long}")
+
+    def _structural_signal(self, df5, side, engine, reason):
+        n=int(os.getenv("MA_CROSS_FALLBACK_LOOKBACK","20")) if engine=="MA_CROSS" else 20
+        atr_len=int(os.getenv("MA_CROSS_ATR_LEN","14"))
+        _,_,_,_,atr_s=self._adx_chop(df5,atr_len)
+        atr=float(atr_s.iloc[-1]); entry=float(df5.close.iloc[-1])
+        if not pd.notna(atr) or atr<=0: return None
+        if engine=="MA_CROSS":
+            left=int(os.getenv("MA_CROSS_SWING_LEFT","3")); right=int(os.getenv("MA_CROSS_SWING_RIGHT","3"))
+            # Confirmed pivots only: right-side candles must already have closed.
+            lows=[]; highs=[]
+            for i in range(max(left,len(df5)-100),len(df5)-right):
+                w=df5.iloc[i-left:i+right+1]
+                if float(df5.low.iloc[i])<=float(w.low.min()): lows.append(float(df5.low.iloc[i]))
+                if float(df5.high.iloc[i])>=float(w.high.max()): highs.append(float(df5.high.iloc[i]))
+            buffer=float(os.getenv("MA_CROSS_SL_ATR_BUFFER","0.25"))
+            swing=(lows[-1] if side=="long" and lows else highs[-1] if side=="short" and highs else float(df5.low.tail(n).min()) if side=="long" else float(df5.high.tail(n).max()))
+            sl=swing-(atr*buffer) if side=="long" else swing+(atr*buffer)
+            mode=os.getenv("MA_CROSS_TP_MODE","AUTO").upper()
+            tf=os.getenv("MA_CROSS_TF","5m").lower()
+            fixed_max=int(os.getenv("MA_CROSS_AUTO_FIXED_MAX_TF_MINUTES","5"))
+            tfmins={"1m":1,"3m":3,"5m":5,"15m":15,"30m":30,"1h":60,"4h":240}.get(tf,5)
+            mode=("FIXED" if tfmins<=fixed_max else "ATR") if mode=="AUTO" else mode
+            risk=abs(entry-sl)
+            tp1d=float(os.getenv("MA_CROSS_TP1_DIST","1.0")); tp2d=float(os.getenv("MA_CROSS_TP2_DIST","2.0"))
+            d1=tp1d if mode=="FIXED" else atr*tp1d
+            d2=tp2d if mode=="FIXED" else atr*tp2d
+            if d2<=d1: return None
+            tp2=entry+d2 if side=="long" else entry-d2
+            if (side=="long" and sl>=entry) or (side=="short" and sl<=entry): return None
+            return self._signal(side,entry,sl,tp2,"MA_CROSS",atr,reason+f" | SL pivot/fallback | TP mode={mode} TP1={d1:g} TP2={d2:g}",df5)
+        sl=float(df5.low.tail(n).min())-0.25*atr if side=="long" else float(df5.high.tail(n).max())+0.25*atr
+        risk=abs(entry-sl); tp2=entry+(1.68*risk if side=="long" else -1.68*risk)
+        return self._signal(side,entry,sl,tp2,engine,atr,reason+f" | shared SL structural | TP2=1.68R",df5)
+
+    def generate(self, df4h, df1h, df15, df5):
+        self._df1h=df1h
+        # Evaluate each engine on the same fully-closed frames. BeSight is preserved unchanged.
+        for engine in ("BESIGHT","MTF_STACK","MA_CROSS"):
+            if engine=="BESIGHT":
+                sig=self.besight._generate_besight_entry(df4h,df1h,df15,df5,False)
+            elif engine=="MTF_STACK":
+                sig=self._mtf(df4h,df1h,df5)
+            else:
+                sig=self._ma(df5)
+            if sig is not None:
+                return sig
+        return None

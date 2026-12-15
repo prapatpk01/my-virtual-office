@@ -378,7 +378,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         risk_pct = risk / max(abs(entry), 1e-12)
         return self.SL_MIN_PCT <= risk_pct <= self.SL_MAX_PCT, risk_pct
 
-    def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False):
+    def _generate_besight_entry(self, df4h, df1h, df15, df5, has_open_position=False):
         if has_open_position or not self._entry_schedule_open(): return None
         bias=self._bias1h(df1h); trigger=self._trigger5(df5,bias.side)
         if not trigger.ready or trigger.side is None: return None
@@ -401,6 +401,20 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
                 f"SL={risk_pct*100:.2f}% | TP1=1.22R trim70% + SL BE+0.15R | TP2={target_type} {rr:.2f}R")
         return EntrySignal(trigger.side,entry,sl,tp2,trend,bias.rsi,context.adx,context.chop,
             SetupType.PULLBACK,f"{trigger.trigger}|TP2_1_68R",room_pct,atr,structure_px,reason)
+
+    def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False):
+        """Route enabled engines; shared runtime owns sizing, execution and position risk."""
+        if has_open_position or not self._entry_schedule_open():
+            return None
+        mode = os.getenv("STRATEGY_MODE", "multi").strip().lower()
+        if mode != "multi":
+            return self._generate_besight_entry(df4h, df1h, df15, df5, has_open_position)
+        from multi_engine import MultiEngineRouter
+        router = getattr(self, "_multi_engine_router", None)
+        if router is None:
+            router = MultiEngineRouter(self)
+            self._multi_engine_router = router
+        return router.generate(df4h, df1h, df15, df5)
 
     def entry_status(self, df4h, df1h, df15, df5):
         bias=self._bias1h(df1h); trigger=self._trigger5(df5,bias.side)

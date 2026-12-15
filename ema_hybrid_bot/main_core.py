@@ -405,7 +405,7 @@ class Bot(base.Bot):
         trigger_tag = str(pos.get("trigger") or "").upper()
         # Only a target explicitly tagged from a confirmed 5M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
-        tp2_is_fixed_r = "TP2_1_68R" in trigger_tag
+        tp2_is_fixed_r = bool(pos.get("tp")) and ("TP2_1_68R" in trigger_tag or "ENGINE_TP2" in trigger_tag)
         sl_hit = (side == "long" and active_sl > 0 and price <= active_sl) or (side == "short" and active_sl > 0 and price >= active_sl)
         tp2_hit = tp2_is_fixed_r and risk > 0 and tp2 > 0 and (
             (side == "long" and price >= tp2) or (side == "short" and price <= tp2)
