@@ -137,6 +137,73 @@ class MultiEngineRouter:
         risk=abs(entry-sl); tp2=entry+(1.68*risk if side=="long" else -1.68*risk)
         return self._signal(side,entry,sl,tp2,engine,atr,reason+f" | shared SL structural | TP2=1.68R",df5)
 
+    def status_text(self, df4h, df1h, df5):
+        """Read-only diagnostics for the two non-BeSight engines; never consumes cross keys."""
+        out = []
+        # MTF_STACK diagnostics mirror _mtf gates without changing last_cross.
+        try:
+            if not all(self._closed(x, 60) for x in (df4h, df1h, df5)):
+                out.append("MTF_STACK=WAIT (need >=60 closed candles on 4H/1H/5M)")
+            else:
+                h4 = df4h.close.astype(float)
+                ema200 = float(self._ema(h4, 200).iloc[-1])
+                c4 = float(h4.iloc[-1])
+                side = "LONG" if c4 > ema200 else "SHORT" if c4 < ema200 else "NEUTRAL"
+                adx, pdi, mdi, chop, _ = self._adx_chop(df1h)
+                rsi = self._rsi(df1h.close)
+                rsima = rsi.rolling(14, min_periods=14).mean()
+                a, ch, rv, rm = [float(x.iloc[-1]) for x in (adx, chop, rsi, rsima)]
+                aligned = float(pdi.iloc[-1]) > float(mdi.iloc[-1]) if side == "LONG" else float(mdi.iloc[-1]) > float(pdi.iloc[-1])
+                r_ok = (rv > rm and 40 < rv < 72) if side == "LONG" else (rv < rm and 28 < rv < 60)
+                f, s = self._ema(df5.close, 8), self._ema(df5.close, 13)
+                cross = (f.iloc[-2] <= s.iloc[-2] and f.iloc[-1] > s.iloc[-1]) if side == "LONG" else (f.iloc[-2] >= s.iloc[-2] and f.iloc[-1] < s.iloc[-1]) if side == "SHORT" else False
+                failed = []
+                if side == "NEUTRAL": failed.append("4H EMA200")
+                if a < 18: failed.append("ADX<18")
+                if ch > 55: failed.append("CHOP>55")
+                if not aligned: failed.append("DI")
+                if not r_ok: failed.append("RSI")
+                if not cross: failed.append("no fresh 5M EMA8/13 cross")
+                out.append(f"MTF_STACK={side} | 4H close/EMA200={c4:.6g}/{ema200:.6g} | 1H ADX={a:.1f} DI={'+' if aligned else '-'} CHOP={ch:.1f} RSI={rv:.1f}/{rm:.1f} | 5M EMA8/13={'CROSS' if cross else 'WAIT'} | {'READY' if not failed else 'BLOCK: '+', '.join(failed)}")
+        except Exception as exc:
+            out.append(f"MTF_STACK=ERROR ({str(exc)[:90]})")
+
+        # MA_CROSS diagnostics use the configured MA calculation, but do not consume a cross.
+        try:
+            short = int(os.getenv("MA_CROSS_SHORT_LEN", "9"))
+            long = int(os.getenv("MA_CROSS_LONG_LEN", "21"))
+            typ = os.getenv("MA_CROSS_TYPE", "EMA").upper()
+            src = os.getenv("MA_CROSS_SOURCE", "close")
+            if not self._closed(df5, max(80, long + 2)):
+                out.append(f"MA_CROSS=WAIT (need >= {max(80, long + 2)} closed 5M candles)")
+            elif short < 2 or long <= short:
+                out.append(f"MA_CROSS=CONFIG ERROR ({typ} {short}/{long})")
+            else:
+                x = (df5[src] if src in df5.columns else df5.close).astype(float)
+                def ma(n):
+                    if typ == "SMA": return x.rolling(n).mean()
+                    if typ == "WMA": return x.rolling(n).apply(lambda z: sum((i+1)*v for i,v in enumerate(z))/sum(range(1,n+1)), raw=True)
+                    if typ == "RMA": return x.ewm(alpha=1/n, adjust=False, min_periods=n).mean()
+                    if typ == "VWMA": return (x*df5.volume.astype(float)).rolling(n).sum()/df5.volume.astype(float).rolling(n).sum().replace(0, 1e-12)
+                    return self._ema(x, n)
+                fast, slow = ma(short), ma(long)
+                side = "LONG" if fast.iloc[-2] <= slow.iloc[-2] and fast.iloc[-1] > slow.iloc[-1] else "SHORT" if fast.iloc[-2] >= slow.iloc[-2] and fast.iloc[-1] < slow.iloc[-1] else "NEUTRAL"
+                htf_state = "OFF"
+                blocked = False
+                if os.getenv("MA_CROSS_HTF_FILTER", "true").lower() in ("1", "true", "yes"):
+                    htf_len = int(os.getenv("MA_CROSS_HTF_EMA_LEN", "200"))
+                    if df1h is None or len(df1h) < htf_len + 2:
+                        htf_state, blocked = f"WAIT {htf_len}x1H", True
+                    else:
+                        htf = float(self._ema(df1h.close.astype(float), htf_len).iloc[-1])
+                        htf_close = float(df1h.close.iloc[-1])
+                        htf_state = f"{htf_close:.6g}/EMA{htf_len} { 'PASS' if (side == 'LONG' and htf_close > htf) or (side == 'SHORT' and htf_close < htf) else 'BLOCK' }"
+                        blocked = side == "NEUTRAL" or not ((side == "LONG" and htf_close > htf) or (side == "SHORT" and htf_close < htf))
+                out.append(f"MA_CROSS={side} | {typ}({short}/{long})={float(fast.iloc[-1]):.6g}/{float(slow.iloc[-1]):.6g} | HTF={htf_state} | {'READY' if side != 'NEUTRAL' and not blocked else 'WAIT/BLOCK'}")
+        except Exception as exc:
+            out.append(f"MA_CROSS=ERROR ({str(exc)[:90]})")
+        return " | ".join(out)
+
     def generate(self, df4h, df1h, df15, df5):
         self._df1h=df1h
         self.last_selected = None
