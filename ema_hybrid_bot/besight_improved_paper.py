@@ -72,22 +72,30 @@ class BeSightImprovedStrategyMixin:
                         f"1H NEUTRAL: HMA/RSI/structure not aligned (structure={structure}, RSI={rv:.1f})")
 
     def entry_status(self, df4h, df1h, df15, df5):
-        """Render the active BeSight Improved state in /viewlog."""
+        """Render read-only status for all three engines in /viewlog."""
         bias = self._bias1h(df1h)
-        trigger = self._trigger5(df5, bias.side)
+        direction = bias.side.value.upper() if bias.side is not None else "NEUTRAL"
+        trigger_text = self._trigger5(df5, bias.side).reason if bias.side is not None else "5M WAIT: no 1H directional bias"
         context = self._context15(df15, bias.side) if bias.side is not None else None
-        schedule = "24/7 PAPER" if bool(getattr(self.cfg, "paper", False)) else "24/5 LIVE"
-        direction = bias.side.value if bias.side is not None else "NEUTRAL"
         context_text = (
             f"{context.reason} | ENTRY "
             f"{'PASS' if context.score >= self.CONTEXT_QUALITY_MIN and context.confirmed else 'BLOCK'}"
             if context else "15M Q=— (no 1H bias)"
         )
+        try:
+            from multi_engine import MultiEngineRouter
+            router = getattr(self, "_multi_engine_router", None)
+            if router is None:
+                router = MultiEngineRouter(self)
+                self._multi_engine_router = router
+            other_engines = router.status_text(df4h, df1h, df5)
+        except Exception as exc:
+            other_engines = f"MTF_STACK/MA_CROSS status unavailable: {str(exc)[:100]}"
         return (
-            f"EMA HYBRID BESIGHT IMPROVED | 1H={direction} "
-            f"HMA16={bias.ema5:.6g}/HMA32={bias.ema9:.6g} "
-            f"RSI14={bias.rsi:.1f} | {trigger.reason} | {context_text} | "
-            f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}"
+            f"ENGINE 1 BESIGHT IMPROVED | 1H={direction} "
+            f"HMA16={bias.ema5:.6g}/HMA32={bias.ema9:.6g} RSI14={bias.rsi:.1f} | "
+            f"{trigger_text} | {context_text} | TP1=1.22R trim70% BE+0.15R TP2=1.68R || "
+            f"ENGINE 2/3 {other_engines}"
         )
 
     def _context15(self, df15, side):
