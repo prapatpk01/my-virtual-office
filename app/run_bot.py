@@ -132,7 +132,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
             f"1H Trend: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
             f"M15 Structure: {payload.get('structure','-')}",
             f"M5 AMD: {payload.get('amd_phase','-')}",
-            f"M5 IFVG: {float(payload.get('ifvg_low',0)):,.4f} – {float(payload.get('ifvg_high',0)):,.4f}",
+            f"M5 ENTRY ZONE: {float(payload.get('ifvg_low',0)):,.4f} – {float(payload.get('ifvg_high',0)):,.4f}",
             f"Trigger: {payload.get('trigger', '-')}",
             "",
             f"Entry: {float(payload.get('entry',0)):,.4f}",
@@ -279,7 +279,7 @@ def chart(candles, payload: dict, path: str) -> bool:
     axis.plot(e20, label="M5 EMA20 (visual)", linewidth=1.2)
     levels = (
         ("entry", "ENTRY"), ("sl", "SL"), ("tp1", "TP1"), ("tp2", "TP2"),
-        ("ifvg_low", "IFVG LOW"), ("ifvg_high", "IFVG HIGH"),
+        ("ifvg_low", "ENTRY ZONE LOW"), ("ifvg_high", "ENTRY ZONE HIGH"),
         ("manipulation_low", "M5 MANIP LOW"), ("manipulation_high", "M5 MANIP HIGH"),
     )
     for key, label in levels:
@@ -707,19 +707,23 @@ async def main() -> None:
                         bias = str(indicators.get("trend_bias", "NEUTRAL"))
                         if bias in {"LONG", "SHORT"}:
                             ifvg = indicators.get("ifvg_long" if bias == "LONG" else "ifvg_short") or {}
+                            zone = indicators.get("zone_long" if bias == "LONG" else "zone_short") or {}
+                            sweep = indicators.get("sweep_long" if bias == "LONG" else "sweep_short") or {}
+                            mss = indicators.get("mss_long" if bias == "LONG" else "mss_short") or {}
                             micro = indicators.get("micro_long" if bias == "LONG" else "micro_short") or {}
                             quality = indicators.get("quality_long" if bias == "LONG" else "quality_short") or {}
                             amd_phase = str(indicators.get("amd_phase", "WAIT"))
                             meaningful = (
                                 amd_phase == ("DISTRIBUTION_LONG" if bias == "LONG" else "DISTRIBUTION_SHORT")
-                                or bool(ifvg.get("valid")) or bool(micro.get("confirmed"))
-                                or bool(micro.get("entry_ready"))
+                                or bool(zone.get("valid")) or bool(sweep.get("valid"))
+                                or bool(mss.get("valid")) or bool(micro.get("confirmed"))
                             )
                             if meaningful:
                                 signature = "|".join([
                                     bias, str(indicators.get("structure", "")), amd_phase,
-                                    str(bool(ifvg.get("valid"))), str(micro.get("reason", "")),
-                                    str(bool(micro.get("confirmed"))), str(bool(micro.get("entry_ready"))),
+                                    str(bool(zone.get("valid"))), str(zone.get("type", "")),
+                                    str(bool(sweep.get("valid"))), str(bool(mss.get("displacement"))),
+                                    str(micro.get("reason", "")), str(bool(micro.get("confirmed"))),
                                     str(bool(quality.get("pass"))),
                                 ])
                                 now_mono = time.monotonic()
@@ -738,8 +742,8 @@ async def main() -> None:
                                         "signal_label": f"{symbol.split('/')[0]} {bias} SETUP WATCH (PAPER)",
                                         "tss_bias": bias, "structure": indicators.get("structure", "UNKNOWN"),
                                         "amd_phase": amd_phase,
-                                        "ifvg_low": float(ifvg.get("zone_low", 0) or 0) if ifvg.get("valid") else 0,
-                                        "ifvg_high": float(ifvg.get("zone_high", 0) or 0) if ifvg.get("valid") else 0,
+                                        "ifvg_low": float(zone.get("zone_low", 0) or 0) if zone.get("valid") else 0,
+                                        "ifvg_high": float(zone.get("zone_high", 0) or 0) if zone.get("valid") else 0,
                                         "manipulation_low": float(indicators.get("manipulation_low", 0) or 0),
                                         "manipulation_high": float(indicators.get("manipulation_high", 0) or 0),
                                     }
@@ -749,9 +753,9 @@ async def main() -> None:
                                         f"1H EMA8/13: {float(trend.get('ema8',0)):.5g}/{float(trend.get('ema13',0)):.5g} · "
                                         f"RSI {float(trend.get('rsi14',0)):.1f} vs SMA {float(trend.get('smarsi14',0)):.1f}\n"
                                         f"M15: {indicators.get('structure')} ({indicators.get('structure_bias')})\n"
-                                        f"M5 AMD: {amd_phase} · IFVG: {'VALID' if ifvg.get('valid') else 'WAIT'}\n"
-                                        f"Micro: {micro.get('reason','WAIT')} · BOS {int(bool(micro.get('confirmed')))} · "
-                                        f"Pullback {int(bool(micro.get('entry_ready')))}\n"
+                                        f"M5 AMD: {amd_phase} · Sweep: {'YES' if sweep.get('valid') else 'WAIT'}\n"
+                                        f"MSS: {mss.get('kind','WAIT')} · Displacement {int(bool(mss.get('displacement')))} · "
+                                        f"Zone: {zone.get('type','WAIT')} · Retest {int(bool(zone.get('retest')))}\n"
                                         f"Momentum: {quality_score:.0f}/100 · Quality min {quality_required:.0f}\n"
                                         f"M5 RSI {float(quality.get('rsi5', 0)):.1f} vs SMA {float(quality.get('rsi5_sma', 0)):.1f} · "
                                         f"RSI score {float(qparts.get('rsi_sma', 0)):.0f}/35\n"
