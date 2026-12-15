@@ -37,6 +37,9 @@ class _Module:
     weight_env = "MS_WEIGHT_BASE"
     default_weight = 1.0
 
+    def __init__(self):
+        self.last_diagnostic = "NOT_EVALUATED"
+
     def evaluate(self, ctx):
         raise NotImplementedError
 
@@ -261,6 +264,7 @@ class BreakoutStrategyModule(_Module):
     name, weight_env, default_weight = "BREAKOUT", "MS_WEIGHT_BREAKOUT", 1.0
 
     def evaluate(self, ctx):
+        self.last_diagnostic = "INSUFFICIENT_CLOSED_CANDLES"
         c15, c5 = ctx["c15"], ctx["c5"]
         if len(c15) < 45 or len(c5) < 25:
             return None
@@ -268,27 +272,125 @@ class BreakoutStrategyModule(_Module):
         op, hi, lo, cl, vol = _ohlc(c5)
         atr15, atr5 = ctx["atr15"], ctx["atr5"]
         if atr15 <= 0 or atr5 <= 0:
+            self.last_diagnostic = "INVALID_ATR"
             return None
-        prior_high, prior_low = max(hi15[-21:-1]), min(lo15[-21:-1])
-        compression = (max(hi15[-13:-1]) - min(lo15[-13:-1])) / atr15
-        if compression > _env_float("MS_BREAKOUT_COMPRESSION_ATR", 4.5):
-            return None
+
+        compression_limit = _env_float("MS_BREAKOUT_COMPRESSION_ATR", 4.5)
+        volume_min = _env_float("MS_BREAKOUT_MIN_VOLUME_RATIO", 1.05)
+        retest_buffer = _env_float("MS_BREAKOUT_RETEST_BUFFER_ATR", 0.15)
+        max_chase = _env_float("MS_BREAKOUT_MAX_CHASE_ATR", 0.65)
+        max_body = _env_float("MS_BREAKOUT_MAX_SIGNAL_BODY_ATR", 1.50)
+        breakout_window = max(1, min(4, int(_env_float("MS_BREAKOUT_LOOKBACK_15M", 4))))
+
         vavg = float(np.mean(vol[-21:-1])) if len(vol) >= 21 else 0.0
-        vr = vol[-1] / max(vavg, 1e-12)
+        vr = vol[-1] / max(vavg, 1e-12) if vavg > 0 else 0.0
         body = abs(cl[-1] - op[-1])
-        if cl15[-1] > prior_high and cl[-1] > max(hi[-5:-1]) and cl[-1] > op[-1] and body >= 0.25 * atr5:
-            return self.candidate(
-                ctx, "long", min(0.92, 0.66 + min(vr, 2.0) * 0.08),
-                "BREAKOUT_BOS_RETEST", "BOS_RETEST", 2.4,
-                {"compression_atr": round(compression, 2), "volume_ratio": round(vr, 2)},
+        if body > max_body * atr5:
+            self.last_diagnostic = "REJECTED_OVERSIZED_5M_SIGNAL_CANDLE"
+            return None
+        if vavg > 0 and vr < volume_min:
+            self.last_diagnostic = f"REJECTED_LOW_VOLUME ratio={vr:.2f} min={volume_min:.2f}"
+            return None
+
+        # Search for a recent CLOSED 15m breakout. The breakout level is
+        # frozen from bars preceding that breakout, not recalculated at entry.
+        found = None
+        first = max(20, len(c15) - breakout_window)
+        for i in range(len(c15) - 1, first - 1, -1):
+            prior_high = max(hi15[i-20:i])
+            prior_low = min(lo15[i-20:i])
+            compression = (max(hi15[i-12:i]) - min(lo15[i-12:i])) / atr15
+            if compression > compression_limit:
+                continue
+            if cl15[i] > prior_high and cl15[i] > op15[i]:
+                found = ("long", prior_high, i, compression)
+                break
+            if cl15[i] < prior_low and cl15[i] < op15[i]:
+                found = ("short", prior_low, i, compression)
+                break
+
+        if found is None:
+            self.last_diagnostic = "NO_RECENT_15M_CLOSED_BREAKOUT_AFTER_COMPRESSION"
+            return None
+
+        direction, level, breakout_i, compression = found
+        # Approximate the corresponding 5m segment from the number of
+        # completed 15m bars since the breakout. Require the retest on an
+        # earlier closed 5m candle and continuation on the latest closed bar.
+        bars_since = max(0, len(c15) - 1 - breakout_i)
+        segment_start = max(1, len(c5) - (bars_since + 1) * 3 - 3)
+        retest_indices = range(segment_start, len(c5) - 1)
+        tol = retest_buffer * atr5
+        retest_i = None
+        if direction == "long":
+            for j in retest_indices:
+                touched = lo[j] <= level + tol
+                reclaimed = cl[j] > level and cl[j] > op[j]
+                if touched and reclaimed:
+                    retest_i = j
+            if retest_i is None:
+                self.last_diagnostic = "WAITING_5M_RETEST_OF_BREAKOUT_LEVEL"
+                return None
+            continuation = (
+                cl[-1] > max(hi[-4:-1]) and cl[-1] > op[-1]
+                and cl[-1] > level
             )
-        if cl15[-1] < prior_low and cl[-1] < min(lo[-5:-1]) and cl[-1] < op[-1] and body >= 0.25 * atr5:
-            return self.candidate(
-                ctx, "short", min(0.92, 0.66 + min(vr, 2.0) * 0.08),
-                "BREAKDOWN_BOS_RETEST", "BOS_RETEST", 2.4,
-                {"compression_atr": round(compression, 2), "volume_ratio": round(vr, 2)},
+            chase = (cl[-1] - level) / atr5
+            if chase > max_chase:
+                self.last_diagnostic = f"REJECTED_CHASE_DISTANCE_ATR={chase:.2f}"
+                return None
+            if not continuation:
+                self.last_diagnostic = "RETEST_CONFIRMED_WAITING_5M_CONTINUATION"
+                return None
+        else:
+            for j in retest_indices:
+                touched = hi[j] >= level - tol
+                rejected = cl[j] < level and cl[j] < op[j]
+                if touched and rejected:
+                    retest_i = j
+            if retest_i is None:
+                self.last_diagnostic = "WAITING_5M_RETEST_OF_BREAKDOWN_LEVEL"
+                return None
+            continuation = (
+                cl[-1] < min(lo[-4:-1]) and cl[-1] < op[-1]
+                and cl[-1] < level
             )
-        return None
+            chase = (level - cl[-1]) / atr5
+            if chase > max_chase:
+                self.last_diagnostic = f"REJECTED_CHASE_DISTANCE_ATR={chase:.2f}"
+                return None
+            if not continuation:
+                self.last_diagnostic = "RETEST_CONFIRMED_WAITING_5M_CONTINUATION"
+                return None
+
+        # The latest 15m close must still hold outside the old range. This
+        # blocks a failed breakout that has closed back into the prior range.
+        if direction == "long" and cl15[-1] <= level:
+            self.last_diagnostic = "REJECTED_15M_CLOSE_BACK_INSIDE_RANGE"
+            return None
+        if direction == "short" and cl15[-1] >= level:
+            self.last_diagnostic = "REJECTED_15M_CLOSE_BACK_INSIDE_RANGE"
+            return None
+
+        self.last_diagnostic = f"READY_{direction.upper()}_BREAKOUT_RETEST_CONTINUATION"
+        confidence = min(0.92, 0.68 + min(vr, 2.0) * 0.07) if vavg > 0 else 0.68
+        return self.candidate(
+            ctx, direction, confidence,
+            "BREAKOUT_RETEST_CONTINUATION",
+            "15M_COMPRESSION_BREAKOUT_5M_RETEST_MICRO_BOS",
+            2.4,
+            {
+                "breakout_level": round(float(level), 8),
+                "compression_atr": round(float(compression), 2),
+                "volume_ratio": round(float(vr), 2) if vavg > 0 else None,
+                "volume_gate": "passed" if vavg > 0 else "unavailable_skipped",
+                "retest_buffer_atr": retest_buffer,
+                "chase_distance_atr": round(float(chase), 2),
+                "retest_confirmed": True,
+                "continuation_confirmed": True,
+                "15m_breakout_bars_ago": bars_since,
+            },
+        )
 
 
 class SMCICTStrategyModule(_Module):
@@ -667,10 +769,12 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "atr15": float(atr15[-1]), "atr5": float(atr5[-1]),
             "structure15": structure,
         }
-        candidates, module_errors, module_status = [], {}, {}
+        candidates, module_errors, module_status, module_diagnostics = [], {}, {}, {}
         for module in self.modules:
+            module.last_diagnostic = "EVALUATING"
             try:
                 candidate = module.evaluate(ctx)
+                module_diagnostics[module.name] = module.last_diagnostic
                 if candidate:
                     candidates.append(candidate)
                     module_status[module.name] = (
@@ -682,6 +786,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             except Exception as exc:
                 module_errors[module.name] = str(exc)[:160]
                 module_status[module.name] = f"ERROR:{str(exc)[:100]}"
+                module_diagnostics[module.name] = f"EXCEPTION:{str(exc)[:160]}"
         selected, arb = self.arbiter.choose(candidates)
         analysis = {
             "ready": True,
@@ -694,6 +799,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "location": selected["module"] if selected else "NO_SETUP",
             "htf_1h": h1_diag,
             "module_status": module_status,
+            "module_diagnostics": module_diagnostics,
             "module_candidates": [
                 {"module": c["module"], "direction": c["direction"],
                  "confidence": round(c["confidence"], 3), "setup": c["setup"],
