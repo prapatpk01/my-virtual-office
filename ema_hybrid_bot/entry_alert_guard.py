@@ -317,37 +317,28 @@ class EntryAlertGuardMixin:
             return ok
 
         async def guarded_photo(path: str, caption: str) -> bool:
-            ok = False
             try:
                 result = previous_photo(path, caption)
                 if hasattr(result, "__await__"):
                     result = await result
-                ok = bool(result)
+                photo_ok = bool(result)
             except Exception as exc:
                 self._entry_alert_log(
                     "error", "Telegram photo delivery exception: %s", exc,
                     exc_info=True,
                 )
+                photo_ok = False
 
-            if not ok:
-                self._entry_alert_log(
-                    "warning", "entry photo delivery returned false; forcing text fallback",
-                )
-                try:
-                    result = previous_text(caption)
-                    if hasattr(result, "__await__"):
-                        result = await result
-                    ok = bool(result)
-                except Exception as exc:
-                    self._entry_alert_log(
-                        "error", "entry text fallback exception: %s", exc,
-                        exc_info=True,
-                    )
-                    ok = False
-
-            if ok:
+            # A text fallback is not a confirmed chart delivery. Return False so
+            # the entry-recovery path can rebuild/retry the chart instead of
+            # incorrectly marking the entry alert complete.
+            if photo_ok:
                 self._mark_entry_delivery(caption)
-            return ok
+            else:
+                self._entry_alert_log(
+                    "warning", "entry chart was not delivered; recovery will retry photo delivery",
+                )
+            return photo_ok
 
         self.tg.send_text = guarded_text
         self.tg._send_photo = guarded_photo
