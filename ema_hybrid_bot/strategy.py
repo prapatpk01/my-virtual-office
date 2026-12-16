@@ -427,5 +427,5 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             router = MultiEngineRouter(self)
             self._multi_engine_router = router
         diagnostics = router.status_text(df4h, df1h, df5)
-        return (f"EMA HYBRID SMC/ICT + MTF_STACK + MA_CROSS | {diagnostics} | "
+        return (f"EMA HYBRID ENGINES: SMC_ICT + MA_CROSS (BESIGHT/MTF_STACK DISABLED) | {diagnostics} | "
                 f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}")
