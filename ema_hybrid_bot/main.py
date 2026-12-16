@@ -14,6 +14,7 @@ import inspect
 import os
 import re
 import signal
+import time
 from datetime import datetime, timezone
 
 import main_core as core
@@ -126,45 +127,23 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return await super()._handle_cmd(cmd)
 
     async def _look_for_entry(self, symbol: str, st: dict):
-        """Gate only new commodity entries; crypto scans remain 24/7."""
         root = str(symbol).split("/")[0].upper()
-        if not self.fx_24_5_enabled or root not in self.COMMODITY_SESSION_ROOTS:
-            return await super()._look_for_entry(symbol, st)
+        if self.fx_24_5_enabled and root in self.COMMODITY_SESSION_ROOTS:
+            session = fx_entry_session(preopen_hours=self.fx_preopen_hours)
+            if self._fx_session_status != session.status:
+                self._fx_session_status = session.status
+                if session.entries_allowed:
+                    _LOG.info("[COMMODITY SESSION] entries enabled now_ny=%s", session.now_ny.isoformat())
+                    await self.tg.send_text("🟢 *Commodity Entry Session — ACTIVE*\nXAU / XAG / CL entries enabled; Crypto and open positions managed 24/7.")
+                else:
+                    next_open = format_next_open(session)
+                    _LOG.info("[COMMODITY SESSION] entries paused until %s", next_open)
+                    await self.tg.send_text("😴 *Commodity Entry Session — PAUSED*\nNew XAU / XAG / CL entries paused; Crypto and open positions managed 24/7.\n" + f"Resume: `{next_open}`.")
+            if not session.entries_allowed:
+                self._view[symbol] = f"COMMODITY SESSION CLOSED | resume {format_next_open(session)}"
+                return
+        return await self._scan_active_engines(symbol, st)
 
-        session = fx_entry_session(preopen_hours=self.fx_preopen_hours)
-        if self._fx_session_status != session.status:
-            self._fx_session_status = session.status
-            if session.entries_allowed:
-                _LOG.info(
-                    "[COMMODITY SESSION] new entries enabled now_ny=%s",
-                    session.now_ny.isoformat(),
-                )
-                await self.tg.send_text(
-                    "🟢 *Commodity Entry Session — ACTIVE*\n"
-                    "XAU / XAG / CL entries enabled. Crypto remains 24/7; "
-                    "all open positions are managed 24/7."
-                )
-            else:
-                next_open = format_next_open(session)
-                _LOG.info(
-                    "[COMMODITY SESSION] new entries paused until %s",
-                    next_open,
-                )
-                await self.tg.send_text(
-                    "😴 *Commodity Entry Session — PAUSED*\n"
-                    "New XAU / XAG / CL entries are paused for the FX weekend.\n"
-                    "Crypto entries and management of all open positions continue 24/7.\n"
-                    f"Commodity entries resume: `{next_open}`."
-                )
-
-        if not session.entries_allowed:
-            self._view[symbol] = (
-                f"COMMODITY SESSION CLOSED | no new {root} entries | "
-                f"resume {format_next_open(session)} | positions managed 24/7"
-            )
-            return
-
-        return await super()._look_for_entry(symbol, st)
     METAL_CORR_GUARD = os.getenv("EMA_METAL_CORR_GUARD", "true").strip().lower() in {
         "1", "true", "yes", "on",
     }
@@ -187,6 +166,141 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._cooldown_seconds = max(60, int(os.getenv('EMA_SYMBOL_COOLDOWN_MINUTES', '30')) * 60)
         self._cooldown_path = os.path.join(self.cfg.state_dir, 'symbol_cooldowns.json')
         self._symbol_cooldowns = self._load_symbol_cooldowns()
+
+    async def _smc_frames(self, symbol: str):
+        return await asyncio.gather(self._frame(symbol, "1d", 1440, 260), self._frame(symbol, "1m", 1, 240))
+
+    async def _scan_active_engines(self, symbol: str, st: dict):
+        if st.get("pending") or self.open_position_count() >= self.cfg.max_positions:
+            self._view[symbol] = "SMC_ICT LIMIT PENDING" if st.get("pending") else f"POSITION LIMIT {self.cfg.max_positions}"
+            return
+        df5, df15, df1h, df4h = await self._entry_frames(symbol)
+        daily, df1m = await self._smc_frames(symbol)
+        if min(len(df5),len(df15),len(df1h),len(df4h)) < 60 or min(len(daily),len(df1m)) < 35:
+            self._view[symbol] = f"WARMUP | 5M={len(df5)} 15M={len(df15)} 1H={len(df1h)} 4H={len(df4h)} D={len(daily)} 1M={len(df1m)}"
+            return
+        self._set_view_v3(symbol,df5,df15,df1h,df4h)
+        bar_key=df5.index[-1].isoformat()
+        if st.get("last_bar")==bar_key: return
+        st["last_bar"]=bar_key
+        self._save_state()
+        sig=self.strat.generate_entry(df4h,df1h,df15,df5,has_open_position=False,daily=daily,df1m=df1m)
+        if sig is None: return
+        engine=str(getattr(self.strat,"last_engine_status",{}).get("selected") or "UNKNOWN").upper()
+        direction="long" if sig.side==besight_strategy.Side.LONG else "short"
+        ticker=await self.client.fetch_ticker(symbol)
+        market_px=float((ticker or {}).get("last") or 0.0)
+        signal_entry,signal_sl,signal_tp=float(sig.entry_price),float(sig.stop_loss),float(sig.take_profit)
+        atr=float(getattr(sig,"atr",0.0) or 0.0)
+        entry,sl,tp=signal_entry,signal_sl,signal_tp
+        if engine=="SMC_ICT":
+            if market_px<=0 or not ((direction=="long" and entry<market_px) or (direction=="short" and entry>market_px)):
+                self._view[symbol]="SMC_ICT LIMIT BLOCKED — OTE is no longer passive"; return
+        elif engine=="MA_CROSS":
+            if market_px<=0: return
+            sl_dist,tp_dist=abs(signal_entry-signal_sl),abs(signal_tp-signal_entry)
+            entry=market_px
+            sl=entry-sl_dist if direction=="long" else entry+sl_dist
+            tp=entry+tp_dist if direction=="long" else entry-tp_dist
+        else:
+            _LOG.error("[%s] unsupported engine selected: %s",symbol,engine); return
+        risk=abs(entry-sl)
+        if not (entry>0 and risk>0 and ((direction=="long" and sl<entry<tp) or (direction=="short" and tp<entry<sl))):
+            self._view[symbol]="ENTRY BLOCKED — invalid Entry/SL/TP geometry"; return
+        balance=await self.client.fetch_balance_usdt()
+        margin=float(self.cfg.margin_per_position_usd)
+        if balance<margin: self._view[symbol]=f"INSUFFICIENT BALANCE ${balance:.2f}"; return
+        notional=margin*float(self.cfg.leverage)
+        amount=notional/entry
+        if amount<=0 or amount*entry<5: return
+        side="buy" if direction=="long" else "sell"
+        if engine=="SMC_ICT":
+            expiry=max(1,int(os.getenv("SMC_LIMIT_EXPIRY_MINUTES","90")))
+            try:
+                order=await self.client.create_limit_order(symbol,side,amount,pos_side=direction,price=entry,tp_price=tp,sl_price=sl)
+            except Exception as exc:
+                _LOG.exception("[%s] SMC_ICT limit placement failed",symbol)
+                await self.tg.send_text(f"❌ *{symbol.split('/')[0]} SMC_ICT LIMIT FAILED*\n{str(exc)[:160]}"); return
+            order_id=str(getattr(order,"order_id",None) or getattr(order,"id",None) or "")
+            if not order_id: _LOG.error("[%s] SMC_ICT response missing order id",symbol); return
+            st["pending"]={"order_id":order_id,"side":direction,"entry":entry,"sl":sl,"tp":tp,"amount":amount,"atr":atr,
+                "margin_usd":margin,"trigger":str(sig.trigger),"created_ms":int(time.time()*1000),
+                "expires_ms":int(time.time()*1000)+expiry*60_000}
+            self._save_state()
+            tp1=entry+self.TP1_R*risk if direction=="long" else entry-self.TP1_R*risk
+            caption=(f"🟡 *{symbol.split('/')[0]} SMC_ICT LIMIT PENDING*\nEntry `{entry:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\nEngine: `SMC_ICT`\n{str(sig.reason)[:220]}")
+            chart=None
+            try:
+                if core.ema_build_entry_chart is not None:
+                    chart=core.ema_build_entry_chart(symbol,df5,direction.upper(),entry,sl,tp1,tp,ema_fast_len=8,ema_slow_len=13,tf_label="5M")
+            except Exception as exc: _LOG.warning("[%s] SMC chart failed: %s",symbol,exc)
+            if chart: await self.tg._send_photo(chart,caption)
+            else: await self.tg.send_text(caption)
+            return
+        try:
+            order=await self.client.create_order(symbol,side,amount,pos_side=direction,tp_price=tp,sl_price=sl)
+        except Exception as exc:
+            _LOG.exception("[%s] MA_CROSS market entry failed",symbol)
+            await self.tg.send_text(f"❌ *{symbol.split('/')[0]} MA_CROSS ENTRY FAILED*\n{str(exc)[:160]}"); return
+        fill=float(getattr(order,"avg_price",0.0) or getattr(order,"price",0.0) or market_px)
+        risk=abs(fill-sl)
+        tp1=fill+self.TP1_R*risk if direction=="long" else fill-self.TP1_R*risk
+        st["pos"]={"side":direction,"entry":fill,"sl":sl,"initial_sl":sl,"tp":tp,"risk":risk,"risk_atr":atr,
+            "risk_source":"MA_CROSS_SWING","tp1_price":tp1,"tp2_rr":abs(tp-fill)/risk if risk else 0.0,
+            "amount":float(getattr(order,"amount",0.0) or amount),"margin_usd":margin,"leverage":self.cfg.leverage,
+            "notional_usd":notional,"opened_ms":int(time.time()*1000),"exit_bar":None,"best_price":fill,"lock_stage":0,
+            "setup":str(getattr(sig.setup,"value",sig.setup)),"q_1h":0.0,"room_pct":0.0,"trigger":str(sig.trigger),"strategy_id":"MA_CROSS"}
+        self._save_state()
+        caption=(f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\nEngine: `MA_CROSS`\n{str(sig.reason)[:220]}")
+        chart=None
+        try:
+            if core.ema_build_entry_chart is not None:
+                chart=core.ema_build_entry_chart(symbol,df5,direction.upper(),fill,sl,tp1,tp,ema_fast_len=8,ema_slow_len=13,tf_label="5M")
+        except Exception as exc: _LOG.warning("[%s] MA_CROSS chart failed: %s",symbol,exc)
+        if chart: await self.tg._send_photo(chart,caption)
+        else: await self.tg.send_text(caption)
+
+    async def _manage_pending(self, symbol: str, st: dict):
+        pending=st.get("pending") or {}
+        order_id=str(pending.get("order_id") or "")
+        if not order_id: st["pending"]=None; self._save_state(); return
+        if int(time.time()*1000)>=int(pending.get("expires_ms") or 0):
+            try: await self.client.cancel_order(order_id,symbol)
+            finally: st["pending"]=None; self._save_state()
+            await self.tg.send_text(f"⌛ *{symbol.split('/')[0]} SMC_ICT LIMIT EXPIRED*"); return
+        try: order=await self.client.fetch_order(order_id,symbol)
+        except Exception as exc:
+            if self.cfg.paper and "Unknown PAPER order" in str(exc):
+                st["pending"]=None; self._save_state()
+                self._view[symbol]="PAPER LIMIT LOST ON RESTART — waiting for fresh setup"
+            else: _LOG.warning("[%s] pending SMC order status unavailable: %s",symbol,exc)
+            return
+        status=str(order.get("status") or "").lower()
+        filled=float(order.get("filled") or 0.0)
+        if status=="open" and filled>0:
+            try:
+                await self.client.cancel_order(order_id,symbol)
+                order=await self.client.fetch_order(order_id,symbol)
+                status=str(order.get("status") or "").lower(); filled=float(order.get("filled") or filled)
+            except Exception as exc: _LOG.warning("[%s] partial fill cancel failed: %s",symbol,exc); return
+        if status in ("canceled","cancelled","rejected","expired") and filled<=0:
+            st["pending"]=None; self._save_state()
+            await self.tg.send_text(f"ℹ️ *{symbol.split('/')[0]} SMC_ICT LIMIT {status.upper()}*"); return
+        if status not in ("closed","filled","canceled","cancelled") and filled<=0:
+            self._view[symbol]=f"SMC_ICT LIMIT WAIT @ {float(pending.get('entry') or 0):.8g}"; return
+        fill=float(order.get("average") or order.get("price") or pending["entry"])
+        amount=filled or float(pending["amount"])
+        side=str(pending["side"]); risk=abs(fill-float(pending["sl"]))
+        if risk<=0: st["pending"]=None; self._save_state(); return
+        tp1=fill+self.TP1_R*risk if side=="long" else fill-self.TP1_R*risk
+        st["pos"]={"side":side,"entry":fill,"sl":float(pending["sl"]),"initial_sl":float(pending["sl"]),
+            "tp":float(pending["tp"]),"risk":risk,"risk_atr":float(pending.get("atr") or 0),"risk_source":"SMC_ICT_LIMIT",
+            "tp1_price":tp1,"tp2_rr":1.68,"amount":amount,"margin_usd":float(pending.get("margin_usd") or self.cfg.margin_per_position_usd),
+            "leverage":self.cfg.leverage,"notional_usd":amount*fill,"opened_ms":int(time.time()*1000),"exit_bar":None,
+            "best_price":fill,"lock_stage":0,"setup":"PULLBACK","q_1h":0.0,"room_pct":0.0,
+            "trigger":str(pending.get("trigger") or "SMC_ICT|LIMIT|ENGINE_TP2"),"strategy_id":"SMC_ICT"}
+        st["pending"]=None; self._save_state()
+        await self.tg.send_text(f"🟢 *{symbol.split('/')[0]} SMC_ICT LIMIT FILLED* `{fill:.8g}`\nSL `{pending['sl']:.8g}` | TP1 `{tp1:.8g}` | TP2 `{pending['tp']:.8g}`")
 
     async def _entry_frames(self, symbol: str):
         """Observe closed-candle strategy-library signals without affecting live entries."""
