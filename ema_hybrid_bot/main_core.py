@@ -708,7 +708,10 @@ class Bot(base.Bot):
                 return
             # BeSight executes on 5M; 15M is context only. Show the active entry price/timeframe.
             px = float(df5["close"].iloc[-1]) if len(df5) else 0.0
-            self._view[symbol] = f"5M px={px:.6g} | {self.strat.entry_status(df4h, df1h, df15, df5)}"
+            status = self.strat.entry_status(df4h, df1h, df15, df5)
+            mode = "PAPER" if self.cfg.paper else "LIVE"
+            status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | Crypto 24/7, commodities 24/5")
+            self._view[symbol] = f"5M px={px:.6g} | {status}"
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid view error: {str(exc)[:140]}"
 
@@ -754,7 +757,7 @@ class Bot(base.Bot):
                 "SMC_ICT TP2: +1.68R | MA_CROSS TP2: ตามค่าระยะ TP ที่ตั้งไว้\n"
                 "Shared sizing / leverage / margin / max positions / position protection\n"
                 "Telegram: Engine ID + Entry/SL/TP + TP1/TP2/SL/BE alerts\n"
-                "PAPER entries: 24/7 | Open positions managed: 24/7"
+                "Crypto entries: 24/7 | XAU/XAG/CL entries: 24/5 | Open positions managed: 24/7"
             )
         _LOG.info(
             "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
