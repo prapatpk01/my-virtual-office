@@ -299,8 +299,8 @@ class Bot(base.Bot):
             if session is not None and not getattr(session, "closed", False):
                 return
             _LOG.warning("[OKX] async session closed; reopening%s", f" ({reason})" if reason else "")
-            await exchange.open()
-            _LOG.info("[OKX] async session reopened")
+            await self.client.reconnect()
+            _LOG.info("[OKX] closed CCXT client replaced; async session recovered")
 
     @staticmethod
     def _is_closed_session_error(exc: Exception) -> bool:
