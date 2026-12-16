@@ -153,7 +153,9 @@ class Bot(base.Bot):
         self.strat = EMAHybridProStrategy(self.cfg.strategy_config())
         self._okx_reconnect_lock = asyncio.Lock()
         self._ema_journal_path = os.path.join(self.cfg.state_dir, "ema_hybrid_trades.jsonl")
+        self._ema_stats_reset_path = os.path.join(self.cfg.state_dir, "ema_hybrid_stats_reset.json")
         self.ema_journal = self._load_ema_journal()
+        self._ema_stats_reset_ms = self._load_ema_stats_reset_ms()
 
         previous_send_text = self.tg.send_text
         previous_send_photo = self.tg._send_photo
@@ -190,6 +192,28 @@ class Bot(base.Bot):
                 return value
         # Do not silently classify an unrecognized trigger as LEGACY.
         return "LEGACY" if not trigger else "UNKNOWN"
+
+    def _load_ema_stats_reset_ms(self) -> int:
+        """Load the persistent stats baseline without modifying the append-only trade journal."""
+        try:
+            with open(self._ema_stats_reset_path, encoding="utf-8") as f:
+                data = json.load(f)
+            return max(0, int(data.get("reset_ms") or 0))
+        except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
+            return 0
+
+    def _reset_ema_stats(self) -> int:
+        """Start a new stats window while preserving every historical trade record."""
+        reset_ms = int(time.time() * 1000)
+        os.makedirs(self.cfg.state_dir, exist_ok=True)
+        tmp_path = self._ema_stats_reset_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump({"reset_ms": reset_ms}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self._ema_stats_reset_path)
+        self._ema_stats_reset_ms = reset_ms
+        return reset_ms
 
     def _load_ema_journal(self) -> list[dict]:
         rows: list[dict] = []
@@ -580,7 +604,8 @@ class Bot(base.Bot):
         balance = await self.client.fetch_balance_usdt()
         now = datetime.now(timezone.utc)
         month_start = int(datetime(now.year, now.month, 1, tzinfo=timezone.utc).timestamp() * 1000)
-        since_ms = int(self.cfg.stats_since_ms() or 0)
+        configured_since_ms = int(self.cfg.stats_since_ms() or 0)
+        since_ms = max(configured_since_ms, int(getattr(self, "_ema_stats_reset_ms", 0) or 0))
         rows = [r for r in self.ema_journal if int(r.get("close_ms") or 0) >= since_ms]
         month_rows = [r for r in rows if int(r.get("close_ms") or 0) >= month_start]
 
