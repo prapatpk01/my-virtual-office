@@ -427,6 +427,4 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             router = MultiEngineRouter(self)
             self._multi_engine_router = router
         diagnostics = router.status_text(df4h, df1h, df5, daily=daily, df15=df15, df1m=df1m)
-        return (f"ENGINE MONITOR | {diagnostics} | "
-                f"SHARED RISK: TP1=1.22R trim70% BE+0.15R | "
-                f"SMC_ICT TP2=1.68R | MA_CROSS TP2=CONFIGURED | Schedule={schedule}")
+        return f"ENGINE MONITOR | {diagnostics} | Schedule={schedule}"
