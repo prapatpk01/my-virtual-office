@@ -142,10 +142,57 @@ class MultiEngineRouter:
         risk=abs(entry-sl); tp2=entry+(1.68*risk if side=="long" else -1.68*risk)
         return self._signal(side,entry,sl,tp2,engine,atr,reason+f" | shared SL structural | TP2=1.68R",df5)
 
-    def status_text(self, df4h, df1h, df5):
-        """Read-only diagnostics for the enabled MA_CROSS engine; never consumes cross keys."""
-        out = []
-        # MA_CROSS: 5M EMA8/13 fresh cross plus non-directional 1H quality gate.
+    def _smc_status(self, daily, df4h, df1h, df15, df5, df1m):
+        """Explain SMC_ICT's sequential gates without consuming or changing signals."""
+        try:
+            if not all(self.smc._valid(x, 35) for x in (daily, df4h, df1h, df15, df5)):
+                return "SMC_ICT WARMUP: insufficient D/4H/1H/15M/5M candles"
+            d = self.smc._structure(daily)
+            h = self.smc._structure(df4h)
+            if not d:
+                return "SMC_ICT BLOCK: Daily structure/BOS not confirmed"
+            if not h:
+                return f"SMC_ICT BLOCK: 4H structure/BOS not confirmed | Daily={d['side'].upper()}"
+            if d["side"] != h["side"]:
+                return f"SMC_ICT BLOCK: D/4H bias conflict | D={d['side'].upper()} 4H={h['side'].upper()}"
+            side = d["side"]
+            lo, hi = h["range_low"], h["range_high"]
+            mid = (lo + hi) / 2.0
+            px = float(df5.close.iloc[-1])
+            location = "DISCOUNT" if px < mid else "PREMIUM" if px > mid else "MID"
+            if (side == "long" and px >= mid) or (side == "short" and px <= mid):
+                return f"SMC_ICT {side.upper()} | D+4H BOS PASS | 4H {location} BLOCK (needs {'DISCOUNT' if side == 'long' else 'PREMIUM'})"
+            poi = self.smc._poi(df1h, df15, side)
+            if poi is None:
+                return f"SMC_ICT {side.upper()} | D+4H BOS PASS | 4H {location} PASS | POI OB/FVG NOT FOUND"
+            _, tf_name, poi_name, poi_low, poi_high = poi
+            atr = self.smc._atr(df5, self.smc.atr_len)
+            if atr <= 0:
+                return f"SMC_ICT {side.upper()} | D+4H BOS PASS | {tf_name} {poi_name} FOUND | 5M ATR INVALID"
+            if min(abs(px-poi_low), abs(px-poi_high)) > 2.5*atr:
+                return f"SMC_ICT {side.upper()} | D+4H BOS PASS | {tf_name} {poi_name} FOUND [{poi_low:.8g}-{poi_high:.8g}] | PRICE TOO FAR (>2.5 ATR)"
+            if not (poi_low <= px <= poi_high):
+                return f"SMC_ICT {side.upper()} | D+4H BOS PASS | {tf_name} {poi_name} FOUND [{poi_low:.8g}-{poi_high:.8g}] | WAIT PRICE IN POI"
+            trigger = self.smc._sweep_and_mss(df5, df1m, side, daily.iloc[:-1])
+            if trigger is None:
+                return f"SMC_ICT {side.upper()} | D+4H BOS PASS | 4H {location} PASS | POI={tf_name} {poi_name} IN ZONE | WAIT LIQUIDITY SWEEP + MSS (5M/1M)"
+            extreme, trigger_name = trigger
+            impulse_end = float((df1m if self.smc._valid(df1m, 20) else df5).close.iloc[-1])
+            impulse = abs(impulse_end-extreme)
+            if impulse <= 0:
+                return f"SMC_ICT {side.upper()} | SWEEP+MSS PASS | OTE INVALID"
+            retrace=(self.smc.ote_low+self.smc.ote_high)/2.0
+            entry=impulse_end-impulse*retrace if side=="long" else impulse_end+impulse*retrace
+            entry=min(max(entry,poi_low),poi_high)
+            return (f"SMC_ICT {side.upper()} | D+4H BOS PASS | 4H {location} PASS | "
+                    f"POI={tf_name} {poi_name} PASS [{poi_low:.8g}-{poi_high:.8g}] | "
+                    f"{trigger_name} PASS | OTE LIMIT={entry:.8g} READY")
+        except Exception as exc:
+            return f"SMC_ICT DIAGNOSTIC ERROR ({str(exc)[:80]})"
+
+    def status_text(self, df4h, df1h, df5, daily=None, df15=None, df1m=None):
+        """Read-only per-engine diagnostics. Does not consume cross keys or create orders."""
+        smc_text = self._smc_status(daily, df4h, df1h, df15, df5, df1m)
         try:
             fast, slow = self._ema(df5.close.astype(float), 8), self._ema(df5.close.astype(float), 13)
             side = "LONG" if fast.iloc[-2] <= slow.iloc[-2] and fast.iloc[-1] > slow.iloc[-1] else "SHORT" if fast.iloc[-2] >= slow.iloc[-2] and fast.iloc[-1] < slow.iloc[-1] else "NEUTRAL"
@@ -153,21 +200,18 @@ class MultiEngineRouter:
             a, ch = float(adx.iloc[-1]), float(chop.iloc[-1])
             adx_ok = a > 18
             chop_ok = ch < 58
-            passed = adx_ok and chop_ok
-            cross_state = "FRESH CROSS" if side != "NEUTRAL" else "WAIT"
-            quality_state = "PASS" if passed else (
-                f"BLOCK: ADX {a:.1f} <= 18" if not adx_ok else f"BLOCK: CHOP {ch:.1f} >= 58"
-            )
-            entry_state = "READY" if side != "NEUTRAL" and passed else "NO ENTRY"
-            out.append(
-                f"MA_CROSS side={side} | 5M EMA8/13={cross_state} | "
-                f"1H ADX={a:.1f} ({'PASS' if adx_ok else 'BLOCK'}) "
-                f"CHOP={ch:.1f} ({'PASS' if chop_ok else 'BLOCK: must be <58'}) | "
-                f"QUALITY={quality_state} | {entry_state}"
+            quality = "PASS" if adx_ok and chop_ok else "BLOCK"
+            cross_state = "FRESH CROSS" if side != "NEUTRAL" else "WAIT FRESH CROSS"
+            entry_state = "READY TO TRIGGER" if side != "NEUTRAL" and adx_ok and chop_ok else "NO ENTRY"
+            ma_text = (
+                f"MA_CROSS: 5M EMA8/13={cross_state} side={side} | "
+                f"1H ADX14={a:.1f} {'PASS(>18)' if adx_ok else 'BLOCK(<=18)'} | "
+                f"CHOP14={ch:.1f} {'PASS(<58)' if chop_ok else 'BLOCK(>=58)'} | "
+                f"QUALITY={quality} | {entry_state}"
             )
         except Exception as exc:
-            out.append(f"MA_CROSS=ERROR ({str(exc)[:90]})")
-        return " | ".join(out)
+            ma_text = f"MA_CROSS: DIAGNOSTIC ERROR ({str(exc)[:80]})"
+        return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text}"
 
     def generate(self, df4h, df1h, df15, df5, daily=None, df1m=None):
         self._df1h = df1h
