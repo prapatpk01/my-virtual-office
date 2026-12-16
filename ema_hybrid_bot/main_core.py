@@ -448,7 +448,21 @@ class Bot(base.Bot):
         trigger_tag = str(pos.get("trigger") or "").upper()
         # Only a target explicitly tagged from a confirmed 5M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
-        tp2_is_fixed_r = bool(pos.get("tp")) and ("TP2_1_68R" in trigger_tag or "ENGINE_TP2" in trigger_tag)
+        tp2_rr_live = abs(tp2-entry)/risk if risk > 0 and tp2 > 0 else 0.0
+        is_ma_cross = trigger_tag.startswith("MA_CROSS|")
+        # Reject malformed MA_CROSS targets that are not the shared 1.68R runner.
+        # This prevents a close tagged TP2 when the target is before TP1.
+        tp2_geometry_ok = (not is_ma_cross) or tp2_rr_live >= 1.68 - 1e-6
+        tp2_is_fixed_r = (
+            bool(pos.get("tp"))
+            and ("TP2_1_68R" in trigger_tag or "ENGINE_TP2" in trigger_tag)
+            and tp2_geometry_ok
+        )
+        if is_ma_cross and not tp2_geometry_ok:
+            _LOG.error(
+                "[%s] BLOCK malformed MA_CROSS TP2: entry=%.8g tp2=%.8g risk=%.8g rr=%.4f; expected >=1.68R",
+                symbol, entry, tp2, risk, tp2_rr_live,
+            )
         sl_hit = (side == "long" and active_sl > 0 and price <= active_sl) or (side == "short" and active_sl > 0 and price >= active_sl)
         tp2_hit = tp2_is_fixed_r and risk > 0 and tp2 > 0 and (
             (side == "long" and price >= tp2) or (side == "short" and price <= tp2)
