@@ -74,75 +74,138 @@ class _Module:
 
 
 class TrendStrategyModule(_Module):
+    """Balanced V2: 1H directional bias, 15M quality, flexible 5M triggers."""
     name, weight_env, default_weight = "TREND", "MS_WEIGHT_TREND", 1.0
 
     def evaluate(self, ctx):
-        h1, c5 = ctx["h1"], ctx["c5"]
-        if len(h1) < 40 or len(c5) < 30:
+        self.last_diagnostic = "INSUFFICIENT_CLOSED_CANDLES"
+        h1, c15, c5 = ctx["h1"], ctx["c15"], ctx["c5"]
+        if len(h1) < 40 or len(c15) < 30 or len(c5) < 35:
             return None
+
         _, _, _, hclose, _ = _ohlc(h1)
+        _, hi15, lo15, cl15, _ = _ohlc(c15)
         op, hi, lo, cl, vol = _ohlc(c5)
+        atr5, atr15 = ctx["atr5"], ctx["atr15"]
+        if atr5 <= 0 or atr15 <= 0:
+            self.last_diagnostic = "INVALID_ATR"
+            return None
+
+        # 1H bias: EMA8/13, RSI/SMARSI, modest EMA separation and slope.
         e8, e13 = self_ema(hclose, 8), self_ema(hclose, 13)
-        rsi = self_rsi(hclose, 14)
-        rsi_sma = self_sma(rsi, 7)
+        rsi, rsi_sma = self_rsi(hclose, 14), self_sma(self_rsi(hclose, 14), 7)
         h1_ranges = [max(0.0, _f(c.high) - _f(c.low)) for c in h1[-15:]]
         h1_atr = float(np.mean(h1_ranges[-14:])) if len(h1_ranges) >= 14 else 0.0
-        if not all(np.isfinite(x) for x in (e8[-1], e13[-1], rsi[-1], rsi_sma[-1])) or h1_atr <= 0:
+        if h1_atr <= 0 or not all(np.isfinite(x) for x in (e8[-1], e8[-4], e13[-1], rsi[-1], rsi_sma[-1])):
+            self.last_diagnostic = "INVALID_1H_INDICATORS"
             return None
-        ema_gap_atr = abs(float(e8[-1]) - float(e13[-1])) / h1_atr
-        if ema_gap_atr < 0.08:
+
+        gap_atr = abs(float(e8[-1] - e13[-1])) / h1_atr
+        long_bias = e8[-1] > e13[-1] and e8[-1] > e8[-4] and rsi[-1] >= 50 and rsi[-1] > rsi_sma[-1]
+        short_bias = e8[-1] < e13[-1] and e8[-1] < e8[-4] and rsi[-1] <= 50 and rsi[-1] < rsi_sma[-1]
+        if gap_atr < 0.045:
+            self.last_diagnostic = f"REJECTED_WEAK_1H_TREND gap_atr={gap_atr:.3f}"
             return None
-        direction = None
-        if e8[-1] > e13[-1] and rsi[-1] > rsi_sma[-1]:
-            direction = "long"
-        elif e8[-1] < e13[-1] and rsi[-1] < rsi_sma[-1]:
-            direction = "short"
-        if not direction:
+        direction = "long" if long_bias else "short" if short_bias else None
+        if direction is None:
+            self.last_diagnostic = "REJECTED_1H_BIAS_OR_MOMENTUM_MISMATCH"
             return None
-        ema9 = self_ema(cl, 9)
-        ema12, ema26 = self_ema(cl, 12), self_ema(cl, 26)
-        if not all(np.isfinite(x) for x in (ema9[-1], ema12[-2], ema12[-1], ema26[-2], ema26[-1])):
+
+        # 15M quality is permissive by design: either directional structure
+        # OR aligned EMA8/13 context is sufficient; strong opposition blocks.
+        e15_8, e15_13 = self_ema(cl15, 8), self_ema(cl15, 13)
+        if not np.isfinite(e15_8[-1]) or not np.isfinite(e15_13[-1]):
+            self.last_diagnostic = "INVALID_15M_CONTEXT"
             return None
-        atr5 = ctx["atr5"]
+        structure = ctx.get("structure15", {}).get("direction", "neutral")
+        m15_ema_dir = "long" if e15_8[-1] > e15_13[-1] else "short" if e15_8[-1] < e15_13[-1] else "neutral"
+        aligned_structure = structure == direction
+        aligned_ema = m15_ema_dir == direction
+        opposing_structure = structure in ("long", "short") and structure != direction
+        opposing_ema = m15_ema_dir in ("long", "short") and m15_ema_dir != direction
+        if opposing_structure and opposing_ema:
+            self.last_diagnostic = "REJECTED_15M_CONTEXT_OPPOSES_1H"
+            return None
+        if not (aligned_structure or aligned_ema):
+            self.last_diagnostic = "REJECTED_15M_CONTEXT_NEUTRAL"
+            return None
+
+        # 5M execution: evaluate only closed candles. Three independent entry
+        # paths avoid requiring a fresh EMA crossover after the move has begun.
+        ema9, ema20 = self_ema(cl, 9), self_ema(cl, 20)
+        if not np.isfinite(ema9[-1]) or not np.isfinite(ema20[-1]):
+            self.last_diagnostic = "INVALID_5M_EMA"
+            return None
+        body = abs(cl[-1] - op[-1])
+        candle_range = max(hi[-1] - lo[-1], 1e-12)
         bullish, bearish = cl[-1] > op[-1], cl[-1] < op[-1]
-        candle_body = abs(cl[-1] - op[-1])
+        lookback_low, lookback_high = min(lo[-7:-1]), max(hi[-7:-1])
+        tol = 0.15 * atr5
+
         if direction == "long":
-            pullback = lo[-1] <= ema9[-1] + 0.25 * atr5 and cl[-1] > ema9[-1] and bullish
-            micro = cl[-1] > max(hi[-4:-1]) and bullish
-            ema_cross = ema12[-2] <= ema26[-2] and ema12[-1] > ema26[-1]
-            not_extended = cl[-1] - ema9[-1] <= 0.85 * atr5 and candle_body <= 1.35 * atr5
+            pullback_touch = any(lo[i] <= ema9[i] + 0.20 * atr5 or lo[i] <= ema20[i] + 0.10 * atr5
+                                 for i in range(len(c5)-4, len(c5)-1))
+            pullback = pullback_touch and bullish and cl[-1] > ema9[-1]
+            bos_level = max(hi[-6:-2])
+            bos_retest = cl[-2] > bos_level and lo[-1] <= bos_level + tol and cl[-1] > bos_level and bullish
+            sweep_reclaim = lo[-1] < lookback_low and cl[-1] > lookback_low and bullish
+            chase = (cl[-1] - ema9[-1]) / atr5
         else:
-            pullback = hi[-1] >= ema9[-1] - 0.25 * atr5 and cl[-1] < ema9[-1] and bearish
-            micro = cl[-1] < min(lo[-4:-1]) and bearish
-            ema_cross = ema12[-2] >= ema26[-2] and ema12[-1] < ema26[-1]
-            not_extended = ema9[-1] - cl[-1] <= 0.85 * atr5 and candle_body <= 1.35 * atr5
-        if not (not_extended and (pullback or micro or ema_cross)):
+            pullback_touch = any(hi[i] >= ema9[i] - 0.20 * atr5 or hi[i] >= ema20[i] - 0.10 * atr5
+                                 for i in range(len(c5)-4, len(c5)-1))
+            pullback = pullback_touch and bearish and cl[-1] < ema9[-1]
+            bos_level = min(lo[-6:-2])
+            bos_retest = cl[-2] < bos_level and hi[-1] >= bos_level - tol and cl[-1] < bos_level and bearish
+            sweep_reclaim = hi[-1] > lookback_high and cl[-1] < lookback_high and bearish
+            chase = (ema9[-1] - cl[-1]) / atr5
+
+        if body > 1.45 * atr5:
+            self.last_diagnostic = "REJECTED_OVERSIZED_5M_SIGNAL_CANDLE"
             return None
-        triggers = []
-        if pullback:
-            triggers.append("PULLBACK_RECLAIM")
-        if micro:
-            triggers.append("MICRO_BOS")
-        if ema_cross:
-            triggers.append("EMA12_26_CROSSOVER")
-        setup = "TREND_" + "_OR_".join(
-            name for flag, name in ((pullback, "PULLBACK"), (micro, "MICRO_BOS"), (ema_cross, "EMA12_26_CROSS"))
-            if flag
-        )
-        conf = 0.64 + 0.08 * int(pullback) + 0.07 * int(micro) + 0.06 * int(ema_cross)
-        conf += min(0.04, ema_gap_atr * 0.04)
+        if chase > 0.95:
+            self.last_diagnostic = f"REJECTED_5M_CHASE_DISTANCE_ATR={chase:.2f}"
+            return None
+        if not (pullback or bos_retest or sweep_reclaim):
+            self.last_diagnostic = "WAITING_PULLBACK_OR_BOS_RETEST_OR_SWEEP_RECLAIM"
+            return None
+
+        triggers = [name for flag, name in (
+            (pullback, "PULLBACK_RECLAIM"),
+            (bos_retest, "MICRO_BOS_RETEST"),
+            (sweep_reclaim, "LIQUIDITY_SWEEP_RECLAIM"),
+        ) if flag]
+        # Use the last confirmed 5m close for the candidate price/SL calculation,
+        # not the live ticker sampled after the signal candle.
+        trend_ctx = dict(ctx)
+        trend_ctx["price"] = float(cl[-1])
+        confidence = 0.66 + 0.06 * int(pullback) + 0.07 * int(bos_retest) + 0.07 * int(sweep_reclaim)
+        confidence += 0.025 if aligned_structure and aligned_ema else 0.0
+        confidence += min(0.035, gap_atr * 0.025)
+        setup = "TREND_V2_" + "_".join(triggers)
+        self.last_diagnostic = "READY_" + direction.upper() + "_" + "+".join(triggers)
         return self.candidate(
-            ctx, direction, conf, setup,
-            "+".join(triggers), 2.2,
-            {"1h_ema8": round(float(e8[-1]), 6), "1h_ema13": round(float(e13[-1]), 6),
-             "ema_gap_atr": round(ema_gap_atr, 3),
-             "rsi": round(float(rsi[-1]), 2), "smarsi": round(float(rsi_sma[-1]), 2),
-             "5m_ema12": round(float(ema12[-1]), 6),
-             "5m_ema26": round(float(ema26[-1]), 6),
-             "5m_ema_crossover": bool(ema_cross),
-             "entry_checks": {"pullback_reclaim": bool(pullback), "micro_bos": bool(micro),
-                              "ema12_26_crossover": bool(ema_cross)},
-             "not_extended": True},
+            trend_ctx, direction, confidence, setup, "+".join(triggers), 2.2,
+            {
+                "trend_version": "BALANCED_V2",
+                "1h_ema8": round(float(e8[-1]), 8),
+                "1h_ema13": round(float(e13[-1]), 8),
+                "1h_ema_gap_atr": round(gap_atr, 3),
+                "1h_rsi": round(float(rsi[-1]), 2),
+                "1h_smarsi": round(float(rsi_sma[-1]), 2),
+                "15m_structure": structure,
+                "15m_ema_direction": m15_ema_dir,
+                "15m_quality": "STRUCTURE_AND_EMA" if aligned_structure and aligned_ema else "STRUCTURE" if aligned_structure else "EMA",
+                "5m_ema9": round(float(ema9[-1]), 8),
+                "5m_ema20": round(float(ema20[-1]), 8),
+                "5m_entry_close": round(float(cl[-1]), 8),
+                "5m_chase_atr": round(float(chase), 3),
+                "entry_checks": {
+                    "pullback_reclaim": bool(pullback),
+                    "micro_bos_retest": bool(bos_retest),
+                    "liquidity_sweep_reclaim": bool(sweep_reclaim),
+                },
+                "not_extended": True,
+            },
         )
 
 
