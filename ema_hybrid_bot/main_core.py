@@ -709,7 +709,7 @@ class Bot(base.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID PRO DYNAMIC MTF [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
+            "=== EMA HYBRID SMC/ICT MULTI-ENGINE [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
@@ -720,11 +720,11 @@ class Bot(base.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid Pro Dynamic Early — {mode}*\n"
+                f"📈 *EMA Hybrid SMC/ICT Multi-Engine — {mode}*\n"
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                "1H Trend → 15M Context ≥60 → 5M Dynamic Early Entry ≥50/100\n"
+                "SMC/ICT: Daily+4H BOS → 1H/15M OB/FVG → 5M/1M Sweep+MSS → OTE 62–79% Limit\n"
                 f"15M Bias: Close vs SMA{self.strat.SMA_LEN} + RSI{self.strat.RSI_LEN} side of `{self.strat.BIAS_RSI_MID:.0f}`\n"
                 f"A: EMA{self.strat.EMA_FAST}/{self.strat.EMA_SLOW} fresh cross\n"
                 "B: Pullback to EMA13 → reclaim / micro BOS\n"
@@ -739,7 +739,7 @@ class Bot(base.Bot):
             "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
             getattr(ema_build_entry_chart, "__module__", "unknown"),
         )
-        _LOG.info("EMA Hybrid Dynamic Early startup complete: setup attribution + lifecycle Telegram alerts active")
+        _LOG.info("EMA Hybrid SMC/ICT Multi-Engine startup complete: pending limit lifecycle + shared risk alerts active")
 
 
 async def _main():

@@ -232,11 +232,23 @@ class Bot(base.Bot):
             }
             self._save_state()
             self._view[symbol] = f"SMC ICT LIMIT PENDING {direction.upper()} @ {entry:.6g}"
-            await self.tg.send_text(
+            caption = (
                 f"🟡 *{base._sym(symbol)} SMC/ICT LIMIT PENDING*\\n"
-                f"Entry `{entry:.6g}` | SL `{sl:.6g}` | TP2 `{tp:.6g}`\\n"
+                f"Entry `{entry:.6g}` | SL `{sl:.6g}` | TP1 `{(entry + 1.22*risk if direction == 'long' else entry - 1.22*risk):.6g}` | TP2 `{tp:.6g}`\\n"
                 f"Setup: `{str(sig.reason)[:240]}`\\nExpires in {expiry_minutes}m"
             )
+            chart = None
+            if base.build_entry_chart is not None:
+                try:
+                    tp1_chart = entry + 1.22*risk if direction == "long" else entry - 1.22*risk
+                    chart = base.build_entry_chart(symbol, df5, direction.upper(), entry, sl,
+                        tp1_chart, tp, ema_fast_len=8, ema_slow_len=13, tf_label="5M")
+                except Exception as exc:
+                    base.logger.warning("[%s] SMC limit chart failed: %s", symbol, exc)
+            if chart:
+                await self.tg._send_photo(chart, caption)
+            else:
+                await self.tg.send_text(caption)
             return
         order = await self.client.create_order(symbol, side, amount, pos_side=direction, tp_price=tp, sl_price=sl)
         fill = float(order.avg_price or market_px)
