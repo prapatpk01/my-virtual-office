@@ -403,16 +403,9 @@ class Bot(base.Bot):
         tp2_hit = tp2_is_fixed_r and risk > 0 and tp2 > 0 and (
             (side == "long" and price >= tp2) or (side == "short" and price <= tp2)
         )
-        if sl_hit or tp2_hit:
-            close_side = "sell" if side == "long" else "buy"
-            final_order = await self.client.create_order(symbol, close_side, live_amount, pos_side=side, reduce_only=True)
-            exit_reason = "TP2" if tp2_hit else ("TP1_LOCK" if pos.get("tp1_done") else "SL")
-            row = self._paper_trade_finalize(symbol, pos, final_order, exit_reason) if self.cfg.paper else None
-            if self.cfg.paper:
-                await self._send_exit_alert(symbol, pos, exit_reason, price, row)
-            self._save_state()
-            return await self._report_close(symbol, st, hint=exit_reason)
-
+        # Process TP1 before TP2/SL exits. A fast price move can cross both
+        # targets between polling cycles; TP1 must still trim 70% before the
+        # remaining runner is closed at TP2.
         if risk > 0 and not bool(pos.get("tp1_done")):
             tp1 = entry + self.TP1_R*risk if side == "long" else entry - self.TP1_R*risk
             hit = price >= tp1 if side == "long" else price <= tp1
@@ -458,7 +451,27 @@ class Bot(base.Bot):
                         f"TP2 `1.68R` = `{tp2:.6g}`"
                     )
                     _LOG.info("[%s] TP1 %.2fR hit px=%.8g trim=%.8g remain=%.8g tp1_net=%.6f lock=%.8g tp2=%.8g synced=%s", symbol, self.TP1_R, price, trimmed, live_amount, tp1_net, lock_sl, tp2, synced)
-                    return
+
+        # Re-evaluate exits after TP1 management, using the refreshed remaining
+        # position size. This also handles a single tick that jumped past TP2.
+        active_sl = float(pos.get("sl") or 0.0)
+        sl_hit = (side == "long" and active_sl > 0 and price <= active_sl) or (side == "short" and active_sl > 0 and price >= active_sl)
+        tp2_hit = tp2_is_fixed_r and risk > 0 and tp2 > 0 and (
+            (side == "long" and price >= tp2) or (side == "short" and price <= tp2)
+        )
+        if sl_hit or tp2_hit:
+            # Refresh after the partial close; never submit the original size twice.
+            live_amount = await self.client.fetch_position_amount(symbol, side)
+            if live_amount <= 0:
+                return await self._report_close(symbol, st)
+            close_side = "sell" if side == "long" else "buy"
+            final_order = await self.client.create_order(symbol, close_side, live_amount, pos_side=side, reduce_only=True)
+            exit_reason = "TP2" if tp2_hit else ("TP1_LOCK" if pos.get("tp1_done") else "SL")
+            row = self._paper_trade_finalize(symbol, pos, final_order, exit_reason) if self.cfg.paper else None
+            if self.cfg.paper:
+                await self._send_exit_alert(symbol, pos, exit_reason, price, row)
+            self._save_state()
+            return await self._report_close(symbol, st, hint=exit_reason)
 
         self._view[symbol] = (
             f"OPEN {side.upper()} | setup={_setup_key_from_trigger(str(pos.get('trigger') or ''))} | px={price:.8g} | "
@@ -553,6 +566,10 @@ class Bot(base.Bot):
 
         mw, ml, mnet, mpf, mwr = metrics(month_rows)
         sw, sl, snet, spf, swr = metrics(rows)
+        month_tp1_hits = sum(1 for r in month_rows if bool(r.get("tp1_done")))
+        month_tp1_trims = sum(1 for r in month_rows if float(r.get("tp1_trimmed") or 0.0) > 0)
+        since_tp1_hits = sum(1 for r in rows if bool(r.get("tp1_done")))
+        since_tp1_trims = sum(1 for r in rows if float(r.get("tp1_trimmed") or 0.0) > 0)
         open_lines = []
         for symbol in self.cfg.symbols:
             pos = (self.state.get(symbol) or {}).get("pos") or {}
@@ -642,6 +659,7 @@ class Bot(base.Bot):
             f"Win rate : {mwr:.0f}%" if month_rows else "Win rate : —",
             f"Profit Factor : {pf_text(mpf)}" if month_rows else "Profit Factor : —",
             f"Net PnL  : ${mnet:+.2f}",
+            f"TP1 hits : {month_tp1_hits} | TP1 trims: {month_tp1_trims}",
             "Exit tags : " + (", ".join(f"{k} {sum(1 for r in month_rows if r.get('exit_type') == k)}" for k in ("TP2", "TP1_LOCK", "SL")) if month_rows else "—"),
             "",
             sep,
@@ -656,6 +674,7 @@ class Bot(base.Bot):
             f"Win rate : {swr:.0f}%" if rows else "Win rate : —",
             f"Profit Factor : {pf_text(spf)}" if rows else "Profit Factor : —",
             f"Net PnL  : ${snet:+.2f}",
+            f"TP1 hits : {since_tp1_hits} | TP1 trims: {since_tp1_trims}",
             "",
             "BY ENGINE — SINCE",
             sep,
