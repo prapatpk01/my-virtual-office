@@ -454,6 +454,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return blocked
 
     async def _manage(self, symbol: str, st: dict):
+        if st.get("pending"):
+            await self._manage_pending(symbol, st)
+            return
         pos = st.get("pos") or {}
         side_txt = str(pos.get("side") or "").lower()
         if side_txt in {"long", "short"}:
