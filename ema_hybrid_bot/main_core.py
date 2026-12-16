@@ -450,8 +450,15 @@ class Bot(base.Bot):
                     await asyncio.sleep(0.15)
                     live_amount = await self.client.fetch_position_amount(symbol, side)
                 else:
-                    _LOG.info("[%s] TP1 hit but 70%% trim is below contract-lot constraints; retrying without moving SL", symbol)
-                    return
+                    # Position cannot be split into two valid OKX contract orders.
+                    # Keep the full position, but still apply the TP1 profit-lock SL;
+                    # TP2 will then close the remaining 100% if reached.
+                    _LOG.warning(
+                        "[%s] TP1 LOT_FALLBACK: requested 70%% trim %.8g base is not tradable "
+                        "with a valid remainder (live=%.8g); retaining full size and applying "
+                        "BE+%.2fR lock; TP2 will close 100%% of remainder",
+                        symbol, requested_trim, live_amount, self.TP1_LOCK_R,
+                    )
 
                 if live_amount > 0:
                     lock_sl = entry + self.TP1_LOCK_R*risk if side == "long" else entry - self.TP1_LOCK_R*risk
@@ -466,7 +473,8 @@ class Bot(base.Bot):
                     pos["lock_stage"] = 1
                     pos["native_sl_synced_stage"] = 1 if synced else 0
                     self._save_state()
-                    trim_msg = f"trimmed `{trimmed:.8g}`" if trimmed > 0 else "partial trim skipped (minimum lot)"
+                    trim_msg = (f"trimmed `{trimmed:.8g}`" if trimmed > 0 else
+                                "70% trim skipped (minimum lot); full size retained; TP1 lock applied; TP2 closes 100%")
                     setup = _setup_label_from_trigger(str(pos.get("trigger") or ""))
                     await self.tg.send_text(
                         f"✅ *{symbol.split('/')[0]} TP1 reached* `{self.TP1_R:.2f}R`\n"
@@ -500,7 +508,8 @@ class Bot(base.Bot):
             return await self._report_close(symbol, st, hint=exit_reason)
 
         self._view[symbol] = (
-            f"OPEN {side.upper()} | setup={_setup_key_from_trigger(str(pos.get('trigger') or ''))} | px={price:.8g} | "
+            f"OPEN {side.upper()} | engine={_setup_label_from_trigger(str(pos.get('trigger') or ''))} | "
+            f"trigger={str(pos.get('trigger') or '—')} | px={price:.8g} | "
             f"SL={float(pos.get('sl') or 0):.8g} | TP1={'DONE' if pos.get('tp1_done') else f'{self.TP1_R:.1f}R'} | "
             f"TP2={tp2:.8g} (1.68R)"
         )
