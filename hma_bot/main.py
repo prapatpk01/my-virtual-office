@@ -95,7 +95,7 @@ class Bot:
         return self.state.setdefault(symbol, {"last_bar": None, "pos": None})
 
     def open_position_count(self):
-        return sum(1 for st in self.state.values() if st.get("pos"))
+        return sum(1 for st in self.state.values() if st.get("pos") or st.get("pending"))
 
     def _load_journal(self):
         out = []

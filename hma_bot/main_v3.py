@@ -83,15 +83,31 @@ class Bot(base.Bot):
             order = await self.client.fetch_order(order_id, symbol)
         except Exception as exc:
             base.logger.warning("[%s] pending order status unavailable: %s", symbol, exc)
+            if self.cfg.paper and "Unknown PAPER order" in str(exc):
+                # PAPER pending orders are in-memory only; after a process restart
+                # the simulator cannot truthfully claim the old order still exists.
+                st["pending"] = None
+                self._save_state()
+                self._view[symbol] = "PAPER LIMIT LOST ON RESTART — waiting for fresh setup"
             return
         status = str(order.get("status") or "").lower()
-        if status in ("canceled", "cancelled", "rejected", "expired"):
+        filled = float(order.get("filled") or 0.0)
+        if status == "open" and filled > 0:
+            # Cancel the unfilled remainder before managing the partial position.
+            try:
+                await self.client.cancel_order(order_id, symbol)
+                order = await self.client.fetch_order(order_id, symbol)
+                status = str(order.get("status") or "").lower()
+                filled = float(order.get("filled") or filled)
+            except Exception as exc:
+                base.logger.warning("[%s] partial SMC order cancel failed: %s", symbol, exc)
+                return
+        if status in ("canceled", "cancelled", "rejected", "expired") and filled <= 0:
             st["pending"] = None
             self._save_state()
             self._view[symbol] = "SMC LIMIT " + status.upper()
             return
-        filled = float(order.get("filled") or 0.0)
-        if status not in ("closed", "filled") and filled <= 0:
+        if status not in ("closed", "filled", "canceled", "cancelled") and filled <= 0:
             self._view[symbol] = f"SMC LIMIT WAIT {float(pending.get('entry') or 0):.6g}"
             return
         fill = float(order.get("average") or order.get("price") or pending["entry"])
