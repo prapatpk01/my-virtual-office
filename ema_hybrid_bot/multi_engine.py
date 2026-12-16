@@ -125,19 +125,17 @@ class MultiEngineRouter:
             buffer=float(os.getenv("MA_CROSS_SL_ATR_BUFFER","0.25"))
             swing=(lows[-1] if side=="long" and lows else highs[-1] if side=="short" and highs else float(df5.low.tail(n).min()) if side=="long" else float(df5.high.tail(n).max()))
             sl=swing-(atr*buffer) if side=="long" else swing+(atr*buffer)
-            mode=os.getenv("MA_CROSS_TP_MODE","AUTO").upper()
-            tf=os.getenv("MA_CROSS_TF","5m").lower()
-            fixed_max=int(os.getenv("MA_CROSS_AUTO_FIXED_MAX_TF_MINUTES","5"))
-            tfmins={"1m":1,"3m":3,"5m":5,"15m":15,"30m":30,"1h":60,"4h":240}.get(tf,5)
-            mode=("FIXED" if tfmins<=fixed_max else "ATR") if mode=="AUTO" else mode
             risk=abs(entry-sl)
-            tp1d=float(os.getenv("MA_CROSS_TP1_DIST","1.0")); tp2d=float(os.getenv("MA_CROSS_TP2_DIST","2.0"))
-            d1=tp1d if mode=="FIXED" else atr*tp1d
-            d2=tp2d if mode=="FIXED" else atr*tp2d
-            if d2<=d1: return None
-            tp2=entry+d2 if side=="long" else entry-d2
-            if (side=="long" and sl>=entry) or (side=="short" and sl<=entry): return None
-            return self._signal(side,entry,sl,tp2,"MA_CROSS",atr,reason+f" | SL pivot/fallback | TP mode={mode} TP1={d1:g} TP2={d2:g}",df5)
+            if risk<=0 or (side=="long" and sl>=entry) or (side=="short" and sl<=entry):
+                return None
+            # MA_CROSS uses the same shared 2-stage R plan as the risk manager:
+            # TP1=1.22R (70% trim), TP2=1.68R (remaining 30%).
+            # Never use an absolute 2-point/2-ATR TP2 here: it can sit before TP1.
+            tp2=entry+(1.68*risk if side=="long" else -1.68*risk)
+            return self._signal(
+                side,entry,sl,tp2,"MA_CROSS",atr,
+                reason+" | SL pivot/fallback | TP1=1.22R TP2=1.68R shared risk plan",df5
+            )
         sl=float(df5.low.tail(n).min())-0.25*atr if side=="long" else float(df5.high.tail(n).max())+0.25*atr
         risk=abs(entry-sl); tp2=entry+(1.68*risk if side=="long" else -1.68*risk)
         return self._signal(side,entry,sl,tp2,engine,atr,reason+f" | shared SL structural | TP2=1.68R",df5)
