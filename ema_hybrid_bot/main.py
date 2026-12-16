@@ -171,23 +171,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     def __init__(self):
         super().__init__()
-        # Promote BeSight Improved to the production BeSight signal path.
-        # The inherited runtime continues to own sizing, orders, SL/TP execution,
-        # position state, and all shared risk controls.
-        from besight_improved_paper import BeSightImprovedStrategyMixin
-        base_strategy_class = type(self.strat)
-        improved_class = type(
-            "BeSightImprovedStrategy",
-            (BeSightImprovedStrategyMixin, base_strategy_class),
-            {},
-        )
-        self.strat = improved_class(self.cfg.strategy_config())
-        import sys
-        self.strat._base_module = sys.modules[base_strategy_class.__module__]
-        _LOG.info(
-            "[BESIGHT IMPROVED] ACTIVE | 1H=HMA16/32+slope+structure+RSI14 | "
-            "15M=Structure+EMA20+ADX14+CHOP14 >=60 | 5M=existing BeSight trigger"
-        )
+        # Keep the SMC_ICT + MA_CROSS router created by main_core.Bot.
+        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | SMC_ICT + MA_CROSS | BESIGHT/MTF_STACK DISABLED")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }
@@ -390,56 +375,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return await super()._manage(symbol, st)
 
     async def start(self):
-        problems = self.cfg.validate_live()
-        if problems:
-            raise RuntimeError("Cannot start: " + "; ".join(problems))
-        if not self.cfg.paper and not await self.client.ensure_hedge_mode():
-            raise RuntimeError("Could not confirm OKX hedge mode.")
-
-        balance = await self.client.fetch_balance_usdt()
-        _LOG.info(
-            "=== EMA HYBRID MULTI-ENGINE [%s] mode=MULTI engines=BESIGHT,MTF_STACK,MA_CROSS shared_risk=BeSight symbols=%s margin=$%.2f "
-            "leverage=x%d max_pos=%d balance=%.2f ===",
-            "PAPER" if self.cfg.paper else "LIVE",
-            self.cfg.symbols,
-            self.cfg.margin_per_position_usd,
-            self.cfg.leverage,
-            self.cfg.max_positions,
-            balance,
-        )
-
-        await self._reconcile_startup()
-        self._running = True
-
-        if self.tg.enabled:
-            asyncio.create_task(self._command_loop())
-            mode = "PAPER" if self.cfg.paper else "LIVE"
-            await self.tg.send_text(
-                f"📈 *EMA Hybrid Multi-Engine V1.2 | {mode}*\n"
-                "Engines: BESIGHT, MTF_STACK, MA_CROSS | Shared Risk: BeSight\n"
-                "Mode: MULTI\n"
-                f"Symbols: {', '.join(self.cfg.symbols)}\n"
-                f"Balance: {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f}/position "
-                f"| Leverage x{self.cfg.leverage} | Max {self.cfg.max_positions} positions\n\n"
-                "ENGINE 1 — BESIGHT IMPROVED (ACTIVE)\n"
-                "1H HMA16/32 + slope + Market Structure + RSI14>50/<50 | 15M Structure + EMA20 + ADX14 + CHOP14 (quality >=60) | 5M existing BeSight entry trigger\n"
-                "TP1 1.22R (70%) | SL to BE+0.15R | TP2 1.68R (30%)\n"
-                "ENGINE 2 — MTF STACK\n"
-                "4H close vs EMA200 | 1H ADX/DI + CHOP + RSI filter | 5M fresh EMA8/13 crossover\n"
-                "ENGINE 3 — MA CROSSOVER\n"
-                "Configurable SMA/EMA/WMA/RMA/VWMA | closed-candle cross | swing SL | Fixed/ATR TP1+TP2\n"
-                "SHARED RISK MANAGER\n"
-                "Common sizing, leverage, margin, position limits, execution and position protection\n"
-                "Crypto entries 24/7 | XAU/XAG/CL entries 24/5 | Open positions managed 24/7\n"
-                "Telegram: Engine ID + Entry + SL/TP levels + TP1/TP2/SL/BE alerts"
-            )
-
-        _LOG.info(
-            "EMA Hybrid Multi-Engine active: BESIGHT + MTF_STACK + MA_CROSS; shared risk=BeSight; "
-            "active BESIGHT_IMPROVED: 1H HMA16/32 + slope + structure + RSI14; "
-            "15M structure/EMA20/ADX/CHOP quality, 5M existing BeSight entry trigger; "
-            "MTF_STACK and MA_CROSS unchanged; shared Risk Manager and Execution unchanged"
-        )
+        _LOG.info("[EMA HYBRID ROUTER] startup | active=SMC_ICT,MA_CROSS | disabled=BESIGHT,MTF_STACK")
+        return await super().start()
 
 
 async def _main():
