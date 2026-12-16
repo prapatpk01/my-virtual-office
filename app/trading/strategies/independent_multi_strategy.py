@@ -130,11 +130,22 @@ class TrendStrategyModule(_Module):
             self.last_diagnostic = "REJECTED_15M_CONTEXT_NEUTRAL"
             return None
 
-        # 5M execution: evaluate only closed candles. Three independent entry
-        # paths avoid requiring a fresh EMA crossover after the move has begun.
+        # 5M execution: evaluate only closed candles. Four independent entry
+        # paths; WMA10/20 is a fresh cross trigger, not a replacement for the
+        # pullback/BOS/sweep alternatives.
         ema9, ema20 = self_ema(cl, 9), self_ema(cl, 20)
-        if not np.isfinite(ema9[-1]) or not np.isfinite(ema20[-1]):
-            self.last_diagnostic = "INVALID_5M_EMA"
+        def _wma(values, period):
+            out = np.full(len(values), np.nan, dtype=float)
+            weights = np.arange(1, period + 1, dtype=float)
+            denom = float(weights.sum())
+            for j in range(period - 1, len(values)):
+                window = np.asarray(values[j - period + 1:j + 1], dtype=float)
+                if np.all(np.isfinite(window)):
+                    out[j] = float(np.dot(window, weights) / denom)
+            return out
+        wma10, wma20 = _wma(cl, 10), _wma(cl, 20)
+        if not all(np.isfinite(x) for x in (ema9[-1], ema20[-1], wma10[-1], wma10[-2], wma20[-1], wma20[-2])):
+            self.last_diagnostic = "INVALID_5M_MOVING_AVERAGE"
             return None
         body = abs(cl[-1] - op[-1])
         candle_range = max(hi[-1] - lo[-1], 1e-12)
@@ -149,6 +160,7 @@ class TrendStrategyModule(_Module):
             bos_level = max(hi[-6:-2])
             bos_retest = cl[-2] > bos_level and lo[-1] <= bos_level + tol and cl[-1] > bos_level and bullish
             sweep_reclaim = lo[-1] < lookback_low and cl[-1] > lookback_low and bullish
+            wma_cross = wma10[-2] <= wma20[-2] and wma10[-1] > wma20[-1]
             chase = (cl[-1] - ema9[-1]) / atr5
         else:
             pullback_touch = any(hi[i] >= ema9[i] - 0.20 * atr5 or hi[i] >= ema20[i] - 0.10 * atr5
@@ -157,6 +169,7 @@ class TrendStrategyModule(_Module):
             bos_level = min(lo[-6:-2])
             bos_retest = cl[-2] < bos_level and hi[-1] >= bos_level - tol and cl[-1] < bos_level and bearish
             sweep_reclaim = hi[-1] > lookback_high and cl[-1] < lookback_high and bearish
+            wma_cross = wma10[-2] >= wma20[-2] and wma10[-1] < wma20[-1]
             chase = (ema9[-1] - cl[-1]) / atr5
 
         if body > 1.45 * atr5:
@@ -165,20 +178,21 @@ class TrendStrategyModule(_Module):
         if chase > 0.95:
             self.last_diagnostic = f"REJECTED_5M_CHASE_DISTANCE_ATR={chase:.2f}"
             return None
-        if not (pullback or bos_retest or sweep_reclaim):
-            self.last_diagnostic = "WAITING_PULLBACK_OR_BOS_RETEST_OR_SWEEP_RECLAIM"
+        if not (pullback or bos_retest or sweep_reclaim or wma_cross):
+            self.last_diagnostic = "WAITING_PULLBACK_OR_BOS_RETEST_OR_SWEEP_RECLAIM_OR_WMA_CROSS"
             return None
 
         triggers = [name for flag, name in (
             (pullback, "PULLBACK_RECLAIM"),
             (bos_retest, "MICRO_BOS_RETEST"),
             (sweep_reclaim, "LIQUIDITY_SWEEP_RECLAIM"),
+            (wma_cross, "WMA10_20_CROSS"),
         ) if flag]
         # Use the last confirmed 5m close for the candidate price/SL calculation,
         # not the live ticker sampled after the signal candle.
         trend_ctx = dict(ctx)
         trend_ctx["price"] = float(cl[-1])
-        confidence = 0.66 + 0.06 * int(pullback) + 0.07 * int(bos_retest) + 0.07 * int(sweep_reclaim)
+        confidence = 0.66 + 0.06 * int(pullback) + 0.07 * int(bos_retest) + 0.07 * int(sweep_reclaim) + 0.06 * int(wma_cross)
         confidence += 0.025 if aligned_structure and aligned_ema else 0.0
         confidence += min(0.035, gap_atr * 0.025)
         setup = "TREND_V2_" + "_".join(triggers)
@@ -197,12 +211,16 @@ class TrendStrategyModule(_Module):
                 "15m_quality": "STRUCTURE_AND_EMA" if aligned_structure and aligned_ema else "STRUCTURE" if aligned_structure else "EMA",
                 "5m_ema9": round(float(ema9[-1]), 8),
                 "5m_ema20": round(float(ema20[-1]), 8),
+                "5m_wma10": round(float(wma10[-1]), 8),
+                "5m_wma20": round(float(wma20[-1]), 8),
+                "5m_wma_cross": bool(wma_cross),
                 "5m_entry_close": round(float(cl[-1]), 8),
                 "5m_chase_atr": round(float(chase), 3),
                 "entry_checks": {
                     "pullback_reclaim": bool(pullback),
                     "micro_bos_retest": bool(bos_retest),
                     "liquidity_sweep_reclaim": bool(sweep_reclaim),
+                    "wma10_20_cross": bool(wma_cross),
                 },
                 "not_extended": True,
             },
