@@ -40,6 +40,12 @@ def _setup_key(trigger: str) -> str:
         return "C_BOLL_MACD_KDJ"
     if "EMA5M_CROSS_" in t:
         return "A_EMA_CROSS"
+    if t.startswith("MA_CROSS") or "MA_CROSS|" in t:
+        return "MA_CROSS"
+    if t.startswith("SMC_ICT") or "SMC_ICT|" in t:
+        return "SMC_ICT"
+    if t.startswith("MTF_STACK") or "MTF_STACK|" in t:
+        return "MTF_STACK"
     if "PULLBACK_" in t:
         return "B_PULLBACK_RECLAIM"
     return "UNKNOWN"
@@ -53,6 +59,9 @@ def _setup_label(trigger: str) -> str:
         "C_BOLL_MACD_KDJ": "C · BOLL+MACD+KDJ REVERSAL",
         "D_MA5_MA20": "D · MA5/MA20 TREND PULLBACK",
         "E_MACD_VOLUME": "E · MACD+VOLUME CONFIRM",
+        "MA_CROSS": "MA CROSSOVER",
+        "SMC_ICT": "SMC / ICT",
+        "MTF_STACK": "MTF STACK",
     }.get(_setup_key(trigger), "UNKNOWN")
 
 
@@ -429,7 +438,7 @@ class EntryAlertGuardMixin:
             f"{'🟢' if side == 'LONG' else '🔴'} {self._root(symbol)} {side} @ {entry:.8g}\n"
             f"Setup Engine: {setup}\n"
             f"Trigger: {trigger}\n"
-            f"EMA Hybrid BeSight V2.6 | 1H Bias · 15M Context · 5M Entry\n"
+            f"EMA Hybrid Multi-Engine | Shared Risk Manager\n"
             f"Initial SL: {initial_sl_text}\n"
             f"Active SL: {active_sl_text}\n"
             f"TP1: {tp1_text} | Close 70% | Status: {tp1_status}\n"
