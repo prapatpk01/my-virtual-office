@@ -1,4 +1,4 @@
-"""SMC/ICT, MTF_STACK and MA_CROSS engines sharing the common risk manager."""
+"""SMC/ICT and MA_CROSS engines sharing the common risk manager."""
 from __future__ import annotations
 import math
 import os
@@ -143,36 +143,8 @@ class MultiEngineRouter:
         return self._signal(side,entry,sl,tp2,engine,atr,reason+f" | shared SL structural | TP2=1.68R",df5)
 
     def status_text(self, df4h, df1h, df5):
-        """Read-only diagnostics for the two non-BeSight engines; never consumes cross keys."""
+        """Read-only diagnostics for the enabled MA_CROSS engine; never consumes cross keys."""
         out = []
-        # MTF_STACK diagnostics mirror _mtf gates without changing last_cross.
-        try:
-            if not all(self._closed(x, 60) for x in (df4h, df1h, df5)):
-                out.append("MTF_STACK=WAIT (need >=60 closed candles on 4H/1H/5M)")
-            else:
-                h4 = df4h.close.astype(float)
-                ema200 = float(self._ema(h4, 200).iloc[-1])
-                c4 = float(h4.iloc[-1])
-                side = "LONG" if c4 > ema200 else "SHORT" if c4 < ema200 else "NEUTRAL"
-                adx, pdi, mdi, chop, _ = self._adx_chop(df1h)
-                rsi = self._rsi(df1h.close)
-                rsima = rsi.rolling(14, min_periods=14).mean()
-                a, ch, rv, rm = [float(x.iloc[-1]) for x in (adx, chop, rsi, rsima)]
-                aligned = float(pdi.iloc[-1]) > float(mdi.iloc[-1]) if side == "LONG" else float(mdi.iloc[-1]) > float(pdi.iloc[-1])
-                r_ok = (rv > rm and 38 < rv < 72) if side == "LONG" else (rv < rm and 28 < rv < 62)
-                f, s = self._ema(df5.close, 8), self._ema(df5.close, 13)
-                cross = (f.iloc[-2] <= s.iloc[-2] and f.iloc[-1] > s.iloc[-1]) if side == "LONG" else (f.iloc[-2] >= s.iloc[-2] and f.iloc[-1] < s.iloc[-1]) if side == "SHORT" else False
-                failed = []
-                if side == "NEUTRAL": failed.append("4H EMA200")
-                if a < 18: failed.append("ADX<18")
-                if ch > 55: failed.append("CHOP>55")
-                if not aligned: failed.append("DI")
-                if not r_ok: failed.append("RSI")
-                if not cross: failed.append("no fresh 5M EMA8/13 cross")
-                out.append(f"MTF_STACK={side} | 4H close/EMA200={c4:.6g}/{ema200:.6g} | 1H ADX={a:.1f} DI={'+' if aligned else '-'} CHOP={ch:.1f} RSI={rv:.1f}/{rm:.1f} | 5M EMA8/13={'CROSS' if cross else 'WAIT'} | {'READY' if not failed else 'BLOCK: '+', '.join(failed)}")
-        except Exception as exc:
-            out.append(f"MTF_STACK=ERROR ({str(exc)[:90]})")
-
         # MA_CROSS: 5M EMA8/13 fresh cross plus non-directional 1H quality gate.
         try:
             fast, slow = self._ema(df5.close.astype(float), 8), self._ema(df5.close.astype(float), 13)
@@ -198,8 +170,8 @@ class MultiEngineRouter:
                 self.strategy.last_engine_status = {"selected": "SMC_ICT", "order_type": "LIMIT",
                     "poi": plan.poi, "trigger": plan.trigger}
                 return sig
-        for engine, fn in (("MTF_STACK", lambda: self._mtf(df4h, df1h, df5)),
-                           ("MA_CROSS", lambda: self._ma(df5))):
+        # MTF_STACK is intentionally disabled. Only SMC_ICT and MA_CROSS are routed.
+        for engine, fn in (("MA_CROSS", lambda: self._ma(df5)),):
             sig = fn()
             if sig is not None:
                 self.last_selected = engine
