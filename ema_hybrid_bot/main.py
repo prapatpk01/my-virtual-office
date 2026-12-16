@@ -105,25 +105,123 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     # Apply the FX 24/5 calendar only to commodity symbols. Crypto remains 24/7.
     COMMODITY_SESSION_ROOTS = {"XAU", "XAG", "CL"}
 
+    async def _command_loop(self):
+        """Poll Telegram and dispatch the command token, including /command@BotName."""
+        while self._running:
+            try:
+                updates = await self.tg.get_updates(self._tg_offset + 1)
+                for update in updates:
+                    self._tg_offset = max(self._tg_offset, int(update.get("update_id", 0)))
+                    msg = update.get("message") or update.get("edited_message") or {}
+                    raw = str(msg.get("text") or "").strip()
+                    if not raw.startswith("/"):
+                        continue
+                    command = raw.split(maxsplit=1)[0].split("@", 1)[0].lower()
+                    await self._handle_cmd(command)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                _LOG.exception("[TG COMMAND LOOP] %s", exc)
+                try:
+                    await self.tg.send_text("⚠️ Telegram command error: " + str(exc)[:180])
+                except Exception:
+                    pass
+                await asyncio.sleep(5)
+
     async def _handle_cmd(self, cmd):
-        """Refresh trade statistics from the configured source on demand."""
+        """Handle read-only operator commands; these never alter trading state."""
+        cmd = str(cmd or "").strip().lower().split("@", 1)[0]
+
+        if cmd in ("/help", "/start"):
+            await self.tg.send_text(
+                "🤖 EMA Hybrid — Telegram Commands\n"
+                "/help — แสดงคำสั่งทั้งหมด\n"
+                "/status — สถานะสัญลักษณ์และการสแกน\n"
+                "/positions — Position ที่บอทกำลังติดตาม\n"
+                "/balance — ยอด Balance USDT จาก OKX\n"
+                "/stats — สรุปผลเทรด\n"
+                "/restats — โหลดประวัติเทรดจากไฟล์ใหม่และคำนวณสถิติ (ไม่ลบข้อมูลเก่า)\n"
+                "/symbols — รายชื่อตลาดที่ติดตาม\n"
+                "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
+                "ทุกคำสั่งเป็นแบบอ่านข้อมูล ไม่ส่งคำสั่งเปิด/ปิด Position"
+            )
+            return
+
+        if cmd == "/status":
+            lines = ["🤖 EMA Hybrid — " + ("PAPER" if self.cfg.paper else "LIVE"),
+                     "Running: " + ("YES" if self._running else "NO")]
+            for symbol in self.cfg.symbols:
+                lines.append(symbol.split("/")[0] + " — " + self._view_line(symbol))
+            await self.tg.send_text("\n".join(lines))
+            return
+
+        if cmd == "/positions":
+            lines = ["📌 Tracked Positions"]
+            found = False
+            for symbol in self.cfg.symbols:
+                state = self.state.get(symbol) or {}
+                pos = state.get("pos") or {}
+                pending = state.get("pending") or {}
+                root = symbol.split("/")[0]
+                if pos:
+                    found = True
+                    lines.append(
+                        f"{root} {str(pos.get('side') or '?').upper()} | "
+                        f"Entry {float(pos.get('entry') or 0):.8g} | "
+                        f"SL {float(pos.get('sl') or 0):.8g} | "
+                        f"TP {float(pos.get('tp') or 0):.8g} | "
+                        f"TP1 {'DONE' if pos.get('tp1_done') else 'WAIT'}"
+                    )
+                elif pending:
+                    found = True
+                    lines.append(f"{root} LIMIT PENDING @ {float(pending.get('entry') or 0):.8g}")
+            if not found:
+                lines.append("ไม่มี Position หรือ Pending order ที่บอทกำลังติดตาม")
+            await self.tg.send_text("\n".join(lines))
+            return
+
+        if cmd == "/balance":
+            balance = await self.client.fetch_balance_usdt()
+            await self.tg.send_text(f"💰 OKX Balance: {balance:.2f} USDT")
+            return
+
+        if cmd == "/stats":
+            await self.tg.send_text(await self._build_stats_report())
+            return
+
         if cmd == "/restats":
+            # Read-only reload of append-only JSONL. Never truncate, rewrite, or delete history.
             if self.cfg.paper:
-                # Reload the PAPER journal from persistent storage before reporting.
-                self.ema_journal = self._load_ema_journal()
-                _LOG.info("[RESTATS] reloaded %d PAPER trades from %s", len(self.ema_journal), self._ema_journal_path)
+                previous_count = len(self.ema_journal)
+                refreshed = self._load_ema_journal()
+                self.ema_journal = refreshed
+                _LOG.info("[RESTATS] loaded=%d previous_memory=%d file=%s",
+                          len(refreshed), previous_count, self._ema_journal_path)
                 await self.tg.send_text(
-                    "🔄 *PAPER trade stats refreshed*\n"
-                    f"Journal records loaded: `{len(self.ema_journal)}`"
+                    "🔄 Trade journal reloaded\n"
+                    f"Records loaded: {len(refreshed)}\n"
+                    "ประวัติเทรดเก่าถูกเก็บไว้ทั้งหมด ไม่มีการลบหรือเขียนทับไฟล์"
                 )
             else:
-                await self.tg.send_text(
-                    "🔄 *Refreshing trade statistics*\n"
-                    "Source: OKX trade history (fresh query)."
-                )
-            report = await self._build_stats_report()
-            await self.tg.send_text(report)
+                await self.tg.send_text("🔄 Refreshing LIVE trade statistics from OKX trade history")
+            await self.tg.send_text(await self._build_stats_report())
             return
+
+        if cmd == "/symbols":
+            await self.tg.send_text("📋 Watched Symbols\n" + "\n".join("- " + s for s in self.cfg.symbols))
+            return
+
+        if cmd == "/mode":
+            await self.tg.send_text(
+                "⚙️ Runtime Configuration\n"
+                f"Mode: {'PAPER' if self.cfg.paper else 'LIVE'}\n"
+                f"Leverage: x{self.cfg.leverage}\n"
+                f"Margin/position: {self.cfg.margin_per_position_usd:.2f} USDT\n"
+                f"Max positions: {self.cfg.max_positions}\n"
+                "Engines: SMC_ICT + MA_CROSS"
+            )
+            return
+
         return await super()._handle_cmd(cmd)
 
     async def _look_for_entry(self, symbol: str, st: dict):
