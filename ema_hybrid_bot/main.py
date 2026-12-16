@@ -267,6 +267,20 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         pending_orders = sum(1 for state in self.state.values() if (state or {}).get("pending"))
         return open_positions + pending_orders
 
+    def _set_view_v3(self, symbol: str, df5, df15, df1h, df4h, daily=None, df1m=None):
+        """Render per-engine diagnostics for the currently enabled router."""
+        try:
+            px = float(df5["close"].iloc[-1]) if len(df5) else 0.0
+            status = self.strat.entry_status(
+                df4h, df1h, df15, df5, daily=daily, df1m=df1m
+            )
+            mode = "PAPER" if self.cfg.paper else "LIVE"
+            status = status.replace("Schedule=24/7 PAPER", f"Schedule={mode} | Crypto 24/7, commodities 24/5")
+            status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | Crypto 24/7, commodities 24/5")
+            self._view[symbol] = f"5M px={px:.6g} | {status}"
+        except Exception as exc:
+            self._view[symbol] = f"EMA Hybrid engine diagnostics error: {str(exc)[:140]}"
+
     async def _scan_active_engines(self, symbol: str, st: dict):
         if st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
             self._view[symbol] = "SMC_ICT LIMIT PENDING" if st.get("pending") else f"POSITION LIMIT {self.cfg.max_positions}"
@@ -276,7 +290,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if min(len(df5),len(df15),len(df1h),len(df4h)) < 60 or min(len(daily),len(df1m)) < 35:
             self._view[symbol] = f"WARMUP | 5M={len(df5)} 15M={len(df15)} 1H={len(df1h)} 4H={len(df4h)} D={len(daily)} 1M={len(df1m)}"
             return
-        self._set_view_v3(symbol,df5,df15,df1h,df4h)
+        self._set_view_v3(symbol,df5,df15,df1h,df4h,daily=daily,df1m=df1m)
         bar_key=df5.index[-1].isoformat()
         if st.get("last_bar")==bar_key: return
         st["last_bar"]=bar_key
