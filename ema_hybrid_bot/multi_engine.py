@@ -44,7 +44,15 @@ class MultiEngineRouter:
         return d is not None and len(d)>=minimum and {"open","high","low","close"}.issubset(d.columns)
 
     def _signal(self, side, entry, sl, tp2, tag, atr, reason, df5, score=0):
-        from strategy import EntrySignal, Trend, SetupType, Side
+        # Resolve signal types from this strategy instance: HMA may own sys.modules['strategy'].
+        import sys
+        strategy_module = sys.modules.get(type(self.strategy).__module__)
+        if strategy_module is None:
+            raise RuntimeError("EMA Hybrid strategy module is not registered")
+        EntrySignal = strategy_module.EntrySignal
+        Trend = strategy_module.Trend
+        SetupType = strategy_module.SetupType
+        Side = strategy_module.Side
         if entry<=0 or atr<=0 or (side=="long" and not (sl<entry<tp2)) or (side=="short" and not (tp2<entry<sl)):
             return None
         s=Side.LONG if side=="long" else Side.SHORT

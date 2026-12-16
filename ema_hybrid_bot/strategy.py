@@ -420,13 +420,12 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         return sig
 
     def entry_status(self, df4h, df1h, df15, df5):
-        bias=self._bias1h(df1h); trigger=self._trigger5(df5,bias.side)
-        context=self._context15(df15,bias.side) if bias.side is not None else None
         schedule="24/7 PAPER" if bool(getattr(self.cfg,"paper",False)) else "24/5 LIVE"
-        direction=bias.side.value if bias.side is not None else "NEUTRAL"
-        context_text=(f"{context.reason} | ENTRY {'PASS' if context.score>=self.CONTEXT_QUALITY_MIN and context.confirmed else 'BLOCK'}"
-                      if context else "15M Q=— (no 1H bias)")
-        return (f"EMA HYBRID SMC/ICT + MTF_STACK + MA_CROSS | 1H={direction} EMA5={bias.ema5:.6g}/EMA9={bias.ema9:.6g} "
-                f"RSI14={bias.rsi:.1f}/SMARSI14={bias.smarsi:.1f} | {trigger.reason} | {context_text} | "
-                f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
+        router = getattr(self, "_multi_engine_router", None)
+        if router is None:
+            from multi_engine import MultiEngineRouter
+            router = MultiEngineRouter(self)
+            self._multi_engine_router = router
+        diagnostics = router.status_text(df4h, df1h, df5)
+        return (f"EMA HYBRID SMC/ICT + MTF_STACK + MA_CROSS | {diagnostics} | "
                 f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}")
