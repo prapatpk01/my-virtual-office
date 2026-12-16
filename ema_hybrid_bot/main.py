@@ -140,7 +140,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — ยอด Balance USDT จาก OKX\n"
                 "/stats — สรุปผลเทรด\n"
-                "/restats — Reset ตัวเลขสถิติ เริ่มนับใหม่โดยเก็บประวัติเทรดเก่าไว้\n"
+                "/restats — ล้างประวัติ Trade Journal และรีเซ็ตสถิติทั้งหมด\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
                 "ทุกคำสั่งเป็นแบบอ่านข้อมูล ไม่ส่งคำสั่งเปิด/ปิด Position"
@@ -184,29 +184,34 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
 
         if cmd == "/restats":
-            # Reset the reporting baseline only. The append-only trade journal remains untouched.
+            # Destructive PAPER reset: clear the local trade journal and restart its stats window.
             if self.cfg.paper:
                 previous_count = len(self.ema_journal)
                 try:
                     reset_ms = self._reset_ema_stats()
-                    refreshed = self._load_ema_journal()
-                    self.ema_journal = refreshed
-                    _LOG.info("[RESTATS] reset_ms=%d loaded=%d previous_memory=%d file=%s",
-                              reset_ms, len(refreshed), previous_count, self._ema_journal_path)
+                    journal_path = self._ema_journal_path
+                    os.makedirs(os.path.dirname(journal_path) or ".", exist_ok=True)
+                    tmp_path = journal_path + ".reset.tmp"
+                    with open(tmp_path, "w", encoding="utf-8") as f:
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_path, journal_path)
+                    self.ema_journal = []
+                    _LOG.warning("[RESTATS] DESTRUCTIVE RESET reset_ms=%d deleted_records=%d file=%s", reset_ms, previous_count, journal_path)
                     await self.tg.send_text(
-                        "♻️ PAPER statistics reset successfully\n"
-                        "Stats window: เริ่มนับตั้งแต่ตอนนี้\n"
-                        f"Historical records preserved: {len(refreshed)}\n"
-                        "ไฟล์ Trade Journal ไม่ถูกลบ แก้ไข หรือล้างข้อมูล"
+                        "🧹 PAPER trade history and statistics cleared\\n"
+                        f"Deleted local journal records: {previous_count}\\n"
+                        "Stats: เริ่มนับใหม่จากศูนย์\\n"
+                        "หมายเหตุ: ลบเฉพาะไฟล์ Trade Journal ในบอท ไม่ได้ลบประวัติคำสั่งซื้อขายบน OKX"
                     )
                 except Exception as exc:
-                    _LOG.exception("[RESTATS] reset failed: %s", exc)
-                    await self.tg.send_text(f"❌ Reset stats failed: {str(exc)[:180]}")
+                    _LOG.exception("[RESTATS] clear failed: %s", exc)
+                    await self.tg.send_text(f"❌ Clear trade history failed: {str(exc)[:180]}")
                     return
             else:
                 await self.tg.send_text(
-                    "⚠️ /restats reset baseline is currently supported for PAPER journal stats only. "
-                    "LIVE stats are read from OKX history and were not changed."
+                    "⚠️ /restats ล้างได้เฉพาะ PAPER Trade Journal เท่านั้น\\n"
+                    "LIVE stats อ่านจากประวัติบน OKX จึงไม่ได้ลบหรือแก้ไขข้อมูลบน Exchange"
                 )
             await self.tg.send_text(await self._build_stats_report())
             return
