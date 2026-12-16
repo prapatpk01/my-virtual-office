@@ -156,7 +156,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
 
         if cmd == "/positions":
-            lines = ["📌 Tracked Positions"]
+            lines = ["📌 Position Health Monitor"]
             found = False
             for symbol in self.cfg.symbols:
                 state = self.state.get(symbol) or {}
@@ -165,19 +165,13 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 root = symbol.split("/")[0]
                 if pos:
                     found = True
-                    lines.append(
-                        f"{root} {str(pos.get('side') or '?').upper()} | "
-                        f"Entry {float(pos.get('entry') or 0):.8g} | "
-                        f"SL {float(pos.get('sl') or 0):.8g} | "
-                        f"TP {float(pos.get('tp') or 0):.8g} | "
-                        f"TP1 {'DONE' if pos.get('tp1_done') else 'WAIT'}"
-                    )
+                    lines.append(self._view.get(symbol) or f"{root} OPEN {str(pos.get('side') or '?').upper()} — monitor data pending")
                 elif pending:
                     found = True
-                    lines.append(f"{root} LIMIT PENDING @ {float(pending.get('entry') or 0):.8g}")
+                    lines.append(f"{root} LIMIT PENDING @ {float(pending.get('entry') or 0):.8g} | SL {float(pending.get('sl') or 0):.8g} | TP2 {float(pending.get('tp') or 0):.8g}")
             if not found:
                 lines.append("ไม่มี Position หรือ Pending order ที่บอทกำลังติดตาม")
-            await self.tg.send_text("\n".join(lines))
+            await self.tg.send_text("\n\n".join(lines))
             return
 
         if cmd == "/balance":
@@ -556,6 +550,101 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             )
         return blocked
 
+    @staticmethod
+    def _health_ema(df, span: int):
+        if df is None or len(df) < span + 2 or "close" not in df:
+            return None
+        try:
+            return float(df["close"].ewm(span=span, adjust=False).mean().iloc[-1])
+        except Exception:
+            return None
+
+    def _position_health_report(self, symbol: str, pos: dict, price: float,
+                                amount: float, frames: tuple) -> str:
+        """Read-only position/PnL/strategy-context monitor; never changes trade decisions."""
+        side = str(pos.get("side") or "").lower()
+        entry = float(pos.get("entry") or 0.0)
+        active_sl = float(pos.get("sl") or 0.0)
+        initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+        risk = float(pos.get("risk") or 0.0)
+        if risk <= 0 and entry > 0 and initial_sl > 0:
+            risk = abs(entry - initial_sl)
+        tp1 = float(pos.get("tp1_price") or 0.0)
+        if tp1 <= 0 and risk > 0:
+            tp1 = entry + self.TP1_R * risk if side == "long" else entry - self.TP1_R * risk
+        tp2 = float(pos.get("tp") or 0.0)
+        sign = 1.0 if side == "long" else -1.0
+        unrealized = (price - entry) * amount * sign if entry > 0 and price > 0 else 0.0
+        pnl_pct = ((price - entry) / entry * sign * 100.0) if entry > 0 and price > 0 else 0.0
+        margin = float(pos.get("margin_usd") or 0.0)
+        margin_roi = unrealized / margin * 100.0 if margin > 0 else 0.0
+        progress_r = sign * (price - entry) / risk if risk > 0 else 0.0
+        tp1_done = bool(pos.get("tp1_done"))
+        next_target = tp2 if tp1_done else tp1
+        next_name = "TP2" if tp1_done else "TP1"
+        target_gap = abs(next_target - price) / price * 100.0 if next_target > 0 and price > 0 else None
+
+        # Context score: closed-candle alignment only. This is a diagnostic,
+        # not an entry filter, stop adjustment, or automatic exit condition.
+        df5, df15, df1h, df4h = frames
+        checks = []
+        def add_check(df, fast, slow, weight, label):
+            a, b = self._health_ema(df, fast), self._health_ema(df, slow)
+            if a is None or b is None:
+                return
+            aligned = (a > b) if side == "long" else (a < b)
+            checks.append((weight, weight if aligned else 0, label, aligned))
+        add_check(df4h, 20, 50, 25, "4H")
+        add_check(df1h, 20, 50, 25, "1H")
+        ema15 = self._health_ema(df15, 20)
+        if ema15 is not None and len(df15):
+            aligned = float(df15["close"].iloc[-1]) > ema15 if side == "long" else float(df15["close"].iloc[-1]) < ema15
+            checks.append((20, 20 if aligned else 0, "15M", aligned))
+        add_check(df5, 8, 13, 20, "5M")
+        if df15 is not None and len(df15) >= 20:
+            delta = df15["close"].diff()
+            gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+            loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+            denom = float(loss.iloc[-1])
+            rsi = 100.0 if denom <= 1e-12 else 100.0 - (100.0 / (1.0 + float(gain.iloc[-1]) / denom))
+            aligned = rsi >= 50.0 if side == "long" else rsi <= 50.0
+            checks.append((10, 10 if aligned else 0, "RSI", aligned))
+        available = sum(item[0] for item in checks)
+        health = round(sum(item[1] for item in checks) / available * 100.0) if available else None
+        if health is None:
+            health_label = "N/A"
+        elif health >= 80:
+            health_label = "STRONG"
+        elif health >= 60:
+            health_label = "HEALTHY"
+        elif health >= 40:
+            health_label = "CAUTION"
+        else:
+            health_label = "WEAK"
+        alignment = ",".join(f"{name}:{'+' if ok else '-'}" for _, _, name, ok in checks) or "data unavailable"
+
+        tp1_state = "HIT" if tp1_done else "WAIT"
+        tp2_state = "WAIT" if tp2 > 0 else "NOT SET"
+        stop_label = "LOCK SL" if tp1_done else "INITIAL SL"
+        target_text = f"{next_name} in {target_gap:.2f}%" if target_gap is not None else f"{next_name} N/A"
+        engine = str(pos.get("strategy_id") or self._engine_from_record(pos))
+        return (
+            f"{symbol.split('/')[0]} OPEN {side.upper()} | Engine={engine} | "
+            f"Entry={entry:.8g} Mark={price:.8g} | "
+            f"uPnL={unrealized:+.4f} USDT ({pnl_pct:+.2f}% price, {margin_roi:+.2f}% margin ROI) "
+            f"[gross, excl. fees/funding] | R={progress_r:+.2f} | "
+            f"{stop_label}={active_sl:.8g} | TP1={tp1:.8g} {tp1_state} | "
+            f"TP2={tp2:.8g} {tp2_state} | Next={target_text} | "
+            f"Size={amount:.8g} | HEALTH={health_label} {health if health is not None else '—'}/100 "
+            f"[{alignment}]"
+        )
+
+    def _view_line(self, symbol: str):
+        state = self.state.get(symbol) or {}
+        if state.get("pos"):
+            return self._view.get(symbol) or f"{symbol.split('/')[0]} OPEN — position monitor warming up"
+        return super()._view_line(symbol)
+
     async def _manage(self, symbol: str, st: dict):
         if st.get("pending"):
             await self._manage_pending(symbol, st)
@@ -564,7 +653,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         side_txt = str(pos.get("side") or "").lower()
         if side_txt in {"long", "short"}:
             try:
-                df5, df15, _df1h, _df4h = await self._entry_frames(symbol)
+                df5, df15, df1h, df4h = await self._entry_frames(symbol)
                 side = besight_strategy.Side.LONG if side_txt == "long" else besight_strategy.Side.SHORT
                 guard = analyze_spike_reversal(df15, df5, side_txt)
                 warning, detail = bool(guard["confirmed"]), str(guard["detail"])
@@ -592,6 +681,18 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     self._save_state()
             except Exception as exc:
                 _LOG.warning("[%s] standalone spike-reversal guard unavailable: %s", symbol, exc)
+        # Keep the monitor separate from the execution rules: it only reads the
+        # current quote, tracked risk levels and closed-candle context.
+        try:
+            monitor = self._position_health_report(
+                symbol, pos, float((await self.client.fetch_ticker(symbol) or {}).get("last") or 0.0),
+                float(await self.client.fetch_position_amount(symbol, side_txt)),
+                (df5, df15, df1h, df4h),
+            )
+            self._view[symbol] = monitor
+            _LOG.info("[POSITION HEALTH] %s", monitor)
+        except Exception as exc:
+            _LOG.warning("[%s] position health monitor unavailable: %s", symbol, exc)
         return await super()._manage(symbol, st)
 
     async def start(self):
