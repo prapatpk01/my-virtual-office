@@ -72,13 +72,27 @@ class ExchangeClient:
         self._paper_positions: dict[str, dict] = {}
         self._paper_orders: dict[str, dict] = {}
 
-        self._exchange = ccxt.okx({
+        self._exchange_config = {
             "apiKey": api_key,
             "secret": api_secret,
             "password": passphrase,
             "enableRateLimit": True,
             "options": {"defaultType": "swap"},
-        })
+        }
+        self._exchange = ccxt.okx(dict(self._exchange_config))
+        self._reconnect_lock = asyncio.Lock()
+
+    async def reconnect(self):
+        """Replace a closed CCXT async client; Exchange.open() is not awaitable."""
+        async with self._reconnect_lock:
+            old = self._exchange
+            session = getattr(old, "session", None)
+            if session is not None and not getattr(session, "closed", False):
+                return
+            self._exchange = ccxt.okx(dict(self._exchange_config))
+            self._leverage_set.clear()
+            self._hedge_confirmed = False
+            logger.warning("[OKX] replaced closed CCXT client with a fresh async instance")
 
     async def close(self):
         try:
@@ -186,6 +200,10 @@ class ExchangeClient:
                 return await self._exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
             except Exception as e:
                 last_err = e
+                closed = "instance was closed by the user" in str(e).lower() or "session is closed" in str(e).lower()
+                if closed and attempt == 0:
+                    await self.reconnect()
+                    continue
                 if attempt == 0:
                     logger.warning("[DATA] fetch_ohlcv %s %s attempt 1 failed, retrying: %s",
                                   symbol, timeframe, e)
@@ -194,10 +212,15 @@ class ExchangeClient:
         raise last_err
 
     async def fetch_ticker(self, symbol: str) -> dict:
-        if self.paper:
-            # Paper mode still needs a live price reference — always hit the real ticker.
-            pass
-        return await self._exchange.fetch_ticker(symbol)
+        # Paper mode still needs a live price reference — always hit the real ticker.
+        try:
+            return await self._exchange.fetch_ticker(symbol)
+        except Exception as exc:
+            closed = "instance was closed by the user" in str(exc).lower() or "session is closed" in str(exc).lower()
+            if not closed:
+                raise
+            await self.reconnect()
+            return await self._exchange.fetch_ticker(symbol)
 
     async def fetch_balance_usdt(self) -> float:
         if self.paper:
