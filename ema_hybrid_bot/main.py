@@ -170,8 +170,13 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def _smc_frames(self, symbol: str):
         return await asyncio.gather(self._frame(symbol, "1d", 1440, 260), self._frame(symbol, "1m", 1, 240))
 
+    def _active_slot_count(self) -> int:
+        open_positions = self.open_position_count()
+        pending_orders = sum(1 for state in self.state.values() if (state or {}).get("pending"))
+        return open_positions + pending_orders
+
     async def _scan_active_engines(self, symbol: str, st: dict):
-        if st.get("pending") or self.open_position_count() >= self.cfg.max_positions:
+        if st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
             self._view[symbol] = "SMC_ICT LIMIT PENDING" if st.get("pending") else f"POSITION LIMIT {self.cfg.max_positions}"
             return
         df5, df15, df1h, df4h = await self._entry_frames(symbol)
