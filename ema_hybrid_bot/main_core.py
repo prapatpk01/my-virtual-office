@@ -113,6 +113,20 @@ def _ema_runtime_text(text: str) -> str:
     for old, new in replacements:
         text = text.replace(old, new)
 
+    # Do not infer an open-position engine from unrelated text elsewhere in
+    # reports (e.g. the BY ENGINE table contains the literal "SMC_ICT").
+    # Stats/recovery summaries already label each position from its own trigger.
+    upper = text.upper()
+    is_report = any(marker in upper for marker in (
+        "EMA HYBRID ADVANCED STATS",
+        "PAPER TRADE STATS REFRESHED",
+        "OVERALL —",
+        "BY ENGINE —",
+        "BY SYMBOL —",
+    ))
+    if is_report:
+        return text
+
     setup_label = _setup_label_from_text(text)
     if setup_label and "Setup Engine:" not in text:
         lines = text.splitlines()
