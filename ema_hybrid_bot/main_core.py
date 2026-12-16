@@ -56,6 +56,10 @@ def _ohlcv_to_df(raw):
 
 def _setup_key_from_trigger(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "SMC_ICT" in t:
+        return "SMC_ICT"
+    if "MA_CROSS" in t:
+        return "MA_CROSS"
     if "BESIGHT_DYN_EARLY_" in t:
         return "D_DYNAMIC_EARLY"
     if "BESIGHT_A_CROSS_" in t:
@@ -69,6 +73,8 @@ def _setup_key_from_trigger(trigger: str) -> str:
 def _setup_label_from_trigger(trigger: str) -> str:
     key = _setup_key_from_trigger(trigger)
     return {
+        "SMC_ICT": "SMC/ICT LIMIT ENTRY",
+        "MA_CROSS": "MA CROSSOVER",
         "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY",
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
         "B_EMA13_RECLAIM": "B · EMA13 RECLAIM",
@@ -79,6 +85,10 @@ def _setup_label_from_trigger(trigger: str) -> str:
 
 def _setup_label_from_text(text: str) -> str | None:
     upper = str(text or "").upper()
+    if "SMC_ICT" in upper:
+        return "SMC/ICT LIMIT ENTRY"
+    if "MA_CROSS" in upper:
+        return "MA CROSSOVER"
     if "BESIGHT_DYN_EARLY_" in upper:
         return "D · DYNAMIC EARLY"
     if "BESIGHT_A_CROSS_" in upper or "EMA5M_CROSS_" in upper:
