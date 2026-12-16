@@ -86,13 +86,14 @@ class ExchangeClient:
         """Replace a closed CCXT async client; Exchange.open() is not awaitable."""
         async with self._reconnect_lock:
             old = self._exchange
-            session = getattr(old, "session", None)
-            if session is not None and not getattr(session, "closed", False):
-                return
+            try:
+                await old.close()
+            except Exception:
+                pass
             self._exchange = ccxt.okx(dict(self._exchange_config))
             self._leverage_set.clear()
             self._hedge_confirmed = False
-            logger.warning("[OKX] replaced closed CCXT client with a fresh async instance")
+            logger.warning("[OKX] replaced stale/closed CCXT client with a fresh async instance")
 
     async def close(self):
         try:
@@ -200,7 +201,7 @@ class ExchangeClient:
                 return await self._exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
             except Exception as e:
                 last_err = e
-                closed = "instance was closed by the user" in str(e).lower() or "session is closed" in str(e).lower()
+                closed = any(tag in str(e).lower() for tag in ("instance was closed by the user", "session is closed", "connector is closed"))
                 if closed and attempt == 0:
                     await self.reconnect()
                     continue
@@ -216,7 +217,7 @@ class ExchangeClient:
         try:
             return await self._exchange.fetch_ticker(symbol)
         except Exception as exc:
-            closed = "instance was closed by the user" in str(exc).lower() or "session is closed" in str(exc).lower()
+            closed = any(tag in str(exc).lower() for tag in ("instance was closed by the user", "session is closed", "connector is closed"))
             if not closed:
                 raise
             await self.reconnect()
