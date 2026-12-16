@@ -151,8 +151,20 @@ class MultiEngineRouter:
             side = "LONG" if fast.iloc[-2] <= slow.iloc[-2] and fast.iloc[-1] > slow.iloc[-1] else "SHORT" if fast.iloc[-2] >= slow.iloc[-2] and fast.iloc[-1] < slow.iloc[-1] else "NEUTRAL"
             adx, _, _, chop, _ = self._adx_chop(df1h, 14)
             a, ch = float(adx.iloc[-1]), float(chop.iloc[-1])
-            passed = a > 18 and ch < 58
-            out.append(f"MA_CROSS={side} | 5M EMA8/13={'FRESH CROSS' if side != 'NEUTRAL' else 'WAIT'} | 1H ADX={a:.1f} CHOP={ch:.1f} | {'READY' if side != 'NEUTRAL' and passed else 'WAIT/BLOCK'}")
+            adx_ok = a > 18
+            chop_ok = ch < 58
+            passed = adx_ok and chop_ok
+            cross_state = "FRESH CROSS" if side != "NEUTRAL" else "WAIT"
+            quality_state = "PASS" if passed else (
+                f"BLOCK: ADX {a:.1f} <= 18" if not adx_ok else f"BLOCK: CHOP {ch:.1f} >= 58"
+            )
+            entry_state = "READY" if side != "NEUTRAL" and passed else "NO ENTRY"
+            out.append(
+                f"MA_CROSS side={side} | 5M EMA8/13={cross_state} | "
+                f"1H ADX={a:.1f} ({'PASS' if adx_ok else 'BLOCK'}) "
+                f"CHOP={ch:.1f} ({'PASS' if chop_ok else 'BLOCK: must be <58'}) | "
+                f"QUALITY={quality_state} | {entry_state}"
+            )
         except Exception as exc:
             out.append(f"MA_CROSS=ERROR ({str(exc)[:90]})")
         return " | ".join(out)
