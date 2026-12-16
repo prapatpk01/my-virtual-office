@@ -137,7 +137,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "🤖 EMA Hybrid — Telegram Commands\n"
                 "/help — แสดงคำสั่งทั้งหมด\n"
                 "/status — สถานะสัญลักษณ์และการสแกน\n"
-                "/positions — Position ที่บอทกำลังติดตาม\n"
+                "/positions — Position + PnL + TP + Health score\n"
                 "/balance — ยอด Balance USDT จาก OKX\n"
                 "/stats — สรุปผลเทรด\n"
                 "/restats — โหลดประวัติเทรดจากไฟล์ใหม่และคำนวณสถิติ (ไม่ลบข้อมูลเก่า)\n"
@@ -623,8 +623,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             health_label = "WEAK"
         alignment = ",".join(f"{name}:{'+' if ok else '-'}" for _, _, name, ok in checks) or "data unavailable"
 
-        tp1_state = "HIT" if tp1_done else "WAIT"
-        tp2_state = "WAIT" if tp2 > 0 else "NOT SET"
+        tp1_touched = tp1 > 0 and (price >= tp1 if side == "long" else price <= tp1)
+        tp2_touched = tp2 > 0 and (price >= tp2 if side == "long" else price <= tp2)
+        tp1_state = "HIT" if tp1_done else ("TOUCHED / MANAGING" if tp1_touched else "WAIT")
+        tp2_state = "TOUCHED" if tp2_touched else ("WAIT" if tp2 > 0 else "NOT SET")
         stop_label = "LOCK SL" if tp1_done else "INITIAL SL"
         target_text = f"{next_name} in {target_gap:.2f}%" if target_gap is not None else f"{next_name} N/A"
         engine = str(pos.get("strategy_id") or self._engine_from_record(pos))
@@ -651,9 +653,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
         pos = st.get("pos") or {}
         side_txt = str(pos.get("side") or "").lower()
+        health_frames = (None, None, None, None)
         if side_txt in {"long", "short"}:
             try:
                 df5, df15, df1h, df4h = await self._entry_frames(symbol)
+                health_frames = (df5, df15, df1h, df4h)
                 side = besight_strategy.Side.LONG if side_txt == "long" else besight_strategy.Side.SHORT
                 guard = analyze_spike_reversal(df15, df5, side_txt)
                 warning, detail = bool(guard["confirmed"]), str(guard["detail"])
@@ -681,19 +685,23 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     self._save_state()
             except Exception as exc:
                 _LOG.warning("[%s] standalone spike-reversal guard unavailable: %s", symbol, exc)
-        # Keep the monitor separate from the execution rules: it only reads the
-        # current quote, tracked risk levels and closed-candle context.
-        try:
-            monitor = self._position_health_report(
-                symbol, pos, float((await self.client.fetch_ticker(symbol) or {}).get("last") or 0.0),
-                float(await self.client.fetch_position_amount(symbol, side_txt)),
-                (df5, df15, df1h, df4h),
-            )
-            self._view[symbol] = monitor
-            _LOG.info("[POSITION HEALTH] %s", monitor)
-        except Exception as exc:
-            _LOG.warning("[%s] position health monitor unavailable: %s", symbol, exc)
-        return await super()._manage(symbol, st)
+        # Let the existing position manager process TP/SL first, then report
+        # the refreshed state. The health score is diagnostic only.
+        result = await super()._manage(symbol, st)
+        refreshed_pos = st.get("pos") or {}
+        if refreshed_pos and side_txt in {"long", "short"}:
+            try:
+                ticker = await self.client.fetch_ticker(symbol)
+                price = float((ticker or {}).get("last") or 0.0)
+                amount = float(await self.client.fetch_position_amount(symbol, side_txt))
+                if price > 0 and amount > 0:
+                    monitor = self._position_health_report(
+                        symbol, refreshed_pos, price, amount, health_frames
+                    )
+                    self._view[symbol] = monitor
+            except Exception as exc:
+                _LOG.warning("[%s] position health monitor unavailable: %s", symbol, exc)
+        return result
 
     async def start(self):
         _LOG.info("[EMA HYBRID ROUTER] startup | active=SMC_ICT,MA_CROSS | disabled=BESIGHT,MTF_STACK")
