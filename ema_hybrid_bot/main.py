@@ -199,9 +199,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     self.ema_journal = []
                     _LOG.warning("[RESTATS] DESTRUCTIVE RESET reset_ms=%d deleted_records=%d file=%s", reset_ms, previous_count, journal_path)
                     await self.tg.send_text(
-                        "🧹 PAPER trade history and statistics cleared\\n"
-                        f"Deleted local journal records: {previous_count}\\n"
-                        "Stats: เริ่มนับใหม่จากศูนย์\\n"
+                        "🧹 PAPER trade history and statistics cleared\n"
+                        f"Deleted local journal records: {previous_count}\n"
+                        "Stats: เริ่มนับใหม่จากศูนย์\n"
                         "หมายเหตุ: ลบเฉพาะไฟล์ Trade Journal ในบอท ไม่ได้ลบประวัติคำสั่งซื้อขายบน OKX"
                     )
                 except Exception as exc:
@@ -210,7 +210,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     return
             else:
                 await self.tg.send_text(
-                    "⚠️ /restats ล้างได้เฉพาะ PAPER Trade Journal เท่านั้น\\n"
+                    "⚠️ /restats ล้างได้เฉพาะ PAPER Trade Journal เท่านั้น\n"
                     "LIVE stats อ่านจากประวัติบน OKX จึงไม่ได้ลบหรือแก้ไขข้อมูลบน Exchange"
                 )
             await self.tg.send_text(await self._build_stats_report())
