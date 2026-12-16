@@ -419,13 +419,14 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         self.last_engine_status = {"selected": router.last_selected}
         return sig
 
-    def entry_status(self, df4h, df1h, df15, df5):
+    def entry_status(self, df4h, df1h, df15, df5, daily=None, df1m=None):
         schedule="24/7 PAPER" if bool(getattr(self.cfg,"paper",False)) else "24/5 LIVE"
         router = getattr(self, "_multi_engine_router", None)
         if router is None:
             from multi_engine import MultiEngineRouter
             router = MultiEngineRouter(self)
             self._multi_engine_router = router
-        diagnostics = router.status_text(df4h, df1h, df5)
-        return (f"EMA HYBRID ENGINES: SMC_ICT + MA_CROSS (BESIGHT/MTF_STACK DISABLED) | {diagnostics} | "
-                f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}")
+        diagnostics = router.status_text(df4h, df1h, df5, daily=daily, df15=df15, df1m=df1m)
+        return (f"ENGINE MONITOR | {diagnostics} | "
+                f"SHARED RISK: TP1=1.22R trim70% BE+0.15R | "
+                f"SMC_ICT TP2=1.68R | MA_CROSS TP2=CONFIGURED | Schedule={schedule}")
