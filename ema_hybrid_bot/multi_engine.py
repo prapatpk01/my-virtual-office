@@ -1,14 +1,17 @@
-"""Concurrent entry signal engines sharing the BeSight execution/risk manager."""
+"""SMC/ICT, MTF_STACK and MA_CROSS engines sharing the common risk manager."""
 from __future__ import annotations
 import math
 import os
 import pandas as pd
 
 class MultiEngineRouter:
-    def __init__(self, besight):
-        self.besight = besight
+    def __init__(self, strategy):
+        self.strategy = strategy
+        self.besight = strategy
         self.last_cross = {}
         self.last_selected = None
+        from smc_ict import SMCICTPlanner
+        self.smc = SMCICTPlanner()
 
 
     @staticmethod
@@ -62,7 +65,7 @@ class MultiEngineRouter:
         a=float(adx.iloc[-1]); ch=float(chop.iloc[-1]); rv=float(rsi.iloc[-1]); rm=float(rsima.iloc[-1])
         if not all(pd.notna(x) for x in (a,ch,rv,rm)): return None
         aligned=(float(pdi.iloc[-1])>float(mdi.iloc[-1])) if side=="long" else (float(mdi.iloc[-1])>float(pdi.iloc[-1]))
-        r_ok=(rv>rm and 40<rv<72) if side=="long" else (rv<rm and 28<rv<60)
+        r_ok=(rv>rm and 38<rv<72) if side=="long" else (rv<rm and 28<rv<62)
         if a<18 or ch>55 or not aligned or not r_ok: return None
         f,s=self._ema(df5.close,8),self._ema(df5.close,13)
         cross=(f.iloc[-2]<=s.iloc[-2] and f.iloc[-1]>s.iloc[-1]) if side=="long" else (f.iloc[-2]>=s.iloc[-2] and f.iloc[-1]<s.iloc[-1])
@@ -154,7 +157,7 @@ class MultiEngineRouter:
                 rsima = rsi.rolling(14, min_periods=14).mean()
                 a, ch, rv, rm = [float(x.iloc[-1]) for x in (adx, chop, rsi, rsima)]
                 aligned = float(pdi.iloc[-1]) > float(mdi.iloc[-1]) if side == "LONG" else float(mdi.iloc[-1]) > float(pdi.iloc[-1])
-                r_ok = (rv > rm and 40 < rv < 72) if side == "LONG" else (rv < rm and 28 < rv < 60)
+                r_ok = (rv > rm and 38 < rv < 72) if side == "LONG" else (rv < rm and 28 < rv < 62)
                 f, s = self._ema(df5.close, 8), self._ema(df5.close, 13)
                 cross = (f.iloc[-2] <= s.iloc[-2] and f.iloc[-1] > s.iloc[-1]) if side == "LONG" else (f.iloc[-2] >= s.iloc[-2] and f.iloc[-1] < s.iloc[-1]) if side == "SHORT" else False
                 failed = []
@@ -204,19 +207,24 @@ class MultiEngineRouter:
             out.append(f"MA_CROSS=ERROR ({str(exc)[:90]})")
         return " | ".join(out)
 
-    def generate(self, df4h, df1h, df15, df5):
-        self._df1h=df1h
+    def generate(self, df4h, df1h, df15, df5, daily=None, df1m=None):
+        self._df1h = df1h
         self.last_selected = None
-        self.besight.last_engine_status = {"selected": None}
-        for engine in ("BESIGHT","MTF_STACK","MA_CROSS"):
-            if engine=="BESIGHT":
-                sig=self.besight._generate_besight_entry(df4h,df1h,df15,df5,False)
-            elif engine=="MTF_STACK":
-                sig=self._mtf(df4h,df1h,df5)
-            else:
-                sig=self._ma(df5)
+        self.strategy.last_engine_status = {"selected": None}
+        plan = self.smc.build(daily, df4h, df1h, df15, df5, df1m) if daily is not None else None
+        if plan is not None:
+            sig = self._signal(plan.side, plan.entry, plan.stop, plan.target, "SMC_ICT",
+                plan.atr, f"{plan.reason}|POI={plan.poi}|BIAS={plan.bias}", df5)
+            if sig is not None:
+                self.last_selected = "SMC_ICT"
+                self.strategy.last_engine_status = {"selected": "SMC_ICT", "order_type": "LIMIT",
+                    "poi": plan.poi, "trigger": plan.trigger}
+                return sig
+        for engine, fn in (("MTF_STACK", lambda: self._mtf(df4h, df1h, df5)),
+                           ("MA_CROSS", lambda: self._ma(df5))):
+            sig = fn()
             if sig is not None:
                 self.last_selected = engine
-                self.besight.last_engine_status = {"selected": engine}
+                self.strategy.last_engine_status = {"selected": engine, "order_type": "MARKET"}
                 return sig
         return None

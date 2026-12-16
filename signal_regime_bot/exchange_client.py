@@ -70,6 +70,7 @@ class ExchangeClient:
         self._hedge_confirmed = False
         self._paper_balance: dict[str, float] = {"USDT": 10_000.0}
         self._paper_positions: dict[str, dict] = {}
+        self._paper_orders: dict[str, dict] = {}
 
         self._exchange = ccxt.okx({
             "apiKey": api_key,
@@ -351,6 +352,77 @@ class ExchangeClient:
         return sl_price, tp_price
 
     # ── Orders ───────────────────────────────────────────────────────────────
+
+    async def create_limit_order(self, symbol: str, side: str, amount: float,
+                                pos_side: str, price: float,
+                                tp_price: Optional[float] = None,
+                                sl_price: Optional[float] = None) -> OrderResult:
+        """Place a true resting limit order. Never fall back to market execution."""
+        if price <= 0 or side not in ("buy", "sell") or pos_side not in ("long", "short"):
+            raise ValueError("Invalid limit order parameters")
+        contracts, effective_base = await self.quantize_amount(symbol, amount)
+        if contracts <= 0:
+            raise ValueError(f"Limit size below one OKX lot for {symbol}")
+        if self.paper:
+            oid = str(uuid.uuid4())
+            self._paper_orders[oid] = {"id": oid, "symbol": symbol, "side": side,
+                "posSide": pos_side, "amount": effective_base, "contracts": contracts,
+                "price": float(price), "status": "open", "filled": 0.0, "average": 0.0,
+                "tp": tp_price, "sl": sl_price}
+            return OrderResult(oid, symbol, side, 0.0, float(price), "open")
+        await self._ensure_leverage(symbol)
+        params = {"tdMode": self._margin_mode, "posSide": pos_side}
+        if tp_price or sl_price:
+            algo = {}
+            if tp_price:
+                algo.update({"tpTriggerPx": str(round(tp_price, 8)), "tpOrdPx": "-1",
+                             "tpTriggerPxType": "last"})
+            if sl_price:
+                algo.update({"slTriggerPx": str(round(sl_price, 8)), "slOrdPx": "-1",
+                             "slTriggerPxType": "last"})
+            params["attachAlgoOrds"] = [algo]
+        raw = await self._exchange.create_order(symbol, "limit", side, float(contracts),
+                                                 float(price), params=params)
+        return OrderResult(str(raw.get("id") or ""), symbol, side, 0.0,
+                           float(price), str(raw.get("status") or "open"))
+
+    async def fetch_order(self, order_id: str, symbol: str) -> dict:
+        if self.paper:
+            order = self._paper_orders.get(str(order_id))
+            if not order:
+                raise ValueError(f"Unknown PAPER order {order_id}")
+            if order["status"] == "open":
+                last = float((await self.fetch_ticker(symbol))["last"])
+                touched = last <= order["price"] if order["side"] == "buy" else last >= order["price"]
+                if touched:
+                    _, base_amount = await self.quantize_amount(symbol, order["amount"])
+                    fill_price = float(order["price"])
+                    key = f"{symbol}||{order['posSide']}"
+                    fee = base_amount * fill_price * self._fee_rate
+                    self._paper_balance["USDT"] = self._paper_balance.get("USDT", 0.0) - fee
+                    existing = self._paper_positions.get(key)
+                    if existing:
+                        old = float(existing["amount"])
+                        total = old + base_amount
+                        existing["entry"] = (old * float(existing["entry"]) + base_amount * fill_price) / total
+                        existing["amount"] = total
+                    else:
+                        self._paper_positions[key] = {"entry": fill_price, "amount": base_amount,
+                            "tp": order.get("tp"), "sl": order.get("sl")}
+                    order.update({"status": "closed", "filled": base_amount,
+                                  "average": fill_price, "fee": fee})
+            return dict(order)
+        return await self._exchange.fetch_order(str(order_id), symbol)
+
+    async def cancel_order(self, order_id: str, symbol: str) -> dict:
+        if self.paper:
+            order = self._paper_orders.get(str(order_id))
+            if not order:
+                return {"id": str(order_id), "status": "canceled"}
+            if order["status"] == "open":
+                order["status"] = "canceled"
+            return dict(order)
+        return await self._exchange.cancel_order(str(order_id), symbol)
 
     async def create_order(self, symbol: str, side: str, amount: float,
                            pos_side: str, tp_price: Optional[float] = None,

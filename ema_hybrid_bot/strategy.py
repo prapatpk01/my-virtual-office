@@ -1,4 +1,4 @@
-"""EMA Hybrid BeSight V2.6 strategy.
+"""EMA Hybrid SMC/ICT + MTF_STACK + MA_CROSS strategy.
 
 1H direction: EMA5/EMA9 + RSI14 versus SMARSI14.
 5M entry: dynamic early trigger (RSI/EMA/MACD/Micro Structure/Candle) in the 1H bias direction.
@@ -402,20 +402,20 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         return EntrySignal(trigger.side,entry,sl,tp2,trend,bias.rsi,context.adx,context.chop,
             SetupType.PULLBACK,f"{trigger.trigger}|TP2_1_68R",room_pct,atr,structure_px,reason)
 
-    def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False):
+    def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False, daily=None, df1m=None):
         """Route enabled engines; shared runtime owns sizing, execution and position risk."""
         if has_open_position or not self._entry_schedule_open():
             return None
         mode = os.getenv("STRATEGY_MODE", "multi").strip().lower()
         if mode != "multi":
-            self.last_engine_status = {"selected": "BESIGHT"}
-            return self._generate_besight_entry(df4h, df1h, df15, df5, has_open_position)
+            self.last_engine_status = {"selected": None, "blocked": "BeSight replaced; set STRATEGY_MODE=multi"}
+            return None
         from multi_engine import MultiEngineRouter
         router = getattr(self, "_multi_engine_router", None)
         if router is None:
             router = MultiEngineRouter(self)
             self._multi_engine_router = router
-        sig = router.generate(df4h, df1h, df15, df5)
+        sig = router.generate(df4h, df1h, df15, df5, daily=daily, df1m=df1m)
         self.last_engine_status = {"selected": router.last_selected}
         return sig
 
@@ -426,7 +426,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         direction=bias.side.value if bias.side is not None else "NEUTRAL"
         context_text=(f"{context.reason} | ENTRY {'PASS' if context.score>=self.CONTEXT_QUALITY_MIN and context.confirmed else 'BLOCK'}"
                       if context else "15M Q=— (no 1H bias)")
-        return (f"EMA HYBRID BESIGHT V2.6 | 1H={direction} EMA5={bias.ema5:.6g}/EMA9={bias.ema9:.6g} "
+        return (f"EMA HYBRID SMC/ICT + MTF_STACK + MA_CROSS | 1H={direction} EMA5={bias.ema5:.6g}/EMA9={bias.ema9:.6g} "
                 f"RSI14={bias.rsi:.1f}/SMARSI14={bias.smarsi:.1f} | {trigger.reason} | {context_text} | "
                 f"SL {self.SL_MIN_PCT*100:.2f}-{self.SL_MAX_PCT*100:.2f}% "
                 f"TP1=1.22R trim70% BE+0.15R TP2=1.68R | Schedule={schedule}")

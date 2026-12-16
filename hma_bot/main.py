@@ -165,7 +165,9 @@ class Bot:
 
     async def _process(self, symbol):
         st = self._sym_state(symbol)
-        if st.get("pos"):
+        if st.get("pending"):
+            await self._manage_pending(symbol, st)
+        elif st.get("pos"):
             await self._manage(symbol, st)
         else:
             await self._look_for_entry(symbol, st)
