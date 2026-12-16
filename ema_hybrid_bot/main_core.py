@@ -149,6 +149,8 @@ class Bot(base.Bot):
     def _engine_from_record(record: dict) -> str:
         """Resolve engine attribution from immutable entry trigger before optional metadata."""
         trigger = str(record.get("trigger") or "").upper()
+        if trigger.startswith("SMC_ICT") or "SMC_ICT|" in trigger:
+            return "SMC_ICT"
         if trigger.startswith("MTF_STACK") or "MTF_STACK|" in trigger:
             return "MTF_STACK"
         if trigger.startswith("MA_CROSS") or "MA_CROSS|" in trigger:
@@ -160,7 +162,7 @@ class Bot(base.Bot):
             return "BESIGHT"
         for field in ("engine", "strategy_id"):
             value = str(record.get(field) or "").strip().upper()
-            if value in {"BESIGHT", "MTF_STACK", "MA_CROSS"}:
+            if value in {"SMC_ICT", "BESIGHT", "MTF_STACK", "MA_CROSS"}:
                 return value
         # Do not silently classify an unrecognized trigger as LEGACY.
         return "LEGACY" if not trigger else "UNKNOWN"
@@ -683,7 +685,7 @@ class Bot(base.Bot):
                     f"{engine:12s} {len(block)} trades | {metrics(block)[4]:.0f}% WR | PF {pf_text(metrics(block)[3])} | ${metrics(block)[2]:+.2f}"
                     for engine, block in (
                         (name, [r for r in rows if self._engine_from_record(r) == name])
-                        for name in ("BESIGHT", "MTF_STACK", "MA_CROSS", "LEGACY", "UNKNOWN")
+                        for name in ("SMC_ICT", "MA_CROSS", "BESIGHT", "MTF_STACK", "LEGACY", "UNKNOWN")
                     )
                 ] or ["(no engine-attributed trades in this period)"]
             ),
