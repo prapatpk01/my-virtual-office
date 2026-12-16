@@ -140,7 +140,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — ยอด Balance USDT จาก OKX\n"
                 "/stats — สรุปผลเทรด\n"
-                "/restats — โหลดประวัติเทรดจากไฟล์ใหม่และคำนวณสถิติ (ไม่ลบข้อมูลเก่า)\n"
+                "/restats — Reset ตัวเลขสถิติ เริ่มนับใหม่โดยเก็บประวัติเทรดเก่าไว้\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
                 "ทุกคำสั่งเป็นแบบอ่านข้อมูล ไม่ส่งคำสั่งเปิด/ปิด Position"
@@ -184,20 +184,30 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
 
         if cmd == "/restats":
-            # Read-only reload of append-only JSONL. Never truncate, rewrite, or delete history.
+            # Reset the reporting baseline only. The append-only trade journal remains untouched.
             if self.cfg.paper:
                 previous_count = len(self.ema_journal)
-                refreshed = self._load_ema_journal()
-                self.ema_journal = refreshed
-                _LOG.info("[RESTATS] loaded=%d previous_memory=%d file=%s",
-                          len(refreshed), previous_count, self._ema_journal_path)
-                await self.tg.send_text(
-                    "🔄 Trade journal reloaded\n"
-                    f"Records loaded: {len(refreshed)}\n"
-                    "ประวัติเทรดเก่าถูกเก็บไว้ทั้งหมด ไม่มีการลบหรือเขียนทับไฟล์"
-                )
+                try:
+                    reset_ms = self._reset_ema_stats()
+                    refreshed = self._load_ema_journal()
+                    self.ema_journal = refreshed
+                    _LOG.info("[RESTATS] reset_ms=%d loaded=%d previous_memory=%d file=%s",
+                              reset_ms, len(refreshed), previous_count, self._ema_journal_path)
+                    await self.tg.send_text(
+                        "♻️ PAPER statistics reset successfully\n"
+                        "Stats window: เริ่มนับตั้งแต่ตอนนี้\n"
+                        f"Historical records preserved: {len(refreshed)}\n"
+                        "ไฟล์ Trade Journal ไม่ถูกลบ แก้ไข หรือล้างข้อมูล"
+                    )
+                except Exception as exc:
+                    _LOG.exception("[RESTATS] reset failed: %s", exc)
+                    await self.tg.send_text(f"❌ Reset stats failed: {str(exc)[:180]}")
+                    return
             else:
-                await self.tg.send_text("🔄 Refreshing LIVE trade statistics from OKX trade history")
+                await self.tg.send_text(
+                    "⚠️ /restats reset baseline is currently supported for PAPER journal stats only. "
+                    "LIVE stats are read from OKX history and were not changed."
+                )
             await self.tg.send_text(await self._build_stats_report())
             return
 
