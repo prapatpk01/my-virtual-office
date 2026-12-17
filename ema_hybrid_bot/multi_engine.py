@@ -169,25 +169,28 @@ class MultiEngineRouter:
             if side is None:
                 return "SMC_ICT BLOCK: 1H WMA8/15 and RSI14/SMARSI14 not aligned"
             h = self.smc._structure(df4h)
-            if not h:
-                return f"SMC_ICT {side.upper()} | BLOCK: 4H BOS/structure not confirmed"
-            if h["side"] != side:
-                return f"SMC_ICT BLOCK: 1H={side.upper()} vs 4H={h['side'].upper()} structure conflict"
+            if h:
+                h4_state = "ALIGNED" if h["side"] == side else f"COUNTER_{h['side'].upper()}_SOFT"
+            else:
+                h4_state = "RANGE_ONLY"
             px = float(df5.close.iloc[-1])
-            mid = (h["range_low"] + h["range_high"]) / 2.0
+            if h:
+                mid = (h["range_low"] + h["range_high"]) / 2.0
+            else:
+                mid = (float(df4h.low.tail(30).min()) + float(df4h.high.tail(30).max())) / 2.0
             location = "DISCOUNT" if px < mid else "PREMIUM" if px > mid else "MID"
             atr = self.smc._atr(df5, self.smc.atr_len)
             if atr <= 0:
                 return "SMC_ICT BLOCK: 5M ATR invalid"
             poi = self.smc._poi(df1h, df15, side, px, atr)
             if poi is None:
-                return f"SMC_ICT {side.upper()} | 1H WMA/RSI + 4H BOS PASS | POI NOT FOUND WITHIN 2.5 ATR"
+                return f"SMC_ICT {side.upper()} | 1H WMA/RSI PASS | 4H={h4_state} | POI NOT FOUND WITHIN 2.5 ATR"
             _, tf_name, poi_name, poi_low, poi_high = poi
             trigger = self.smc._sweep_and_mss(
                 df5, df1m, side, daily.iloc[:-1] if self.smc._valid(daily, 3) else daily
             )
             if trigger is None:
-                return (f"SMC_ICT {side.upper()} | 1H WMA/RSI + 4H BOS PASS | "
+                return (f"SMC_ICT {side.upper()} | 1H WMA/RSI PASS | 4H={h4_state} | "
                         f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}] PASS | "
                         f"PD={location} CONTEXT ONLY | WAIT SWEEP THEN MSS")
             return (f"SMC_ICT {side.upper()} | WMA/RSI + 4H BOS PASS | "
