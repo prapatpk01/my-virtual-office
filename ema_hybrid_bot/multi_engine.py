@@ -106,19 +106,16 @@ class MultiEngineRouter:
         self.last_cross["MTF_STACK"]=key
         return self._structural_signal(df5,side,"MTF_STACK","MTF Stack 4H EMA200 + 1H ADX/DI/CHOP/RSI + 5M EMA8/13 fresh cross")
 
-    def _ma(self, df15):
-        """15M MA Triple Cross + RSI/ADX/CHOP; evaluate only closed candles."""
-        if not self._closed(df15, 60):
+    def _ma(self, df5, df1h):
+        """5M triple-MA cross trigger with 1H RSI/ADX/CHOP quality context; closed candles only."""
+        if not self._closed(df5, 60) or not self._closed(df1h, 60):
             return None
 
-        close = df15.close.astype(float)
-        ema5, ema9 = self._ema(close, 5), self._ema(close, 9)
-        hma16, hma32 = self._hma(close, 16), self._hma(close, 32)
-        wma10, wma20 = self._wma(close, 10), self._wma(close, 20)
-
-        rsi14 = self._rsi(close, 14)
-        rsi_sma = rsi14.rolling(14, min_periods=14).mean()
-        adx14, _, _, chop14, _ = self._adx_chop(df15, 14)
+        # Entry trigger: 5-minute chart
+        close5 = df5.close.astype(float)
+        ema5, ema9 = self._ema(close5, 5), self._ema(close5, 9)
+        hma16, hma32 = self._hma(close5, 16), self._hma(close5, 32)
+        wma10, wma20 = self._wma(close5, 10), self._wma(close5, 20)
 
         long_stack = (ema5 > ema9) & (hma16 > hma32) & (wma10 > wma20)
         short_stack = (ema5 < ema9) & (hma16 < hma32) & (wma10 < wma20)
@@ -134,38 +131,44 @@ class MultiEngineRouter:
             & self._recent_cross(wma10, wma20, 6, "down")
         )
 
-        long_ok = (long_stack & long_crossed & (rsi14 > rsi_sma)
-                   & (adx14 > 20) & (chop14 < 58)).fillna(False)
-        short_ok = (short_stack & short_crossed & (rsi14 < rsi_sma)
-                    & (adx14 > 20) & (chop14 < 58)).fillna(False)
+        # Quality context: 1-hour chart. These filters qualify the 5M trigger;
+        # they do not generate the entry direction independently.
+        rsi1h = self._rsi(df1h.close.astype(float), 14)
+        rsi_sma1h = rsi1h.rolling(14, min_periods=14).mean()
+        adx1h, _, _, chop1h, _ = self._adx_chop(df1h, 14)
 
-        # First CLOSED bar where the complete setup becomes true, not every bar it stays true.
+        long_quality = ((rsi1h > rsi_sma1h) & (adx1h > 20) & (chop1h < 58))
+        short_quality = ((rsi1h < rsi_sma1h) & (adx1h > 20) & (chop1h < 58))
+
+        long_ok = (long_stack & long_crossed & long_quality.reindex(df5.index, method="ffill")).fillna(False)
+        short_ok = (short_stack & short_crossed & short_quality.reindex(df5.index, method="ffill")).fillna(False)
+
+        # First CLOSED 5M bar where the complete setup becomes true.
         long_signal = long_ok & ~long_ok.shift(1, fill_value=False)
         short_signal = short_ok & ~short_ok.shift(1, fill_value=False)
-        row = df15.iloc[-1]
         side = "long" if bool(long_signal.iloc[-1]) else "short" if bool(short_signal.iloc[-1]) else None
         if side is None:
             return None
 
-        bar_key = str(df15.index[-1])
+        bar_key = str(df5.index[-1])
         if self.last_cross.get("MA_CROSS") == bar_key:
             return None
         self.last_cross["MA_CROSS"] = bar_key
 
         vals = [ema5.iloc[-1], ema9.iloc[-1], hma16.iloc[-1], hma32.iloc[-1],
-                wma10.iloc[-1], wma20.iloc[-1], rsi14.iloc[-1], rsi_sma.iloc[-1],
-                adx14.iloc[-1], chop14.iloc[-1]]
+                wma10.iloc[-1], wma20.iloc[-1], rsi1h.iloc[-1], rsi_sma1h.iloc[-1],
+                adx1h.iloc[-1], chop1h.iloc[-1]]
         if not all(pd.notna(v) for v in vals):
             return None
         reason = (
-            f"MA_TRIPLE_CROSS_15M|EMA5/9={ema5.iloc[-1]:.6g}/{ema9.iloc[-1]:.6g}|"
+            f"MA_TRIPLE_CROSS_5M|EMA5/9={ema5.iloc[-1]:.6g}/{ema9.iloc[-1]:.6g}|"
             f"HMA16/32={hma16.iloc[-1]:.6g}/{hma32.iloc[-1]:.6g}|"
             f"WMA10/20={wma10.iloc[-1]:.6g}/{wma20.iloc[-1]:.6g}|"
-            f"RSI14/SMA14={rsi14.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
-            f"ADX14={adx14.iloc[-1]:.1f}>20|CHOP14={chop14.iloc[-1]:.1f}<58|"
-            f"LOOKBACK=6|FIRST_TRUE_CLOSED_BAR"
+            f"QUALITY_1H|RSI14/SMA14={rsi1h.iloc[-1]:.1f}/{rsi_sma1h.iloc[-1]:.1f}|"
+            f"ADX14={adx1h.iloc[-1]:.1f}>20|CHOP14={chop1h.iloc[-1]:.1f}<58|"
+            f"CROSS_LOOKBACK=6x5M|CLOSED_BARS_ONLY"
         )
-        return self._structural_signal(df15, side, "MA_CROSS", reason)
+        return self._structural_signal(df5, side, "MA_CROSS", reason)
 
     def _structural_signal(self, df5, side, engine, reason):
         n=int(os.getenv("MA_CROSS_FALLBACK_LOOKBACK","20")) if engine=="MA_CROSS" else 20
@@ -300,7 +303,7 @@ class MultiEngineRouter:
                     "poi": plan.poi, "trigger": plan.trigger}
                 return sig
         # MTF_STACK is intentionally disabled. Only SMC_ICT and MA_CROSS are routed.
-        for engine, fn in (("MA_CROSS", lambda: self._ma(df15)),):
+        for engine, fn in (("MA_CROSS", lambda: self._ma(df5, df1h)),):
             sig = fn()
             if sig is not None:
                 self.last_selected = engine
