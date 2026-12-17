@@ -82,114 +82,158 @@ class SMCICTPlanner:
         return float(v) if pd.notna(v) else 0.0
 
     def _structure_bias(self, df: pd.DataFrame):
-        """Classify 1H swing structure as HH/HL or LH/LL; no moving-average gate."""
+        """Use confirmed HH/HL or LH/LL; invalidate a bias after its protected swing breaks."""
         highs, lows = self._pivots(df)
         if len(highs) < 2 or len(lows) < 2:
             return None
         h0, h1 = float(highs[-2][1]), float(highs[-1][1])
         l0, l1 = float(lows[-2][1]), float(lows[-1][1])
-        if h1 > h0 and l1 > l0:
+        close = float(df.close.iloc[-1])
+        if h1 > h0 and l1 > l0 and close > l1:
             return "long"
-        if h1 < h0 and l1 < l0:
+        if h1 < h0 and l1 < l0 and close < h1:
             return "short"
         return None
 
     def _poi(self, df1h: pd.DataFrame, df15: pd.DataFrame, side: str,
              current: float, atr: float):
-        """Select the nearest valid recent OB/FVG; do not let an unrelated newest zone hide it."""
+        """Choose a nearby, unmitigated OB/FVG; ignore zones already revisited after formation."""
         candidates = []
         for name, df in (("1H", df1h), ("15M", df15)):
             start = max(2, len(df) - self.max_poi_age)
             for i in range(start, len(df) - 1):
                 o, c = float(df.open.iloc[i]), float(df.close.iloc[i])
                 nxt = df.iloc[i + 1]
-                bullish_impulse = float(nxt.close) > float(nxt.open) and float(nxt.close) > float(df.high.iloc[i - 1])
-                bearish_impulse = float(nxt.close) < float(nxt.open) and float(nxt.close) < float(df.low.iloc[i - 1])
+                bullish_impulse = (float(nxt.close) > float(nxt.open)
+                                   and float(nxt.close) > float(df.high.iloc[i - 1]))
+                bearish_impulse = (float(nxt.close) < float(nxt.open)
+                                   and float(nxt.close) < float(df.low.iloc[i - 1]))
                 if side == "long" and c < o and bullish_impulse:
-                    candidates.append((i, name, "OB", min(o, c), max(o, c)))
+                    lo, hi = min(o, c), max(o, c)
+                    later = df.iloc[i + 2:]
+                    touched = (len(later) > 0 and
+                               ((later.low.astype(float) <= hi) &
+                                (later.high.astype(float) >= lo)).any())
+                    if not touched:
+                        candidates.append((i, name, "OB", lo, hi))
                 elif side == "short" and c > o and bearish_impulse:
-                    candidates.append((i, name, "OB", min(o, c), max(o, c)))
+                    lo, hi = min(o, c), max(o, c)
+                    later = df.iloc[i + 2:]
+                    touched = (len(later) > 0 and
+                               ((later.low.astype(float) <= hi) &
+                                (later.high.astype(float) >= lo)).any())
+                    if not touched:
+                        candidates.append((i, name, "OB", lo, hi))
+
             for i in range(start, len(df)):
                 if side == "long":
                     lo, hi = float(df.high.iloc[i - 2]), float(df.low.iloc[i])
-                    if hi > lo:
-                        candidates.append((i, name, "FVG", lo, hi))
+                    valid_gap = hi > lo
                 else:
                     lo, hi = float(df.high.iloc[i]), float(df.low.iloc[i - 2])
-                    if hi > lo:
-                        candidates.append((i, name, "FVG", lo, hi))
+                    valid_gap = hi > lo
+                if not valid_gap:
+                    continue
+                later = df.iloc[i + 1:]
+                touched = (len(later) > 0 and
+                           ((later.low.astype(float) <= hi) &
+                            (later.high.astype(float) >= lo)).any())
+                if not touched:
+                    candidates.append((i, name, "FVG", lo, hi))
+
         if not candidates:
             return None
-        # Keep only zones that are nearby; prefer a zone containing price, then shortest distance,
-        # then the freshest zone. This avoids blindly selecting the latest but irrelevant POI.
         nearby = []
         for item in candidates:
             lo, hi = item[3], item[4]
             distance = 0.0 if lo <= current <= hi else min(abs(current - lo), abs(current - hi))
-            if distance <= 2.5 * atr:
+            if distance <= 2.0 * atr:
                 nearby.append((item, distance))
         if not nearby:
             return None
+        # Prefer the nearest fresh zone; freshness breaks equal-distance ties.
         item, _ = min(nearby, key=lambda pair: (pair[1], -pair[0][0]))
         return item
 
     def _sweep_and_mss(self, df5: pd.DataFrame, df1m: pd.DataFrame, side: str,
                        previous_day: pd.DataFrame):
-        """Find a closed-candle liquidity sweep followed by a later MSS within a short window."""
-        fast = df1m if self._valid(df1m, 20) else df5
-        if len(fast) < 2 * self.swing + 8:
+        """Require a 5M liquidity sweep, then a later confirmed 5M swing break with displacement."""
+        if not self._valid(df5, 35):
             return None
-        # Use completed bars only. Sweep may occur before the latest MSS candle.
-        data = fast.iloc[:-1].copy()
+        data = df5.copy()  # _frame() already removes the still-forming candle.
         highs, lows = self._pivots(data)
         if not highs or not lows:
             return None
-        last = fast.iloc[-1]
-        recent_highs = [x[1] for x in highs[-8:]]
-        recent_lows = [x[1] for x in lows[-8:]]
-        pdh = float(previous_day.high.iloc[-1]) if self._valid(previous_day, 2) else max(recent_highs)
-        pdl = float(previous_day.low.iloc[-1]) if self._valid(previous_day, 2) else min(recent_lows)
-        window = min(16, len(data))
-        start = len(data) - window
+
+        # Only use confirmed liquidity levels that existed before the sweep candle.
+        window = min(24, len(data) - (2 * self.swing + 2))
+        start = max(2 * self.swing + 2, len(data) - window)
         sweep_idx = None
         sweep_extreme = None
-        if side == "long":
-            levels = sorted(set(recent_lows[-4:] + [pdl]), reverse=True)
-            for i in range(len(data) - 1, start - 1, -1):
-                bar = data.iloc[i]
-                hit = next((level for level in levels
-                            if float(bar.low) < level and float(bar.close) > level), None)
-                if hit is not None:
-                    sweep_idx, sweep_extreme = i, min(float(bar.low), hit)
-                    break
-            if sweep_idx is None:
-                return None
-            post_highs, _ = self._pivots(data.iloc[sweep_idx + 1:])
-            levels_after = [v for _, v in post_highs]
-            if not levels_after:
-                levels_after = recent_highs[-3:]
-            mss_level = max(levels_after[-3:])
-            if float(last.close) <= mss_level:
-                return None
-            return (float(sweep_extreme), "SELLSIDE_SWEEP_THEN_MSS")
-        levels = sorted(set(recent_highs[-4:] + [pdh]))
+        sweep_level = None
         for i in range(len(data) - 1, start - 1, -1):
-            bar = data.iloc[i]
-            hit = next((level for level in levels
-                        if float(bar.high) > level and float(bar.close) < level), None)
-            if hit is not None:
-                sweep_idx, sweep_extreme = i, max(float(bar.high), hit)
-                break
-        if sweep_idx is None:
+            prior = data.iloc[:i]
+            prior_highs, prior_lows = self._pivots(prior)
+            if side == "long" and prior_lows:
+                levels = [v for _, v in prior_lows[-6:]]
+                if self._valid(previous_day, 2):
+                    levels.append(float(previous_day.low.iloc[-1]))
+                bar = data.iloc[i]
+                hit = next((lv for lv in sorted(set(levels), reverse=True)
+                            if float(bar.low) < lv and float(bar.close) > lv), None)
+                if hit is not None:
+                    sweep_idx, sweep_level = i, hit
+                    sweep_extreme = float(bar.low)
+                    break
+            elif side == "short" and prior_highs:
+                levels = [v for _, v in prior_highs[-6:]]
+                if self._valid(previous_day, 2):
+                    levels.append(float(previous_day.high.iloc[-1]))
+                bar = data.iloc[i]
+                hit = next((lv for lv in sorted(set(levels))
+                            if float(bar.high) > lv and float(bar.close) < lv), None)
+                if hit is not None:
+                    sweep_idx, sweep_level = i, hit
+                    sweep_extreme = float(bar.high)
+                    break
+
+        if sweep_idx is None or len(data) - sweep_idx > 19:
             return None
-        _, post_lows = self._pivots(data.iloc[sweep_idx + 1:])
-        levels_after = [v for _, v in post_lows]
-        if not levels_after:
-            levels_after = recent_lows[-3:]
-        mss_level = min(levels_after[-3:])
-        if float(last.close) >= mss_level:
+
+        # The MSS pivot must form after the sweep and be confirmed by subsequent closed bars.
+        post = data.iloc[sweep_idx + 1:].reset_index(drop=True)
+        if len(post) < 2 * self.swing + 3:
             return None
-        return (float(sweep_extreme), "BUYSIDE_SWEEP_THEN_MSS")
+        post_highs, post_lows = self._pivots(post)
+        if side == "long":
+            if not post_highs:
+                return None
+            pivot_idx, mss_level = post_highs[-1]
+            if pivot_idx >= len(post) - 1:
+                return None
+            previous_close = float(post.close.iloc[-2])
+            current_close = float(post.close.iloc[-1])
+            last = post.iloc[-1]
+            atr = self._atr(data, self.atr_len)
+            body = float(last.close) - float(last.open)
+            if not (previous_close <= mss_level < current_close and
+                    body > 0 and atr > 0 and body >= 0.20 * atr):
+                return None
+            return (sweep_extreme, "SELLSIDE_SWEEP_THEN_5M_MSS_DISPLACEMENT")
+        if not post_lows:
+            return None
+        pivot_idx, mss_level = post_lows[-1]
+        if pivot_idx >= len(post) - 1:
+            return None
+        previous_close = float(post.close.iloc[-2])
+        current_close = float(post.close.iloc[-1])
+        last = post.iloc[-1]
+        atr = self._atr(data, self.atr_len)
+        body = float(last.open) - float(last.close)
+        if not (previous_close >= mss_level > current_close and
+                body > 0 and atr > 0 and body >= 0.20 * atr):
+            return None
+        return (sweep_extreme, "BUYSIDE_SWEEP_THEN_5M_MSS_DISPLACEMENT")
 
     def build(self, daily: pd.DataFrame, h4: pd.DataFrame, h1: pd.DataFrame,
               m15: pd.DataFrame, m5: pd.DataFrame, m1: pd.DataFrame):
@@ -236,8 +280,8 @@ class SMCICTPlanner:
             return None
         _, tf_name, poi_name, poi_low, poi_high = poi
         sweep_extreme, trigger_name = trigger
-        # Use the actual trigger timeframe's latest completed close for OTE calculation.
-        trigger_df = m1 if self._valid(m1, 20) else m5
+        # Sweep/MSS are confirmed on 5M closed candles; use that same impulse for OTE.
+        trigger_df = m5
         impulse_end = float(trigger_df.close.iloc[-1])
         impulse = abs(impulse_end - sweep_extreme)
         if impulse <= 0:
