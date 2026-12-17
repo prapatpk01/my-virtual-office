@@ -26,6 +26,21 @@ class MultiEngineRouter:
             lambda x: float((x * weights.to_numpy()).sum() / denom), raw=True
         )
 
+    @classmethod
+    def _hma(cls, s, n):
+        n = int(n)
+        half = max(1, n // 2)
+        root = max(1, int(round(math.sqrt(n))))
+        return cls._wma(2.0 * cls._wma(s, half) - cls._wma(s, n), root)
+
+    @staticmethod
+    def _recent_cross(fast, slow, lookback, direction):
+        if direction == "up":
+            crossed = (fast > slow) & (fast.shift(1) <= slow.shift(1))
+        else:
+            crossed = (fast < slow) & (fast.shift(1) >= slow.shift(1))
+        return crossed.fillna(False).rolling(int(lookback), min_periods=1).max().astype(bool)
+
     @staticmethod
     def _rsi(s, n=14):
         d=s.astype(float).diff()
@@ -91,42 +106,66 @@ class MultiEngineRouter:
         self.last_cross["MTF_STACK"]=key
         return self._structural_signal(df5,side,"MTF_STACK","MTF Stack 4H EMA200 + 1H ADX/DI/CHOP/RSI + 5M EMA8/13 fresh cross")
 
-    def _ma(self, df5):
-        # Fresh 5M EMA8/13 cross; 1H ADX/CHOP is context quality only.
-        if not self._closed(df5, 30):
+    def _ma(self, df15):
+        """15M MA Triple Cross + RSI/ADX/CHOP; evaluate only closed candles."""
+        if not self._closed(df15, 60):
             return None
-        d1 = getattr(self, "_df1h", None)
-        if not self._closed(d1, 40):
-            return None
-        fast = self._ema(df5.close.astype(float), 8)
-        slow = self._ema(df5.close.astype(float), 13)
-        side = ("long" if fast.iloc[-2] <= slow.iloc[-2] and fast.iloc[-1] > slow.iloc[-1]
-                else "short" if fast.iloc[-2] >= slow.iloc[-2] and fast.iloc[-1] < slow.iloc[-1]
-                else None)
+
+        close = df15.close.astype(float)
+        ema8, ema13 = self._ema(close, 8), self._ema(close, 13)
+        hma16, hma32 = self._hma(close, 16), self._hma(close, 32)
+        wma10, wma20 = self._wma(close, 10), self._wma(close, 20)
+
+        rsi14 = self._rsi(close, 14)
+        rsi_sma = rsi14.rolling(14, min_periods=14).mean()
+        adx14, _, _, chop14, _ = self._adx_chop(df15, 14)
+
+        long_stack = (ema8 > ema13) & (hma16 > hma32) & (wma10 > wma20)
+        short_stack = (ema8 < ema13) & (hma16 < hma32) & (wma10 < wma20)
+
+        long_crossed = (
+            self._recent_cross(ema8, ema13, 10, "up")
+            & self._recent_cross(hma16, hma32, 10, "up")
+            & self._recent_cross(wma10, wma20, 10, "up")
+        )
+        short_crossed = (
+            self._recent_cross(ema8, ema13, 10, "down")
+            & self._recent_cross(hma16, hma32, 10, "down")
+            & self._recent_cross(wma10, wma20, 10, "down")
+        )
+
+        long_ok = (long_stack & long_crossed & (rsi14 > rsi_sma)
+                   & (adx14 > 20) & (chop14 < 58)).fillna(False)
+        short_ok = (short_stack & short_crossed & (rsi14 < rsi_sma)
+                    & (adx14 > 20) & (chop14 < 58)).fillna(False)
+
+        # First CLOSED bar where the complete setup becomes true, not every bar it stays true.
+        long_signal = long_ok & ~long_ok.shift(1, fill_value=False)
+        short_signal = short_ok & ~short_ok.shift(1, fill_value=False)
+        row = df15.iloc[-1]
+        side = "long" if bool(long_signal.iloc[-1]) else "short" if bool(short_signal.iloc[-1]) else None
         if side is None:
             return None
-        # 1H direction: WMA8/15 + RSI14/SMARSI14, evaluated on closed candles.
-        close1h = d1.close.astype(float)
-        wma8, wma15 = self._wma(close1h, 8), self._wma(close1h, 15)
-        rsi1h = self._rsi(close1h, 14)
-        smarsi1h = rsi1h.rolling(14, min_periods=14).mean()
-        vals = (wma8.iloc[-1], wma15.iloc[-1], rsi1h.iloc[-1], smarsi1h.iloc[-1])
-        if not all(pd.notna(x) for x in vals):
+
+        bar_key = str(df15.index[-1])
+        if self.last_cross.get("MA_CROSS") == bar_key:
             return None
-        w8, w15, rv, rm = map(float, vals)
-        direction_ok = (w8 > w15 and rv > rm) if side == "long" else (w8 < w15 and rv < rm)
-        if not direction_ok:
+        self.last_cross["MA_CROSS"] = bar_key
+
+        vals = [ema8.iloc[-1], ema13.iloc[-1], hma16.iloc[-1], hma32.iloc[-1],
+                wma10.iloc[-1], wma20.iloc[-1], rsi14.iloc[-1], rsi_sma.iloc[-1],
+                adx14.iloc[-1], chop14.iloc[-1]]
+        if not all(pd.notna(v) for v in vals):
             return None
-        adx, _, _, chop, _ = self._adx_chop(d1, 14)
-        adx_now, chop_now = float(adx.iloc[-1]), float(chop.iloc[-1])
-        if not (pd.notna(adx_now) and pd.notna(chop_now) and adx_now > 18 and chop_now < 58):
-            return None
-        key = ("MA_CROSS", str(df5.index[-1]))
-        if self.last_cross.get("MA_CROSS") == key:
-            return None
-        self.last_cross["MA_CROSS"] = key
-        return self._structural_signal(df5, side, "MA_CROSS",
-            f"Fresh 5M EMA8/13 cross | 1H WMA8/15={w8:.6g}/{w15:.6g} RSI14/SMARSI14={rv:.1f}/{rm:.1f} | ADX={adx_now:.1f}>18 CHOP={chop_now:.1f}<58 PASS")
+        reason = (
+            f"MA_TRIPLE_CROSS_15M|EMA8/13={ema8.iloc[-1]:.6g}/{ema13.iloc[-1]:.6g}|"
+            f"HMA16/32={hma16.iloc[-1]:.6g}/{hma32.iloc[-1]:.6g}|"
+            f"WMA10/20={wma10.iloc[-1]:.6g}/{wma20.iloc[-1]:.6g}|"
+            f"RSI14/SMA14={rsi14.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
+            f"ADX14={adx14.iloc[-1]:.1f}>20|CHOP14={chop14.iloc[-1]:.1f}<58|"
+            f"LOOKBACK=10|FIRST_TRUE_CLOSED_BAR"
+        )
+        return self._structural_signal(df15, side, "MA_CROSS", reason)
 
     def _structural_signal(self, df5, side, engine, reason):
         n=int(os.getenv("MA_CROSS_FALLBACK_LOOKBACK","20")) if engine=="MA_CROSS" else 20
@@ -205,28 +244,44 @@ class MultiEngineRouter:
         """Read-only per-engine diagnostics. Does not consume cross keys or create orders."""
         smc_text = self._smc_status(daily, df4h, df1h, df15, df5, df1m)
         try:
-            fast, slow = self._ema(df5.close.astype(float), 8), self._ema(df5.close.astype(float), 13)
-            side = "LONG" if fast.iloc[-2] <= slow.iloc[-2] and fast.iloc[-1] > slow.iloc[-1] else "SHORT" if fast.iloc[-2] >= slow.iloc[-2] and fast.iloc[-1] < slow.iloc[-1] else "NEUTRAL"
-            adx, _, _, chop, _ = self._adx_chop(df1h, 14)
-            a, ch = float(adx.iloc[-1]), float(chop.iloc[-1])
-            c1 = df1h.close.astype(float)
-            w8, w15 = self._wma(c1, 8).iloc[-1], self._wma(c1, 15).iloc[-1]
-            r = self._rsi(c1, 14)
-            rv, rm = r.iloc[-1], r.rolling(14, min_periods=14).mean().iloc[-1]
-            dir_side = "LONG" if pd.notna(w8) and pd.notna(w15) and pd.notna(rv) and pd.notna(rm) and w8>w15 and rv>rm else "SHORT" if pd.notna(w8) and pd.notna(w15) and pd.notna(rv) and pd.notna(rm) and w8<w15 and rv<rm else "NEUTRAL"
-            direction_ok = side == dir_side
-            adx_ok = a > 18
-            chop_ok = ch < 58
-            quality = "PASS" if direction_ok and adx_ok and chop_ok else "BLOCK"
-            cross_state = "FRESH CROSS" if side != "NEUTRAL" else "WAIT FRESH CROSS"
-            entry_state = "READY TO TRIGGER" if side != "NEUTRAL" and direction_ok and adx_ok and chop_ok else "NO ENTRY"
-            ma_text = (
-                f"MA_CROSS: 5M EMA8/13={cross_state} side={side} | "
-                f"1H WMA8/15={float(w8):.6g}/{float(w15):.6g} RSI14/SMARSI14={float(rv):.1f}/{float(rm):.1f} DIR={dir_side} {'PASS' if direction_ok else 'BLOCK'} | "
-                f"ADX14={a:.1f} {'PASS(>18)' if adx_ok else 'BLOCK(<=18)'} | "
-                f"CHOP14={ch:.1f} {'PASS(<58)' if chop_ok else 'BLOCK(>=58)'} | "
-                f"QUALITY={quality} | {entry_state}"
-            )
+            if not self._closed(df15, 60):
+                ma_text = "MA_CROSS: WARMUP 15M candles < 60"
+            else:
+                close = df15.close.astype(float)
+                e8, e13 = self._ema(close, 8), self._ema(close, 13)
+                h16, h32 = self._hma(close, 16), self._hma(close, 32)
+                w10, w20 = self._wma(close, 10), self._wma(close, 20)
+                r = self._rsi(close, 14)
+                rs = r.rolling(14, min_periods=14).mean()
+                adx_s, _, _, chop_s, _ = self._adx_chop(df15, 14)
+                vals = [e8.iloc[-1], e13.iloc[-1], h16.iloc[-1], h32.iloc[-1],
+                        w10.iloc[-1], w20.iloc[-1], r.iloc[-1], rs.iloc[-1],
+                        adx_s.iloc[-1], chop_s.iloc[-1]]
+                if not all(pd.notna(v) for v in vals):
+                    ma_text = "MA_CROSS: WARMUP indicators not ready"
+                else:
+                    long_stack = e8.iloc[-1] > e13.iloc[-1] and h16.iloc[-1] > h32.iloc[-1] and w10.iloc[-1] > w20.iloc[-1]
+                    short_stack = e8.iloc[-1] < e13.iloc[-1] and h16.iloc[-1] < h32.iloc[-1] and w10.iloc[-1] < w20.iloc[-1]
+                    bull_x = [self._recent_cross(e8,e13,10,"up").iloc[-1],
+                              self._recent_cross(h16,h32,10,"up").iloc[-1],
+                              self._recent_cross(w10,w20,10,"up").iloc[-1]]
+                    bear_x = [self._recent_cross(e8,e13,10,"down").iloc[-1],
+                              self._recent_cross(h16,h32,10,"down").iloc[-1],
+                              self._recent_cross(w10,w20,10,"down").iloc[-1]]
+                    filt = float(adx_s.iloc[-1]) > 20 and float(chop_s.iloc[-1]) < 58
+                    long_ready = long_stack and all(bull_x) and r.iloc[-1] > rs.iloc[-1] and filt
+                    short_ready = short_stack and all(bear_x) and r.iloc[-1] < rs.iloc[-1] and filt
+                    state = "LONG READY" if long_ready else "SHORT READY" if short_ready else "WAIT"
+                    ma_text = (
+                        f"MA_CROSS: 15M TRIPLE CROSS | EMA8/13={float(e8.iloc[-1]):.6g}/{float(e13.iloc[-1]):.6g} "
+                        f"HMA16/32={float(h16.iloc[-1]):.6g}/{float(h32.iloc[-1]):.6g} "
+                        f"WMA10/20={float(w10.iloc[-1]):.6g}/{float(w20.iloc[-1]):.6g} | "
+                        f"CrossRecent10 L/S={int(all(bull_x))}/{int(all(bear_x))} | "
+                        f"RSI14/SMA14={float(r.iloc[-1]):.1f}/{float(rs.iloc[-1]):.1f} | "
+                        f"ADX14={float(adx_s.iloc[-1]):.1f} {'PASS' if float(adx_s.iloc[-1])>20 else 'BLOCK'} "
+                        f"CHOP14={float(chop_s.iloc[-1]):.1f} {'PASS' if float(chop_s.iloc[-1])<58 else 'BLOCK'} | {state}"
+                    )
+
         except Exception as exc:
             ma_text = f"MA_CROSS: DIAGNOSTIC ERROR ({str(exc)[:80]})"
         return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text}"
@@ -245,7 +300,7 @@ class MultiEngineRouter:
                     "poi": plan.poi, "trigger": plan.trigger}
                 return sig
         # MTF_STACK is intentionally disabled. Only SMC_ICT and MA_CROSS are routed.
-        for engine, fn in (("MA_CROSS", lambda: self._ma(df5)),):
+        for engine, fn in (("MA_CROSS", lambda: self._ma(df15)),):
             sig = fn()
             if sig is not None:
                 self.last_selected = engine
