@@ -29,7 +29,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.3-2026-12-17"
+BUILD_ID = "adaptive-smc-v8.3a-analytics-2026-12-17"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -241,6 +241,48 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
     return " | ".join(parts)
 
 
+def _trade_analytics(trades):
+    """Rebuild closed round trips from OPEN/PARTIAL/CLOSE ledger events."""
+    groups, pending = {}, {}
+    for event in sorted(trades, key=lambda item: float(item.get("timestamp", 0) or 0)):
+        kind = str(event.get("event", "")).upper()
+        if kind not in {"OPEN", "PARTIAL", "CLOSE"}: continue
+        symbol, direction = str(event.get("symbol", "UNKNOWN")), str(event.get("direction", ""))
+        entry = float(event.get("entry", 0) or 0); position_id = str(event.get("position_id") or "")
+        if not position_id:
+            key = (symbol, direction, round(entry, 10))
+            if kind == "OPEN":
+                position_id = "legacy:{}:{}:{}:{}".format(symbol, direction, entry, int(float(event.get("timestamp", 0) or 0) * 1000)); pending.setdefault(key, []).append(position_id)
+            else:
+                position_id = next((candidate for candidate in reversed(pending.get(key, [])) if not groups.get(candidate, {}).get("close")), "")
+                if not position_id: position_id = "legacy-exit:{}:{}:{}:{}".format(symbol, direction, entry, int(float(event.get("timestamp", 0) or 0) * 1000))
+        row = groups.setdefault(position_id, {"position_id": position_id, "symbol": symbol, "direction": direction, "entry": entry, "pnl": 0.0, "r": 0.0, "partials": [], "close": None, "entry_health_score": int(event.get("entry_health_score", 0) or 0), "mae_price": None, "mfe_price": None, "mae_r": None, "mfe_r": None})
+        if event.get("entry_health_score"): row["entry_health_score"] = int(event.get("entry_health_score") or 0)
+        if kind == "PARTIAL": row["partials"].append(event); row["pnl"] += float(event.get("pnl", 0) or 0); row["r"] += float(event.get("r_multiple", 0) or 0)
+        elif kind == "CLOSE":
+            row["close"] = event; row["pnl"] += float(event.get("pnl", 0) or 0); row["r"] += float(event.get("r_multiple", 0) or 0)
+            for field in ("mae_price", "mfe_price", "mae_r", "mfe_r"):
+                if event.get(field) is not None: row[field] = float(event.get(field) or 0)
+            if event.get("entry_health_score"): row["entry_health_score"] = int(event.get("entry_health_score") or 0)
+    return [row for row in groups.values() if row.get("close")]
+
+def _performance_metrics(rows):
+    pnls = [float(row.get("pnl", 0) or 0) for row in rows]; wins = [v for v in pnls if v > 0]; losses = [v for v in pnls if v < 0]
+    gross_profit, gross_loss = sum(wins), abs(sum(losses)); pf = gross_profit / gross_loss if gross_loss else (float("inf") if gross_profit else 0.0)
+    return {"trades": len(rows), "wins": len(wins), "losses": len(losses), "win_rate": 100.0 * len(wins) / len(rows) if rows else 0.0, "avg_win": sum(wins) / len(wins) if wins else 0.0, "avg_loss": sum(losses) / len(losses) if losses else 0.0, "profit_factor": pf, "expectancy_r": sum(float(row.get("r", 0) or 0) for row in rows) / len(rows) if rows else 0.0, "net_pnl": sum(pnls)}
+
+def _format_pf(value): return "∞" if value == float("inf") else "{:.2f}".format(value)
+def _exit_bucket(reason):
+    reason = str(reason or "").upper()
+    if reason == "TP2": return "TP2"
+    if reason in {"TP1_EXCHANGE_FULL", "TP1"}: return "TP1"
+    if reason in {"SL", "LOCKED_SL"}: return "SL"
+    if reason in {"RUNNER_M15_CHOCH", "RUNNER_STRUCTURE_EXIT", "RUNNER_M5_OPPOSITE_DISTRIBUTION"}: return "RUNNER EXIT"
+    if reason.startswith("EXCHANGE_"): return "EXCHANGE"
+    return reason or "OTHER"
+def _performance_report(rows, heading):
+    m = _performance_metrics(rows)
+    return [heading, "Closed trades: {} · Win rate: {:.1f}%".format(m["trades"], m["win_rate"]), "Avg Win: $" + "{:+.2f}".format(m["avg_win"]) + " · Avg Loss: $" + "{:+.2f}".format(m["avg_loss"]), "Profit Factor: {} · Expectancy: {:+.3f}R".format(_format_pf(m["profit_factor"]), m["expectancy_r"]), "Net PnL: $" + "{:+.2f}".format(m["net_pnl"])]
 def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float) -> str:
     closed = [t for t in trades if t.get("event") == "CLOSE"]
     partials = [t for t in trades if t.get("event") == "PARTIAL"]
@@ -599,6 +641,14 @@ async def main() -> None:
             "m5_quality": float(health["quality"]), "m15_context": health["adx_state"],
             "opposing_choch": bool(health["opposing_choch"]),
         }
+        if stage == "ENTRY":
+            position.entry_health_score = int(health["score"])
+            bots[symbol].save_state()
+            for trade in reversed(trades):
+                if trade.get("event") == "OPEN" and trade.get("position_id") == position_id:
+                    trade["entry_health_score"] = int(health["score"])
+                    save_json(ledger_path, trades[-2000:])
+                    break
         if event:
             record["event"] = event.get("event")
             record["exit_reason"] = event.get("reason")
@@ -665,6 +715,44 @@ async def main() -> None:
                         ))
                     lines.append("Entry health vs final exit PnL. Monitor-only; no order impact.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(lines)})
+                elif command == "/perf":
+                    rows = _trade_analytics(trades)
+                    report = _performance_report(rows, "📊 ADAPTIVE SMC OVERALL PERFORMANCE")
+                    excursions = [row for row in rows if row.get("mae_r") is not None and row.get("mfe_r") is not None]
+                    avg_mae = sum(row["mae_r"] for row in excursions) / len(excursions) if excursions else 0.0
+                    avg_mfe = sum(row["mfe_r"] for row in excursions) / len(excursions) if excursions else 0.0
+                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Excursion samples: {} · Entry Health samples: {}".format(len(excursions), sum(1 for row in rows if row.get("entry_health_score", 0) > 0)), "PnL includes TP1 partials + final close; Expectancy R sums realized R per round trip."]
+                    queue.put_nowait({"kind": "text", "text": "\n".join(report)})
+                elif command == "/symbolstats":
+                    rows = _trade_analytics(trades)
+                    report = ["📈 PERFORMANCE BY SYMBOL"]
+                    for symbol in sorted({row["symbol"] for row in rows}):
+                        m = _performance_metrics([row for row in rows if row["symbol"] == symbol])
+                        report.append("{} · {} trades · {:.1f}% WR · PF {} · Exp {:+.3f}R · $".format(symbol.split("/")[0], m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
+                    if not rows: report.append("No completed round trips in ledger.")
+                    queue.put_nowait({"kind": "text", "text": "\n".join(report)})
+                elif command == "/exitstats":
+                    rows = _trade_analytics(trades)
+                    buckets = {}
+                    for row in rows: buckets.setdefault(_exit_bucket(row["close"].get("reason")), []).append(row)
+                    report = ["🎯 PERFORMANCE BY EXIT TYPE"]
+                    for bucket in ("TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"):
+                        selected = buckets.get(bucket, [])
+                        if selected:
+                            m = _performance_metrics(selected)
+                            report.append("{} · {} trades · {:.1f}% WR · PF {} · Exp {:+.3f}R · $".format(bucket, m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
+                    for bucket in sorted(set(buckets) - {"TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"}):
+                        m = _performance_metrics(buckets[bucket])
+                        report.append("{} · {} trades · $".format(bucket, m["trades"]) + "{:+.2f}".format(m["net_pnl"]))
+                    if not rows: report.append("No completed round trips in ledger.")
+                    report.append("Classified by final close reason; TP1 partial PnL is included.")
+                    queue.put_nowait({"kind": "text", "text": "\n".join(report)})
+                elif command == "/excursion":
+                    rows = [row for row in _trade_analytics(trades) if row.get("mae_r") is not None and row.get("mfe_r") is not None]
+                    avg_mae = sum(row["mae_r"] for row in rows) / len(rows) if rows else 0.0
+                    avg_mfe = sum(row["mfe_r"] for row in rows) / len(rows) if rows else 0.0
+                    report = ["📐 MAE / MFE ANALYSIS", "Completed trades with excursion data: {}".format(len(rows)), "Average MAE: {:.4f}R".format(avg_mae), "Average MFE: {:.4f}R".format(avg_mfe), "MAE/MFE sampled from observed mark prices while positions are open.", "Legacy trades without excursion tracking are excluded."]
+                    queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/restats":
                     trades.clear()
                     save_json(ledger_path, [])
@@ -763,7 +851,7 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V8.3 | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
+        "Adaptive SMC V8.3a Analytics | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
         "CONFIGURED" if telegram_enabled else "DISABLED",
     )
@@ -777,7 +865,7 @@ async def main() -> None:
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
-            "Commands: /stats · /restats"
+            "Commands: /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
     # First live reconciliation before any scanner is allowed to open a trade.
