@@ -721,7 +721,9 @@ async def main() -> None:
                     excursions = [row for row in rows if row.get("mae_r") is not None and row.get("mfe_r") is not None]
                     avg_mae = sum(row["mae_r"] for row in excursions) / len(excursions) if excursions else 0.0
                     avg_mfe = sum(row["mfe_r"] for row in excursions) / len(excursions) if excursions else 0.0
-                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Excursion samples: {} · Entry Health samples: {}".format(len(excursions), sum(1 for row in rows if row.get("entry_health_score", 0) > 0)), "PnL includes TP1 partials + final close; Expectancy R sums realized R per round trip."]
+                    health_scores = [row["entry_health_score"] for row in rows if row.get("entry_health_score", 0) > 0]
+                    avg_health = sum(health_scores) / len(health_scores) if health_scores else 0.0
+                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Avg Entry Health: {:.1f}/100 · Samples: {}".format(avg_health, len(health_scores)), "Excursion samples: {}".format(len(excursions)), "PnL includes TP1 partials + final close; Expectancy R sums realized R per round trip."]
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/symbolstats":
                     rows = _trade_analytics(trades)
