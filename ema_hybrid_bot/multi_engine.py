@@ -112,7 +112,7 @@ class MultiEngineRouter:
             return None
 
         close = df15.close.astype(float)
-        ema8, ema13 = self._ema(close, 8), self._ema(close, 13)
+        ema5, ema9 = self._ema(close, 5), self._ema(close, 9)
         hma16, hma32 = self._hma(close, 16), self._hma(close, 32)
         wma10, wma20 = self._wma(close, 10), self._wma(close, 20)
 
@@ -120,16 +120,16 @@ class MultiEngineRouter:
         rsi_sma = rsi14.rolling(14, min_periods=14).mean()
         adx14, _, _, chop14, _ = self._adx_chop(df15, 14)
 
-        long_stack = (ema8 > ema13) & (hma16 > hma32) & (wma10 > wma20)
-        short_stack = (ema8 < ema13) & (hma16 < hma32) & (wma10 < wma20)
+        long_stack = (ema5 > ema9) & (hma16 > hma32) & (wma10 > wma20)
+        short_stack = (ema5 < ema9) & (hma16 < hma32) & (wma10 < wma20)
 
         long_crossed = (
-            self._recent_cross(ema8, ema13, 10, "up")
+            self._recent_cross(ema5, ema9, 10, "up")
             & self._recent_cross(hma16, hma32, 10, "up")
             & self._recent_cross(wma10, wma20, 10, "up")
         )
         short_crossed = (
-            self._recent_cross(ema8, ema13, 10, "down")
+            self._recent_cross(ema5, ema9, 10, "down")
             & self._recent_cross(hma16, hma32, 10, "down")
             & self._recent_cross(wma10, wma20, 10, "down")
         )
@@ -152,13 +152,13 @@ class MultiEngineRouter:
             return None
         self.last_cross["MA_CROSS"] = bar_key
 
-        vals = [ema8.iloc[-1], ema13.iloc[-1], hma16.iloc[-1], hma32.iloc[-1],
+        vals = [ema5.iloc[-1], ema9.iloc[-1], hma16.iloc[-1], hma32.iloc[-1],
                 wma10.iloc[-1], wma20.iloc[-1], rsi14.iloc[-1], rsi_sma.iloc[-1],
                 adx14.iloc[-1], chop14.iloc[-1]]
         if not all(pd.notna(v) for v in vals):
             return None
         reason = (
-            f"MA_TRIPLE_CROSS_15M|EMA8/13={ema8.iloc[-1]:.6g}/{ema13.iloc[-1]:.6g}|"
+            f"MA_TRIPLE_CROSS_15M|EMA5/9={ema5.iloc[-1]:.6g}/{ema9.iloc[-1]:.6g}|"
             f"HMA16/32={hma16.iloc[-1]:.6g}/{hma32.iloc[-1]:.6g}|"
             f"WMA10/20={wma10.iloc[-1]:.6g}/{wma20.iloc[-1]:.6g}|"
             f"RSI14/SMA14={rsi14.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
@@ -248,7 +248,7 @@ class MultiEngineRouter:
                 ma_text = "MA_CROSS: WARMUP 15M candles < 60"
             else:
                 close = df15.close.astype(float)
-                e8, e13 = self._ema(close, 8), self._ema(close, 13)
+                e5, e9 = self._ema(close, 5), self._ema(close, 9)
                 h16, h32 = self._hma(close, 16), self._hma(close, 32)
                 w10, w20 = self._wma(close, 10), self._wma(close, 20)
                 r = self._rsi(close, 14)
@@ -260,12 +260,12 @@ class MultiEngineRouter:
                 if not all(pd.notna(v) for v in vals):
                     ma_text = "MA_CROSS: WARMUP indicators not ready"
                 else:
-                    long_stack = e8.iloc[-1] > e13.iloc[-1] and h16.iloc[-1] > h32.iloc[-1] and w10.iloc[-1] > w20.iloc[-1]
-                    short_stack = e8.iloc[-1] < e13.iloc[-1] and h16.iloc[-1] < h32.iloc[-1] and w10.iloc[-1] < w20.iloc[-1]
-                    bull_x = [self._recent_cross(e8,e13,10,"up").iloc[-1],
+                    long_stack = e5.iloc[-1] > e9.iloc[-1] and h16.iloc[-1] > h32.iloc[-1] and w10.iloc[-1] > w20.iloc[-1]
+                    short_stack = e5.iloc[-1] < e9.iloc[-1] and h16.iloc[-1] < h32.iloc[-1] and w10.iloc[-1] < w20.iloc[-1]
+                    bull_x = [self._recent_cross(e5,e9,10,"up").iloc[-1],
                               self._recent_cross(h16,h32,10,"up").iloc[-1],
                               self._recent_cross(w10,w20,10,"up").iloc[-1]]
-                    bear_x = [self._recent_cross(e8,e13,10,"down").iloc[-1],
+                    bear_x = [self._recent_cross(e5,e9,10,"down").iloc[-1],
                               self._recent_cross(h16,h32,10,"down").iloc[-1],
                               self._recent_cross(w10,w20,10,"down").iloc[-1]]
                     filt = float(adx_s.iloc[-1]) > 20 and float(chop_s.iloc[-1]) < 58
@@ -273,7 +273,7 @@ class MultiEngineRouter:
                     short_ready = short_stack and all(bear_x) and r.iloc[-1] < rs.iloc[-1] and filt
                     state = "LONG READY" if long_ready else "SHORT READY" if short_ready else "WAIT"
                     ma_text = (
-                        f"MA_CROSS: 15M TRIPLE CROSS | EMA8/13={float(e8.iloc[-1]):.6g}/{float(e13.iloc[-1]):.6g} "
+                        f"MA_CROSS: 15M TRIPLE CROSS | EMA5/9={float(e5.iloc[-1]):.6g}/{float(e9.iloc[-1]):.6g} "
                         f"HMA16/32={float(h16.iloc[-1]):.6g}/{float(h32.iloc[-1]):.6g} "
                         f"WMA10/20={float(w10.iloc[-1]):.6g}/{float(w20.iloc[-1]):.6g} | "
                         f"CrossRecent10 L/S={int(all(bull_x))}/{int(all(bear_x))} | "
