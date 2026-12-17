@@ -244,19 +244,19 @@ class MultiEngineRouter:
             return f"SMC_ICT DIAGNOSTIC ERROR ({str(exc)[:80]})"
 
     def status_text(self, df4h, df1h, df5, daily=None, df15=None, df1m=None):
-        """Read-only per-engine diagnostics. Does not consume cross keys or create orders."""
+        """Read-only diagnostics: SMC context plus MA_CROSS 5M trigger / 1H quality."""
         smc_text = self._smc_status(daily, df4h, df1h, df15, df5, df1m)
         try:
-            if not self._closed(df15, 60):
-                ma_text = "MA_CROSS: WARMUP 15M candles < 60"
+            if not self._closed(df5, 60) or not self._closed(df1h, 60):
+                ma_text = "MA_CROSS: WARMUP requires 5M trigger + 1H quality candles"
             else:
-                close = df15.close.astype(float)
-                e5, e9 = self._ema(close, 5), self._ema(close, 9)
-                h16, h32 = self._hma(close, 16), self._hma(close, 32)
-                w10, w20 = self._wma(close, 10), self._wma(close, 20)
-                r = self._rsi(close, 14)
+                c5 = df5.close.astype(float)
+                e5, e9 = self._ema(c5, 5), self._ema(c5, 9)
+                h16, h32 = self._hma(c5, 16), self._hma(c5, 32)
+                w10, w20 = self._wma(c5, 10), self._wma(c5, 20)
+                r = self._rsi(df1h.close.astype(float), 14)
                 rs = r.rolling(14, min_periods=14).mean()
-                adx_s, _, _, chop_s, _ = self._adx_chop(df15, 14)
+                adx_s, _, _, chop_s, _ = self._adx_chop(df1h, 14)
                 vals = [e5.iloc[-1], e9.iloc[-1], h16.iloc[-1], h32.iloc[-1],
                         w10.iloc[-1], w20.iloc[-1], r.iloc[-1], rs.iloc[-1],
                         adx_s.iloc[-1], chop_s.iloc[-1]]
@@ -271,20 +271,19 @@ class MultiEngineRouter:
                     bear_x = [self._recent_cross(e5,e9,6,"down").iloc[-1],
                               self._recent_cross(h16,h32,6,"down").iloc[-1],
                               self._recent_cross(w10,w20,6,"down").iloc[-1]]
-                    filt = float(adx_s.iloc[-1]) > 20 and float(chop_s.iloc[-1]) < 58
-                    long_ready = long_stack and all(bull_x) and r.iloc[-1] > rs.iloc[-1] and filt
-                    short_ready = short_stack and all(bear_x) and r.iloc[-1] < rs.iloc[-1] and filt
+                    quality = float(adx_s.iloc[-1]) > 20 and float(chop_s.iloc[-1]) < 58
+                    long_ready = long_stack and all(bull_x) and float(r.iloc[-1]) > float(rs.iloc[-1]) and quality
+                    short_ready = short_stack and all(bear_x) and float(r.iloc[-1]) < float(rs.iloc[-1]) and quality
                     state = "LONG READY" if long_ready else "SHORT READY" if short_ready else "WAIT"
                     ma_text = (
-                        f"MA_CROSS: 15M TRIPLE CROSS | EMA5/9={float(e5.iloc[-1]):.6g}/{float(e9.iloc[-1]):.6g} "
+                        f"MA_CROSS: ENTRY=5M TRIPLE CROSS | EMA5/9={float(e5.iloc[-1]):.6g}/{float(e9.iloc[-1]):.6g} "
                         f"HMA16/32={float(h16.iloc[-1]):.6g}/{float(h32.iloc[-1]):.6g} "
                         f"WMA10/20={float(w10.iloc[-1]):.6g}/{float(w20.iloc[-1]):.6g} | "
                         f"CrossRecent6 L/S={int(all(bull_x))}/{int(all(bear_x))} | "
-                        f"RSI14/SMA14={float(r.iloc[-1]):.1f}/{float(rs.iloc[-1]):.1f} | "
+                        f"QUALITY=1H RSI14/SMA14={float(r.iloc[-1]):.1f}/{float(rs.iloc[-1]):.1f} | "
                         f"ADX14={float(adx_s.iloc[-1]):.1f} {'PASS' if float(adx_s.iloc[-1])>20 else 'BLOCK'} "
                         f"CHOP14={float(chop_s.iloc[-1]):.1f} {'PASS' if float(chop_s.iloc[-1])<58 else 'BLOCK'} | {state}"
                     )
-
         except Exception as exc:
             ma_text = f"MA_CROSS: DIAGNOSTIC ERROR ({str(exc)[:80]})"
         return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text}"
