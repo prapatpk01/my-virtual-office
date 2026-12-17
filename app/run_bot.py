@@ -151,6 +151,78 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     )
 
 
+
+def position_health(position, indicators: dict) -> dict:
+    """Read-only health score for an open Adaptive SMC position."""
+    direction = position.direction.upper()
+    structure = indicators.get("m15") or {}
+    quality = indicators.get("quality_long" if direction == "LONG" else "quality_short") or {}
+    context = indicators.get("m15_context") or {}
+    score, reasons = 0.0, []
+    trend_bias = str(indicators.get("trend_bias", indicators.get("tss_bias", "NEUTRAL"))).upper()
+    if trend_bias == direction:
+        score += 35; reasons.append("1H aligned")
+    elif trend_bias == "NEUTRAL":
+        score += 17.5; reasons.append("1H neutral")
+    else:
+        reasons.append("1H opposing")
+    structure_ok = bool(structure.get("allow_long" if direction == "LONG" else "allow_short"))
+    structure_bias = str(indicators.get("structure_bias", "NEUTRAL")).upper()
+    if structure_ok:
+        score += 25; reasons.append("M15 structure supports")
+    elif structure_bias in {"NEUTRAL", "UNKNOWN"} or indicators.get("structure") == "TRANSITION":
+        score += 12; reasons.append("M15 transition")
+    else:
+        reasons.append("M15 structure opposing")
+    quality_score = max(0.0, min(100.0, float(quality.get("score", 0.0) or 0.0)))
+    score += quality_score * 0.25
+    reasons.append("M5 quality {:.0f}/100".format(quality_score))
+    if quality.get("veto"):
+        score = max(0.0, score - 10.0); reasons.append("KDJ veto")
+    context_state = str(context.get("state", "WARMUP")).upper()
+    score += {"STRONG": 10.0, "MODERATE": 8.0, "BUILDING": 5.0, "WEAK": 1.0}.get(context_state, 4.0)
+    reasons.append("M15 ADX " + context_state)
+    opposing_choch = bool(indicators.get("runner_exit_long" if direction == "LONG" else "runner_exit_short"))
+    if not opposing_choch:
+        score += 5.0; reasons.append("No opposing CHOCH")
+    else:
+        reasons.append("Opposing M15 CHOCH")
+    score = round(max(0.0, min(100.0, score)))
+    label = "HEALTHY" if score >= 80 else "CAUTION" if score >= 60 else "WEAK"
+    return {"score": score, "label": label, "reasons": reasons, "trend_bias": trend_bias,
+            "structure": str(indicators.get("structure", "UNKNOWN")), "quality": quality_score,
+            "adx_state": context_state, "opposing_choch": opposing_choch}
+
+
+def position_monitor_text(symbol: str, position, mark_price: float, indicators: dict) -> str:
+    """Build read-only Railway log snapshot; does not influence order management."""
+    mark = float(mark_price or position.entry)
+    long_side = position.direction == "LONG"
+    sign = 1.0 if long_side else -1.0
+    def distance(target: float) -> str:
+        remaining = max(0.0, (float(target) - mark) * sign)
+        pct = remaining / max(abs(mark), 1e-12) * 100.0
+        return "{:,.5f} ({:.2f}%)".format(remaining, pct)
+    unrealized = (mark - position.entry) * position.size if long_side else (position.entry - mark) * position.size
+    total_open_pnl = float(position.realized_pnl) + unrealized
+    tp1_state = "HIT · 50% BANKED" if position.tp1_hit else "WAITING"
+    tp2_state = "HIT" if position.tp2_hit else ("WAITING TP1" if not position.tp1_hit else "WAITING")
+    health = position_health(position, indicators or {})
+    health_detail = " | ".join(health["reasons"])
+    return (
+        "[{}] POSITION MONITOR | {} {}\n".format(symbol, position.direction, position.style)
+        + "Entry={:,.5f} | Mark={:,.5f} | Size remaining={:.6g}\n".format(position.entry, mark, position.size)
+        + "SL={:,.5f} | SL distance={}{}\n".format(position.sl, distance(position.sl), " | SL LOCKED" if position.be_moved else "")
+        + "TP1={:,.5f} | TP1 status={} | To TP1={}\n".format(position.tp1, tp1_state, distance(position.tp1))
+        + "TP2={:,.5f} | TP2 status={} | To TP2={}\n".format(position.tp2, tp2_state, distance(position.tp2))
+        + "Unrealized PnL=$" + "{:+.2f} | Realized partial=$" + "{:+.2f} | Open trade PnL=$" + "{:+.2f}\n".format(unrealized, position.realized_pnl, total_open_pnl)
+        + "POSITION HEALTH={} {}/100 | {}\n".format(health["label"], health["score"], health_detail)
+        + "1H={} | M15={} | M5 quality={:.0f}/100 | M15 context={} | Held={}".format(
+            health["trend_bias"], health["structure"], health["quality"], health["adx_state"],
+            duration(time.time() - position.opened_at))
+    )
+
+
 def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float) -> str:
     closed = [t for t in trades if t.get("event") == "CLOSE"]
     partials = [t for t in trades if t.get("event") == "PARTIAL"]
@@ -331,6 +403,9 @@ async def main() -> None:
     stats_meta = load_json(stats_meta_path, {"started_at": time.time()})
     stats_started_at = float(stats_meta.get("started_at", time.time()))
     latest_candles, prices = {}, {}
+    latest_indicators: dict[str, dict] = {}
+    last_position_monitor: dict[str, float] = {}
+    position_monitor_interval = max(15, int(os.getenv('POSITION_MONITOR_INTERVAL_SECONDS', '60')))
 
     def telegram_api(method: str, fields: dict, photo: str = ""):
         url = f"https://api.telegram.org/bot{token}/{method}"
@@ -687,6 +762,15 @@ async def main() -> None:
                         if event:
                             record_event(event)
 
+                    # Read-only position health/status snapshot; never changes orders or strategy decisions.
+                    if bot.position_open and live_price:
+                        now_mono = time.monotonic()
+                        if now_mono - last_position_monitor.get(symbol, 0.0) >= position_monitor_interval:
+                            logger.info("%s", position_monitor_text(
+                                symbol, bot.position, live_price, latest_indicators.get(symbol, {})
+                            ))
+                            last_position_monitor[symbol] = now_mono
+
                     # Entry and structure decisions are made once per newly closed M5 candle.
                     if bar_ts == last_5m_bar.get(symbol):
                         continue
@@ -695,6 +779,8 @@ async def main() -> None:
                     closed_15m = await get_closed_cached(symbol, "15m", 140, 15 * 60)
                     closed_1h = await get_closed_cached(symbol, "1h", 90, 60 * 60)
                     indicators = compute(closed_5m, closed_15m, closed_1h)
+                    if indicators:
+                        latest_indicators[symbol] = indicators
                     if not indicators:
                         log_status(
                             symbol, "[%s] WAIT MTF warmup | M5=%d M15=%d H1=%d",
