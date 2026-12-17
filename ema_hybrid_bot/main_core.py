@@ -152,6 +152,17 @@ class Bot(base.Bot):
         super().__init__()
         self.strat = EMAHybridProStrategy(self.cfg.strategy_config())
         self._okx_reconnect_lock = asyncio.Lock()
+        # Short-lived closed-candle cache avoids repeated identical OKX OHLCV
+        # downloads from the scan loop and the open-position health monitor.
+        self._ohlcv_cache = {}
+        self._ohlcv_cache_ttl = {
+            "1m": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_1M_SEC", "3"))),
+            "5m": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_5M_SEC", "5"))),
+            "15m": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_15M_SEC", "10"))),
+            "1h": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_1H_SEC", "30"))),
+            "4h": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_4H_SEC", "60"))),
+            "1d": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_1D_SEC", "300"))),
+        }
         self._ema_journal_path = os.path.join(self.cfg.state_dir, "ema_hybrid_trades.jsonl")
         self._ema_stats_reset_path = os.path.join(self.cfg.state_dir, "ema_hybrid_stats_reset.json")
         self.ema_journal = self._load_ema_journal()
@@ -350,6 +361,13 @@ class Bot(base.Bot):
         )
 
     async def _frame(self, symbol, tf, minutes, limit=300):
+        now_mono = time.monotonic()
+        cache_key = (str(symbol), str(tf), int(limit))
+        cached = self._ohlcv_cache.get(cache_key)
+        ttl = float(self._ohlcv_cache_ttl.get(str(tf), 2.0))
+        if cached is not None and now_mono - cached[0] < ttl:
+            return cached[1].copy(deep=True)
+
         now_ms = int(time.time() * 1000)
         try:
             raw = await self.client.fetch_ohlcv(symbol, tf, limit=limit)
@@ -360,10 +378,23 @@ class Bot(base.Bot):
             raw = await self.client.fetch_ohlcv(symbol, tf, limit=limit)
 
         df = _ohlcv_to_df(raw)
-        if df.empty:
-            return df
-        close_ms = (df.index.astype("int64") // 1_000_000) + minutes * 60_000
-        return df[close_ms <= now_ms]
+        if not df.empty:
+            close_ms = (df.index.astype("int64") // 1_000_000) + minutes * 60_000
+            df = df[close_ms <= now_ms]
+
+        # Keep cache bounded and store only fully closed candles. Return copies
+        # so downstream indicators cannot mutate the shared cached DataFrame.
+        if len(self._ohlcv_cache) >= 256:
+            expired = [
+                key for key, value in self._ohlcv_cache.items()
+                if now_mono - value[0] >= float(self._ohlcv_cache_ttl.get(str(key[1]), 2.0))
+            ]
+            for key in expired:
+                self._ohlcv_cache.pop(key, None)
+            while len(self._ohlcv_cache) >= 256:
+                self._ohlcv_cache.pop(next(iter(self._ohlcv_cache)))
+        self._ohlcv_cache[cache_key] = (now_mono, df.copy(deep=True))
+        return df
 
     async def _reconcile_startup(self):
         await super()._reconcile_startup()
