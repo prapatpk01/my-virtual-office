@@ -1,4 +1,4 @@
-"""Adaptive SMC MTF V8.0 runner.
+"""Adaptive SMC MTF V8.3 runner.
 
 Closed-candle decision pipeline:
   1H  Trend direction
@@ -559,7 +559,7 @@ async def main() -> None:
     def record_event(event: dict | None) -> None:
         if not event:
             return
-        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8"})
+        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8.3"})
         save_json(ledger_path, trades[-2000:])
  
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
