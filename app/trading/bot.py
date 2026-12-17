@@ -22,6 +22,7 @@ from .strategies.wt_adx_strategy import WTADXStrategy
 from .risk_manager import RiskManager
 from .telegram_notifier import TelegramNotifier
 from .signal_state import SignalState
+from .position_monitor import PositionMonitor
 from .engines.portfolio_engine import PortfolioEngine
 from .engines.drift_detector import DriftAction
 
@@ -125,6 +126,8 @@ class TradingBot:
         # exit_fee.  fee_frac_left tracks how much of the entry fee is still
         # unallocated after partial TPs. key = "symbol||strategy_name"
         self._entry_fills: dict[str, dict] = {}
+        # Read-only telemetry; it never sends orders or mutates SL/TP.
+        self.position_monitor = PositionMonitor(interval_seconds=300)
 
         # Portfolio-level risk engine (shared across all strategies)
         self._portfolio = PortfolioEngine(
@@ -596,6 +599,12 @@ class TradingBot:
                 except Exception as e:
                     logger.error("tick_open_position error [%s %s]: %s", strategy_name, sym, e)
 
+            # Read-only position status and health snapshot, every five minutes.
+            try:
+                self.position_monitor.observe(pos_info, price, strategy_inst)
+            except Exception as e:
+                logger.warning("[POSITION MONITOR] observe failed [%s %s]: %s", strategy_name, sym, e)
+
             # Fallback: risk-manager hard SL/TP stop check
             trigger = self.risk.check_stops(sym, price, strategy=strategy_name)
             if trigger:
@@ -1042,6 +1051,7 @@ class TradingBot:
         Feeds the learning engine and releases portfolio engine slot.
         """
         pos_key   = f"{symbol}||{strategy_name}"
+        self.position_monitor.on_exit(symbol, strategy_name, exit_price, reason)
         open_time = self._position_open_times.pop(pos_key, time.time())
         duration_min = (time.time() - open_time) / 60.0
 
@@ -1517,6 +1527,15 @@ class TradingBot:
                 "avg_px": entry_px, "size": entry_sz,
                 "fee": getattr(order, "fee", 0.0) or 0.0, "fee_frac_left": 1.0,
             }
+            self.position_monitor.on_entry(
+                symbol=sym, strategy=strategy_name, side=direction,
+                entry=entry_px, amount=entry_sz, stop_loss=sl_p,
+                tp1=(signal.metadata or {}).get("tp1_price"), tp2=tp_p,
+                paper=self.connector.paper,
+                setup=(signal.metadata or {}).get("setup_family"),
+                module=(signal.metadata or {}).get("selected_strategy"),
+                confidence=(signal.metadata or {}).get("strategy_confidence"),
+            )
 
             # Attach the hard SL/TP on the exchange itself (OKX algo orders), so
             # the stop/target are enforced even if the bot loop stalls. No-op in
