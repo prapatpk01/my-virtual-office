@@ -1,9 +1,9 @@
-"""Adaptive SMC MTF V8.0 indicator engine.
+"""Adaptive SMC MTF V8.3 indicator engine.
 
 Pipeline (closed candles only):
-  1H  Trend direction (EMA5/9 + RSI14/SMARSI14)
+  1H  Trend direction (WMA10/20 + RSI14/SMARSI14)
   15M Context quality (EMA20 + market structure + ADX14)
-  5M  Entry trigger (EMA8/13 crossover in the 1H direction)
+  5M  SMC/ICT entry (liquidity sweep, IFVG, BOS and pullback)
   
   
 
@@ -142,17 +142,17 @@ def _pivots(values,kind,left=2,right=2):
 
 
 def _trend_1h(candles):
-    """Closed-candle 1H bias: EMA8/13 alignment, close vs EMA8, RSI14 vs SMARSI14."""
+    """Closed-candle 1H bias: WMA10/20 alignment, close vs WMA10, RSI14 vs SMARSI14."""
     c=_series(candles,"close",4)
     if len(c)<35:return {"bias":"NEUTRAL","score":0.0}
-    e8=ema(c,8); e13=ema(c,13); r=_rsi(c,14); rs=_sma(r,14)
-    long_ok=e8[-1]>e13[-1] and c[-1]>e8[-1] and r[-1]>rs[-1]
-    short_ok=e8[-1]<e13[-1] and c[-1]<e8[-1] and r[-1]<rs[-1]
+    w10=_wma(c,10); w20=_wma(c,20); r=_rsi(c,14); rs=_sma(r,14)
+    long_ok=w10[-1]>w20[-1] and c[-1]>w10[-1] and r[-1]>rs[-1]
+    short_ok=w10[-1]<w20[-1] and c[-1]<w10[-1] and r[-1]<rs[-1]
     bias="LONG" if long_ok else "SHORT" if short_ok else "NEUTRAL"
-    spread=abs(e8[-1]-e13[-1])/max(abs(c[-1]),1e-12)*10000.0
+    spread=abs(w10[-1]-w20[-1])/max(abs(c[-1]),1e-12)*10000.0
     rsi_edge=abs(r[-1]-rs[-1])
     score=min(100.0,60.0+min(spread,20.0)+min(rsi_edge,20.0)) if bias!="NEUTRAL" else 40.0
-    return {"bias":bias,"score":score,"close":c[-1],"ema8":e8[-1],"ema13":e13[-1],
+    return {"bias":bias,"score":score,"close":c[-1],"wma10":w10[-1],"wma20":w20[-1],
             "rsi14":r[-1],"smarsi14":rs[-1],"long_ok":long_ok,"short_ok":short_ok}
 
 def _entry_cross_5m(candles):
@@ -499,7 +499,7 @@ def compute(c5m,c15m=None,c1h=None):
     if not qs.get("pass"):short_blockers.append("KDJ_VETO_SHORT" if qs.get("veto") else f"QUALITY_{qs.get('score',0):.0f}")
 
     cycle=_ts(c5m[int((sweep_l if d=="LONG" else sweep_s if d=="SHORT" else {}).get("index",len(c5m)-1))]) if d!="NONE" else ""
-    trigger=(f"1H EMA8/13+RSI/SMARSI {trend['bias']} → M15 {structure.get('state')} → "
+    trigger=(f"1H WMA10/20+RSI/SMARSI {trend['bias']} → M15 {structure.get('state')} → "
              f"M5 SWEEP/MSS+DISPLACEMENT → {chosen.get('type','ZONE')} RETEST+REJECTION → "
              f"QUALITY={quality.get('score',0):.0f} {d}") if d!="NONE" else ""
     return {"schema":ENGINE_SCHEMA,"timeframe":"5M_SMC_ICT_ENTRY_V10","open":o5[-1],"high":h5[-1],"low":l5[-1],
