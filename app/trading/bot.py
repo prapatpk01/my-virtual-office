@@ -139,6 +139,9 @@ class TradingBot:
         # Tick counter — used for periodic drift alerts
         self._tick_count = 0
         self._last_drift_alert_tick = 0
+        # Last fully closed 5m candle logged per strategy; prevents duplicate
+        # [SCAN] lines during the same candle when the bot loop ticks faster.
+        self._last_scan_log_bar_ts: dict[str, int] = {}
 
         # Warm-up: skip opening new positions for the first N ticks after
         # (re)start, so a restart doesn't fire an entry off the very first
@@ -690,7 +693,38 @@ class TradingBot:
                 if hasattr(strategy, "_entry_threshold_bonus"):
                     strategy._entry_threshold_bonus = self.risk.entry_threshold_bonus(strategy.symbol)
                 signal = await strategy.analyze(candles, current_price, mtf_candles=mtf_candles)
-                self._log_scan(strategy.symbol, strategy.name, current_price, signal)
+
+                # 5m-entry strategies print one scan line only after a NEW
+                # 5m candle is fully closed. The strategy's own closed-candle
+                # logic remains authoritative; this gate controls log cadence.
+                should_log_scan = True
+                if getattr(strategy, "entry_tf", "") == "5m":
+                    try:
+                        _scan_5m = mtf_candles.get("5m", [])
+                        _closed = getattr(strategy, "_closed_candle_series", None)
+                        _bar_ts = getattr(strategy, "_bar_ts", None)
+                        if callable(_closed) and callable(_bar_ts):
+                            _closed_5m = _closed(
+                                _scan_5m, 5 * 60_000,
+                                getattr(strategy, "closed_bar_grace_ms", 1500),
+                            )
+                            if _closed_5m:
+                                _closed_ts = int(_bar_ts(_closed_5m[-1]))
+                                _scan_key = f"{strategy.name}||{strategy.symbol}"
+                                _previous_ts = self._last_scan_log_bar_ts.get(_scan_key)
+                                should_log_scan = _previous_ts != _closed_ts
+                                if should_log_scan:
+                                    self._last_scan_log_bar_ts[_scan_key] = _closed_ts
+                            else:
+                                should_log_scan = False
+                    except Exception as _scan_log_err:
+                        logger.warning(
+                            "[SCAN] closed-5m log gate failed [%s %s]: %s",
+                            strategy.name, strategy.symbol, _scan_log_err,
+                        )
+                        should_log_scan = False
+                if should_log_scan:
+                    self._log_scan(strategy.symbol, strategy.name, current_price, signal)
 
                 sig_dict = {
                     "strategy":   strategy.name,
