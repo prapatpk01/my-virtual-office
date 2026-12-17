@@ -165,36 +165,39 @@ class MultiEngineRouter:
         try:
             if not all(self.smc._valid(x, 35) for x in (df4h, df1h, df15, df5)):
                 return "SMC_ICT WARMUP: insufficient 4H/1H/15M/5M candles"
-            side = self.smc._direction_1h(df1h)
-            if side is None:
-                return "SMC_ICT BLOCK: 1H WMA8/15 and RSI14/SMARSI14 not aligned"
+            structure_side = self.smc._structure_bias(df1h)
             h = self.smc._structure(df4h)
-            if h:
-                h4_state = "ALIGNED" if h["side"] == side else f"COUNTER_{h['side'].upper()}_SOFT"
-            else:
-                h4_state = "RANGE_ONLY"
+            h4_state = f"{h['side'].upper()}_CONTEXT" if h else "RANGE_CONTEXT"
             px = float(df5.close.iloc[-1])
-            if h:
-                mid = (h["range_low"] + h["range_high"]) / 2.0
-            else:
-                mid = (float(df4h.low.tail(30).min()) + float(df4h.high.tail(30).max())) / 2.0
+            mid = ((h["range_low"] + h["range_high"]) / 2.0 if h else
+                  (float(df4h.low.tail(30).min()) + float(df4h.high.tail(30).max())) / 2.0)
             location = "DISCOUNT" if px < mid else "PREMIUM" if px > mid else "MID"
             atr = self.smc._atr(df5, self.smc.atr_len)
             if atr <= 0:
                 return "SMC_ICT BLOCK: 5M ATR invalid"
+            day_data = daily.iloc[:-1] if self.smc._valid(daily, 3) else daily
+            candidates = ([structure_side, "short" if structure_side == "long" else "long"]
+                          if structure_side else
+                          ([h["side"], "short" if h["side"] == "long" else "long"] if h else ["long", "short"]))
+            side, trigger = None, None
+            for candidate in candidates:
+                found = self.smc._sweep_and_mss(df5, df1m, candidate, day_data)
+                if found is not None:
+                    side, trigger = candidate, found
+                    break
+            if side is None:
+                return (f"SMC_ICT STRUCTURE={structure_side.upper() if structure_side else 'MIXED'} | "
+                        f"4H={h4_state} | PD={location} CONTEXT ONLY | WAIT SWEEP THEN MSS")
+            reversal = structure_side is not None and side != structure_side
             poi = self.smc._poi(df1h, df15, side, px, atr)
             if poi is None:
-                return f"SMC_ICT {side.upper()} | 1H WMA/RSI PASS | 4H={h4_state} | POI NOT FOUND WITHIN 2.5 ATR"
+                return (f"SMC_ICT {side.upper()} | 1H_STRUCTURE={structure_side or 'MIXED'} | "
+                        f"4H={h4_state} | POI NOT FOUND WITHIN 2.5 ATR")
             _, tf_name, poi_name, poi_low, poi_high = poi
-            trigger = self.smc._sweep_and_mss(
-                df5, df1m, side, daily.iloc[:-1] if self.smc._valid(daily, 3) else daily
-            )
-            if trigger is None:
-                return (f"SMC_ICT {side.upper()} | 1H WMA/RSI PASS | 4H={h4_state} | "
-                        f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}] PASS | "
-                        f"PD={location} CONTEXT ONLY | WAIT SWEEP THEN MSS")
-            return (f"SMC_ICT {side.upper()} | WMA/RSI + 4H BOS PASS | "
-                    f"{tf_name} {poi_name} PASS | PD={location} SOFT | {trigger[1]} PASS")
+            return (f"SMC_ICT {side.upper()} | 1H_STRUCTURE={structure_side or 'MIXED'} | "
+                    f"4H={h4_state} CONTEXT | {tf_name} {poi_name} PASS | "
+                    f"PD={location} CONTEXT | {trigger[1]} PASS | "
+                    f"{'REVERSAL_OVERRIDE' if reversal else 'STRUCTURE_DIRECTION'}")
         except Exception as exc:
             return f"SMC_ICT DIAGNOSTIC ERROR ({str(exc)[:80]})"
 
