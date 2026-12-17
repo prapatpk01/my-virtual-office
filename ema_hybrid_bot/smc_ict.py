@@ -81,123 +81,180 @@ class SMCICTPlanner:
         v = tr.ewm(alpha=1/n, adjust=False, min_periods=n).mean().iloc[-1]
         return float(v) if pd.notna(v) else 0.0
 
-    def _poi(self, df1h: pd.DataFrame, df15: pd.DataFrame, side: str):
-        """Find recent opposing candle OB and a same-direction 3-candle FVG."""
+    @staticmethod
+    def _direction_1h(df: pd.DataFrame):
+        close = df.close.astype(float)
+        def wma(n):
+            weights = pd.Series(range(1, n + 1), dtype=float).to_numpy()
+            return close.rolling(n, min_periods=n).apply(
+                lambda x: float((x * weights).sum() / weights.sum()), raw=True
+            )
+        delta = close.diff()
+        gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+        loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+        rsi = 100 - 100 / (1 + gain / loss.replace(0, 1e-12))
+        smarsi = rsi.rolling(14, min_periods=14).mean()
+        w8, w15 = wma(8).iloc[-1], wma(15).iloc[-1]
+        rv, rm = rsi.iloc[-1], smarsi.iloc[-1]
+        if not all(pd.notna(x) for x in (w8, w15, rv, rm)):
+            return None
+        if w8 > w15 and rv > rm:
+            return "long"
+        if w8 < w15 and rv < rm:
+            return "short"
+        return None
+
+    def _poi(self, df1h: pd.DataFrame, df15: pd.DataFrame, side: str,
+             current: float, atr: float):
+        """Select the nearest valid recent OB/FVG; do not let an unrelated newest zone hide it."""
         candidates = []
         for name, df in (("1H", df1h), ("15M", df15)):
             start = max(2, len(df) - self.max_poi_age)
             for i in range(start, len(df) - 1):
                 o, c = float(df.open.iloc[i]), float(df.close.iloc[i])
-                nxt = df.iloc[i+1]
-                bullish_impulse = float(nxt.close) > float(nxt.open) and float(nxt.close) > float(df.high.iloc[i-1])
-                bearish_impulse = float(nxt.close) < float(nxt.open) and float(nxt.close) < float(df.low.iloc[i-1])
+                nxt = df.iloc[i + 1]
+                bullish_impulse = float(nxt.close) > float(nxt.open) and float(nxt.close) > float(df.high.iloc[i - 1])
+                bearish_impulse = float(nxt.close) < float(nxt.open) and float(nxt.close) < float(df.low.iloc[i - 1])
                 if side == "long" and c < o and bullish_impulse:
-                    lo, hi = min(o, c), max(o, c)
-                    candidates.append((i, name, "OB", lo, hi))
+                    candidates.append((i, name, "OB", min(o, c), max(o, c)))
                 elif side == "short" and c > o and bearish_impulse:
-                    lo, hi = min(o, c), max(o, c)
-                    candidates.append((i, name, "OB", lo, hi))
-            for i in range(max(2, len(df)-self.max_poi_age), len(df)):
+                    candidates.append((i, name, "OB", min(o, c), max(o, c)))
+            for i in range(start, len(df)):
                 if side == "long":
-                    lo, hi = float(df.high.iloc[i-2]), float(df.low.iloc[i])
+                    lo, hi = float(df.high.iloc[i - 2]), float(df.low.iloc[i])
                     if hi > lo:
                         candidates.append((i, name, "FVG", lo, hi))
                 else:
-                    lo, hi = float(df.high.iloc[i]), float(df.low.iloc[i-2])
+                    lo, hi = float(df.high.iloc[i]), float(df.low.iloc[i - 2])
                     if hi > lo:
                         candidates.append((i, name, "FVG", lo, hi))
         if not candidates:
             return None
-        # Prefer an overlapping OB/FVG confluence; otherwise latest POI.
-        obs = [x for x in candidates if x[2] == "OB"]
-        fvgs = [x for x in candidates if x[2] == "FVG"]
-        overlaps = []
-        for ob in obs:
-            for fvg in fvgs:
-                lo, hi = max(ob[3], fvg[3]), min(ob[4], fvg[4])
-                if lo < hi:
-                    overlaps.append((max(ob[0], fvg[0]), ob[1]+"/"+fvg[1],
-                                     "OB+FVG", lo, hi))
-        return max(overlaps or candidates, key=lambda x: x[0])
+        # Keep only zones that are nearby; prefer a zone containing price, then shortest distance,
+        # then the freshest zone. This avoids blindly selecting the latest but irrelevant POI.
+        nearby = []
+        for item in candidates:
+            lo, hi = item[3], item[4]
+            distance = 0.0 if lo <= current <= hi else min(abs(current - lo), abs(current - hi))
+            if distance <= 2.5 * atr:
+                nearby.append((item, distance))
+        if not nearby:
+            return None
+        item, _ = min(nearby, key=lambda pair: (pair[1], -pair[0][0]))
+        return item
 
     def _sweep_and_mss(self, df5: pd.DataFrame, df1m: pd.DataFrame, side: str,
                        previous_day: pd.DataFrame):
-        """Require a closed-candle liquidity sweep followed by MSS in bias direction."""
+        """Find a closed-candle liquidity sweep followed by a later MSS within a short window."""
         fast = df1m if self._valid(df1m, 20) else df5
-        if len(fast) < 2*self.swing + 8:
+        if len(fast) < 2 * self.swing + 8:
             return None
-        highs, lows = self._pivots(fast.iloc[:-1])
+        # Use completed bars only. Sweep may occur before the latest MSS candle.
+        data = fast.iloc[:-1].copy()
+        highs, lows = self._pivots(data)
         if not highs or not lows:
             return None
         last = fast.iloc[-1]
-        prev_high = max(x[1] for x in highs[-8:])
-        prev_low = min(x[1] for x in lows[-8:])
-        pdh = float(previous_day.high.iloc[-1]) if self._valid(previous_day, 2) else prev_high
-        pdl = float(previous_day.low.iloc[-1]) if self._valid(previous_day, 2) else prev_low
+        recent_highs = [x[1] for x in highs[-8:]]
+        recent_lows = [x[1] for x in lows[-8:]]
+        pdh = float(previous_day.high.iloc[-1]) if self._valid(previous_day, 2) else max(recent_highs)
+        pdl = float(previous_day.low.iloc[-1]) if self._valid(previous_day, 2) else min(recent_lows)
+        window = min(16, len(data))
+        start = len(data) - window
+        sweep_idx = None
+        sweep_extreme = None
         if side == "long":
-            sweep_level = min(prev_low, pdl)
-            swept = float(last.low) < sweep_level and float(last.close) > sweep_level
-            mss = float(last.close) > max(x[1] for x in highs[-3:])
-            extreme = min(float(last.low), sweep_level)
-            return (extreme, "SELLSIDE_SWEEP+MSS") if swept and mss else None
-        sweep_level = max(prev_high, pdh)
-        swept = float(last.high) > sweep_level and float(last.close) < sweep_level
-        mss = float(last.close) < min(x[1] for x in lows[-3:])
-        extreme = max(float(last.high), sweep_level)
-        return (extreme, "BUYSIDE_SWEEP+MSS") if swept and mss else None
+            levels = sorted(set(recent_lows[-4:] + [pdl]), reverse=True)
+            for i in range(len(data) - 1, start - 1, -1):
+                bar = data.iloc[i]
+                hit = next((level for level in levels
+                            if float(bar.low) < level and float(bar.close) > level), None)
+                if hit is not None:
+                    sweep_idx, sweep_extreme = i, min(float(bar.low), hit)
+                    break
+            if sweep_idx is None:
+                return None
+            post_highs, _ = self._pivots(data.iloc[sweep_idx + 1:])
+            levels_after = [v for _, v in post_highs]
+            if not levels_after:
+                levels_after = recent_highs[-3:]
+            mss_level = max(levels_after[-3:])
+            if float(last.close) <= mss_level:
+                return None
+            return (float(sweep_extreme), "SELLSIDE_SWEEP_THEN_MSS")
+        levels = sorted(set(recent_highs[-4:] + [pdh]))
+        for i in range(len(data) - 1, start - 1, -1):
+            bar = data.iloc[i]
+            hit = next((level for level in levels
+                        if float(bar.high) > level and float(bar.close) < level), None)
+            if hit is not None:
+                sweep_idx, sweep_extreme = i, max(float(bar.high), hit)
+                break
+        if sweep_idx is None:
+            return None
+        _, post_lows = self._pivots(data.iloc[sweep_idx + 1:])
+        levels_after = [v for _, v in post_lows]
+        if not levels_after:
+            levels_after = recent_lows[-3:]
+        mss_level = min(levels_after[-3:])
+        if float(last.close) >= mss_level:
+            return None
+        return (float(sweep_extreme), "BUYSIDE_SWEEP_THEN_MSS")
 
     def build(self, daily: pd.DataFrame, h4: pd.DataFrame, h1: pd.DataFrame,
               m15: pd.DataFrame, m5: pd.DataFrame, m1: pd.DataFrame):
-        if not all(self._valid(x, 35) for x in (daily, h4, h1, m15, m5)):
+        if not all(self._valid(x, 35) for x in (h4, h1, m15, m5)):
             return None
-        d_bias, h_bias = self._structure(daily), self._structure(h4)
-        if not d_bias or not h_bias or d_bias["side"] != h_bias["side"]:
+        # 1H WMA8/15 + RSI14/SMARSI14 is the directional authority for SMC_ICT too.
+        side = self._direction_1h(h1)
+        if side is None:
             return None
-        side = d_bias["side"]
-        # Use the 4H dealing range midpoint; buy discount, sell premium only.
+        h_bias = self._structure(h4)
+        if not h_bias or h_bias["side"] != side:
+            return None
+        d_bias = self._structure(daily) if self._valid(daily, 35) else None
+        # Daily structure is a confluence label, not a hard gate; 4H + 1H must agree.
         lo, hi = h_bias["range_low"], h_bias["range_high"]
         if hi <= lo:
             return None
         midpoint = (hi + lo) / 2.0
         current = float(m5.close.iloc[-1])
-        if (side == "long" and current >= midpoint) or (side == "short" and current <= midpoint):
+        location = "DISCOUNT" if current < midpoint else "PREMIUM" if current > midpoint else "MID"
+        # Premium/discount remains contextual; do not veto an otherwise aligned POI setup.
+        atr = self._atr(m5, self.atr_len)
+        if atr <= 0:
             return None
-        poi = self._poi(h1, m15, side)
+        poi = self._poi(h1, m15, side, current, atr)
         if poi is None:
             return None
         _, tf_name, poi_name, poi_low, poi_high = poi
-        # POI must be near/containing current price; do not chase a distant zone.
-        atr = self._atr(m5, self.atr_len)
-        if atr <= 0 or min(abs(current-poi_low), abs(current-poi_high)) > 2.5*atr:
-            return None
-        if current < poi_low or current > poi_high:
-            return None
-        trigger = self._sweep_and_mss(m5, m1, side, daily.iloc[:-1])
+        trigger = self._sweep_and_mss(m5, m1, side, daily.iloc[:-1] if self._valid(daily, 3) else daily)
         if trigger is None:
             return None
         sweep_extreme, trigger_name = trigger
-        # The MSS impulse is measured from the sweep extreme to the latest close.
-        impulse_end = float((m1 if self._valid(m1, 20) else m5).close.iloc[-1])
+        # Use the actual trigger timeframe's latest completed close for OTE calculation.
+        trigger_df = m1 if self._valid(m1, 20) else m5
+        impulse_end = float(trigger_df.close.iloc[-1])
         impulse = abs(impulse_end - sweep_extreme)
         if impulse <= 0:
             return None
-        # OTE retracement 62-79%; choose the midpoint of the valid band.
         retrace = (self.ote_low + self.ote_high) / 2.0
-        entry = impulse_end - impulse*retrace if side == "long" else impulse_end + impulse*retrace
-        entry = min(max(entry, poi_low), poi_high)
-        # Require the OTE limit to remain inside the identified POI.
-        if not (poi_low <= entry <= poi_high):
+        raw_entry = impulse_end - impulse * retrace if side == "long" else impulse_end + impulse * retrace
+        # Entry must be in the POI; reject only if OTE and POI do not overlap.
+        entry = min(max(raw_entry, poi_low), poi_high)
+        if abs(entry - raw_entry) > 2.5 * atr:
             return None
-        sl = sweep_extreme - self.sl_buffer_atr*atr if side == "long" else sweep_extreme + self.sl_buffer_atr*atr
-        risk = abs(entry-sl)
-        if risk <= 0 or risk/entry < 0.001 or risk/entry > 0.02:
+        sl = sweep_extreme - self.sl_buffer_atr * atr if side == "long" else sweep_extreme + self.sl_buffer_atr * atr
+        risk = abs(entry - sl)
+        if risk <= 0 or risk / entry < 0.001 or risk / entry > 0.02:
             return None
-        target = entry + 1.68*risk if side == "long" else entry - 1.68*risk
+        target = entry + 1.68 * risk if side == "long" else entry - 1.68 * risk
+        daily_label = d_bias["side"].upper() if d_bias else "UNCONFIRMED"
         return SMCPlan(
             side=side, entry=float(entry), stop=float(sl), target=float(target), atr=float(atr),
-            bias=f"Daily+4H {side.upper()} BOS; 4H {'DISCOUNT' if side == 'long' else 'PREMIUM'}",
+            bias=f"1H WMA8/15+RSI aligned; 4H {side.upper()} BOS; Daily={daily_label}; 4H {location}",
             poi=f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}]",
             trigger=trigger_name,
             reason=(f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|"
-                    f"{trigger_name}|Daily+4H BOS|Premium/Discount"),
+                    f"{trigger_name}|1H_WMA8_15_RSI|4H_BOS|Daily_soft_context|PD_soft_context"),
         )
