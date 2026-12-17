@@ -124,14 +124,14 @@ class MultiEngineRouter:
         short_stack = (ema5 < ema9) & (hma16 < hma32) & (wma10 < wma20)
 
         long_crossed = (
-            self._recent_cross(ema5, ema9, 10, "up")
-            & self._recent_cross(hma16, hma32, 10, "up")
-            & self._recent_cross(wma10, wma20, 10, "up")
+            self._recent_cross(ema5, ema9, 6, "up")
+            & self._recent_cross(hma16, hma32, 6, "up")
+            & self._recent_cross(wma10, wma20, 6, "up")
         )
         short_crossed = (
-            self._recent_cross(ema5, ema9, 10, "down")
-            & self._recent_cross(hma16, hma32, 10, "down")
-            & self._recent_cross(wma10, wma20, 10, "down")
+            self._recent_cross(ema5, ema9, 6, "down")
+            & self._recent_cross(hma16, hma32, 6, "down")
+            & self._recent_cross(wma10, wma20, 6, "down")
         )
 
         long_ok = (long_stack & long_crossed & (rsi14 > rsi_sma)
@@ -163,7 +163,7 @@ class MultiEngineRouter:
             f"WMA10/20={wma10.iloc[-1]:.6g}/{wma20.iloc[-1]:.6g}|"
             f"RSI14/SMA14={rsi14.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
             f"ADX14={adx14.iloc[-1]:.1f}>20|CHOP14={chop14.iloc[-1]:.1f}<58|"
-            f"LOOKBACK=10|FIRST_TRUE_CLOSED_BAR"
+            f"LOOKBACK=6|FIRST_TRUE_CLOSED_BAR"
         )
         return self._structural_signal(df15, side, "MA_CROSS", reason)
 
@@ -262,12 +262,12 @@ class MultiEngineRouter:
                 else:
                     long_stack = e5.iloc[-1] > e9.iloc[-1] and h16.iloc[-1] > h32.iloc[-1] and w10.iloc[-1] > w20.iloc[-1]
                     short_stack = e5.iloc[-1] < e9.iloc[-1] and h16.iloc[-1] < h32.iloc[-1] and w10.iloc[-1] < w20.iloc[-1]
-                    bull_x = [self._recent_cross(e5,e9,10,"up").iloc[-1],
-                              self._recent_cross(h16,h32,10,"up").iloc[-1],
-                              self._recent_cross(w10,w20,10,"up").iloc[-1]]
-                    bear_x = [self._recent_cross(e5,e9,10,"down").iloc[-1],
-                              self._recent_cross(h16,h32,10,"down").iloc[-1],
-                              self._recent_cross(w10,w20,10,"down").iloc[-1]]
+                    bull_x = [self._recent_cross(e5,e9,6,"up").iloc[-1],
+                              self._recent_cross(h16,h32,6,"up").iloc[-1],
+                              self._recent_cross(w10,w20,6,"up").iloc[-1]]
+                    bear_x = [self._recent_cross(e5,e9,6,"down").iloc[-1],
+                              self._recent_cross(h16,h32,6,"down").iloc[-1],
+                              self._recent_cross(w10,w20,6,"down").iloc[-1]]
                     filt = float(adx_s.iloc[-1]) > 20 and float(chop_s.iloc[-1]) < 58
                     long_ready = long_stack and all(bull_x) and r.iloc[-1] > rs.iloc[-1] and filt
                     short_ready = short_stack and all(bear_x) and r.iloc[-1] < rs.iloc[-1] and filt
@@ -276,7 +276,7 @@ class MultiEngineRouter:
                         f"MA_CROSS: 15M TRIPLE CROSS | EMA5/9={float(e5.iloc[-1]):.6g}/{float(e9.iloc[-1]):.6g} "
                         f"HMA16/32={float(h16.iloc[-1]):.6g}/{float(h32.iloc[-1]):.6g} "
                         f"WMA10/20={float(w10.iloc[-1]):.6g}/{float(w20.iloc[-1]):.6g} | "
-                        f"CrossRecent10 L/S={int(all(bull_x))}/{int(all(bear_x))} | "
+                        f"CrossRecent6 L/S={int(all(bull_x))}/{int(all(bear_x))} | "
                         f"RSI14/SMA14={float(r.iloc[-1]):.1f}/{float(rs.iloc[-1]):.1f} | "
                         f"ADX14={float(adx_s.iloc[-1]):.1f} {'PASS' if float(adx_s.iloc[-1])>20 else 'BLOCK'} "
                         f"CHOP14={float(chop_s.iloc[-1]):.1f} {'PASS' if float(chop_s.iloc[-1])<58 else 'BLOCK'} | {state}"
