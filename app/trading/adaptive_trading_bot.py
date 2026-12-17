@@ -62,6 +62,9 @@ class Position:
     quality_score: float = 0.0
     realized_pnl: float = 0.0
     sl_algo_id: str = ""
+    entry_health_score: int = 0
+    mae_price: float = 0.0
+    mfe_price: float = 0.0
 
 
 class TradingBot:
@@ -191,14 +194,39 @@ class TradingBot:
                 "macd_hist":float(quality.get("macd_hist",0)),"adx5":float(quality.get("adx",0)),
                 "kdj_k":float(quality.get("kdj_k",50)),"kdj_j":float(quality.get("kdj_j",50))}
 
+    def _position_id(self, p=None) -> str:
+        p = p or self.position
+        return "{}:{}".format(self.symbol, int(p.opened_at * 1000)) if p else ""
+
+    def _update_excursions(self, price: float) -> None:
+        p = self.position
+        if not p or price <= 0:
+            return
+        if p.direction == "LONG":
+            mae = max(0.0, p.entry - price)
+            mfe = max(0.0, price - p.entry)
+        else:
+            mae = max(0.0, price - p.entry)
+            mfe = max(0.0, p.entry - price)
+        changed = mae > p.mae_price or mfe > p.mfe_price
+        p.mae_price = max(p.mae_price, mae)
+        p.mfe_price = max(p.mfe_price, mfe)
+        if changed:
+            self.save_state()
+
     def _close(self, price: float, reason: str):
         p=self.position; assert p
+        self._update_excursions(price)
         pnl=(price-p.entry)*p.size if p.direction=="LONG" else (p.entry-price)*p.size
         initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12); r=pnl/initial_risk if initial_risk else 0.0
+        risk_distance=abs(p.entry-p.initial_sl)
         payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":price,"entry":p.entry,
-                 "sl":p.sl,"tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":p.size,"strategy":p.strategy,
+                 "sl":p.sl,"initial_sl":p.initial_sl,"tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":p.size,"initial_size":p.initial_size,"strategy":p.strategy,
                  "trigger":p.trigger,"reason":reason,"pnl":pnl,"r_multiple":r,"amd_cycle_id":p.amd_cycle_id,
-                 "quality_score":p.quality_score}
+                 "quality_score":p.quality_score,"position_id":self._position_id(p),
+                 "entry_health_score":int(p.entry_health_score),"mae_price":float(p.mae_price),
+                 "mfe_price":float(p.mfe_price),"mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
+                 "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
         if self.execution_callback:self.execution_callback("CLOSE_"+p.direction,payload)
         total_trade_pnl=p.realized_pnl+pnl
         self._record_outcome(total_trade_pnl)
@@ -210,11 +238,17 @@ class TradingBot:
 
     def _partial(self, price: float, qty: float, reason: str, r_multiple: float):
         p=self.position; assert p
+        self._update_excursions(float(price))
         requested_qty=min(max(float(qty),0.0),p.size); requested_price=float(price)
         estimated_pnl=((requested_price-p.entry)*requested_qty if p.direction=="LONG" else (p.entry-requested_price)*requested_qty)
         initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12); estimated_r=estimated_pnl/initial_risk if initial_risk else r_multiple
+        risk_distance=abs(p.entry-p.initial_sl)
         payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":requested_price,"entry":p.entry,
-                 "size":requested_qty,"trigger":p.trigger,"reason":reason,"pnl":estimated_pnl,"r_multiple":estimated_r}
+                 "size":requested_qty,"initial_size":p.initial_size,"trigger":p.trigger,"reason":reason,"pnl":estimated_pnl,"r_multiple":estimated_r,
+                 "position_id":self._position_id(p),"entry_health_score":int(p.entry_health_score),
+                 "mae_price":float(p.mae_price),"mfe_price":float(p.mfe_price),
+                 "mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
+                 "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
         result=self.execution_callback("CLOSE_PARTIAL",payload) if self.execution_callback else None
         actual_qty=requested_qty; actual_price=requested_price; actual_pnl=None; already_flat=False
         if isinstance(result,dict):
@@ -237,6 +271,7 @@ class TradingBot:
     def check_price(self,price:float,i:Optional[Dict]=None):
         p=self.position
         if not p:return None
+        self._update_excursions(float(price))
         if (p.direction=="LONG" and price<=p.sl) or (p.direction=="SHORT" and price>=p.sl):
             return self._close(price,"LOCKED_SL" if p.be_moved else "SL")
         if not p.tp1_hit and ((p.direction=="LONG" and price>=p.tp1) or (p.direction=="SHORT" and price<=p.tp1)):
@@ -346,4 +381,5 @@ class TradingBot:
                                structure=payload["structure"],amd_phase=payload["amd_phase"],ifvg_low=payload["ifvg_low"],ifvg_high=payload["ifvg_high"],
                                manipulation_low=payload["manipulation_low"],manipulation_high=payload["manipulation_high"],amd_cycle_id=payload["amd_cycle_id"],
                                quality_score=payload["quality_score"],sl_algo_id=(str(result.get("_sl_algo_id") or "") if isinstance(result,dict) else ""))
-        self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"; return {"event":"OPEN",**payload}
+        self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"
+        return {"event":"OPEN",**payload,"position_id":self._position_id(self.position)}
