@@ -1,8 +1,8 @@
-"""Adaptive SMC Execution Bot V8.0.
+"""Adaptive SMC Execution Bot V8.3.
 
 Entry: 1H trend -> M15 structure + AMD -> M5 momentum -> IFVG -> micro BOS -> pullback/no-chase.
 
-V8.0 keeps the V7.2 liquidity/structure architecture and adds:
+V8.3 keeps the V7.2 liquidity/structure architecture and adds:
 - weighted quality score (RSI/SMA, MACD histogram slope, ADX, Bollinger),
 - KDJ exhaustion veto,
 - per-symbol loss adaptation without globally suppressing other symbols,
@@ -142,9 +142,9 @@ class TradingBot:
 
     def _debug(self, i: Dict, reason: str) -> str:
         s=self.symbol.split("/")[0]
-        if reason=="COOLDOWN": return f"SMC V8.0 · {s} · COOLDOWN {self.cooldown_remaining}x5M · WAIT"
-        if reason=="REARM": return f"SMC V8.0 · {s} · WAIT NEW AMD CYCLE"
-        if reason=="PAUSE": return f"SMC V8.0 · {s} · 3-LOSS PAUSE · WAIT"
+        if reason=="COOLDOWN": return f"SMC V8.3 · {s} · COOLDOWN {self.cooldown_remaining}x5M · WAIT"
+        if reason=="REARM": return f"SMC V8.3 · {s} · WAIT NEW AMD CYCLE"
+        if reason=="PAUSE": return f"SMC V8.3 · {s} · 3-LOSS PAUSE · WAIT"
         tss=str(i.get("tss_bias","NEUTRAL")); st=str(i.get("structure","UNKNOWN")); amd=str(i.get("amd_phase","WAIT"))
         ml=i.get("micro_long") or {}; ms=i.get("micro_short") or {}; ql=i.get("quality_long") or {}; qs=i.get("quality_short") or {}
         blockers=i.get("blockers_long") if tss=="LONG" else i.get("blockers_short") if tss=="SHORT" else (i.get("blockers_long") or [])
@@ -335,7 +335,7 @@ class TradingBot:
         trigger=str(i.get("trigger") or "1H → M15 STRUCTURE+AMD → 5M MOMENTUM → IFVG → BOS → PULLBACK")
         payload=self._build(i,direction,trigger,live_price)
         if not payload:
-            if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V8.0 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
+            if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V8.3 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
             return None
         payload["symbol"]=self.symbol; result=self.execution_callback("OPEN_"+direction,payload) if self.execution_callback else None
         actual_size=payload["size"]
