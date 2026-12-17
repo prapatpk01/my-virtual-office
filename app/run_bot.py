@@ -199,8 +199,9 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
     mark = float(mark_price or position.entry)
     long_side = position.direction == "LONG"
     sign = 1.0 if long_side else -1.0
-    def distance(target: float) -> str:
-        remaining = max(0.0, (float(target) - mark) * sign)
+    def distance(target: float, absolute: bool = False) -> str:
+        raw = (float(target) - mark) * sign
+        remaining = abs(raw) if absolute else max(0.0, raw)
         pct = remaining / max(abs(mark), 1e-12) * 100.0
         return "{:,.5f} ({:.2f}%)".format(remaining, pct)
     unrealized = (mark - position.entry) * position.size if long_side else (position.entry - mark) * position.size
@@ -212,10 +213,10 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
     return (
         "[{}] POSITION MONITOR | {} {}\n".format(symbol, position.direction, position.style)
         + "Entry={:,.5f} | Mark={:,.5f} | Size remaining={:.6g}\n".format(position.entry, mark, position.size)
-        + "SL={:,.5f} | SL distance={}{}\n".format(position.sl, distance(position.sl), " | SL LOCKED" if position.be_moved else "")
+        + "SL={:,.5f} | SL distance={}{}\n".format(position.sl, distance(position.sl, absolute=True), " | SL LOCKED" if position.be_moved else "")
         + "TP1={:,.5f} | TP1 status={} | To TP1={}\n".format(position.tp1, tp1_state, distance(position.tp1))
         + "TP2={:,.5f} | TP2 status={} | To TP2={}\n".format(position.tp2, tp2_state, distance(position.tp2))
-        + "Unrealized PnL=$" + "{:+.2f} | Realized partial=$" + "{:+.2f} | Open trade PnL=$" + "{:+.2f}\n".format(unrealized, position.realized_pnl, total_open_pnl)
+        + "Unrealized PnL=$%+.2f | Realized partial=$%+.2f | Open trade PnL=$%+.2f\n" % (unrealized, position.realized_pnl, total_open_pnl)
         + "POSITION HEALTH={} {}/100 | {}\n".format(health["label"], health["score"], health_detail)
         + "1H={} | M15={} | M5 quality={:.0f}/100 | M15 context={} | Held={}".format(
             health["trend_bias"], health["structure"], health["quality"], health["adx_state"],
