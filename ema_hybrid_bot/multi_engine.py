@@ -254,7 +254,7 @@ class MultiEngineRouter:
                 r = self._rsi(close, 14)
                 rs = r.rolling(14, min_periods=14).mean()
                 adx_s, _, _, chop_s, _ = self._adx_chop(df15, 14)
-                vals = [e8.iloc[-1], e13.iloc[-1], h16.iloc[-1], h32.iloc[-1],
+                vals = [e5.iloc[-1], e9.iloc[-1], h16.iloc[-1], h32.iloc[-1],
                         w10.iloc[-1], w20.iloc[-1], r.iloc[-1], rs.iloc[-1],
                         adx_s.iloc[-1], chop_s.iloc[-1]]
                 if not all(pd.notna(v) for v in vals):
