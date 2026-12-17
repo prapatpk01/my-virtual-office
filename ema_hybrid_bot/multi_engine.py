@@ -214,7 +214,7 @@ class MultiEngineRouter:
             atr = self.smc._atr(df5, self.smc.atr_len)
             if atr <= 0:
                 return "SMC_ICT BLOCK: 5M ATR invalid"
-            day_data = daily.iloc[:-1] if self.smc._valid(daily, 3) else daily
+            day_data = daily  # all fetched frames already contain closed candles
             candidates = ([structure_side, "short" if structure_side == "long" else "long"]
                           if structure_side else
                           ([h["side"], "short" if h["side"] == "long" else "long"] if h else ["long", "short"]))
@@ -231,7 +231,7 @@ class MultiEngineRouter:
             poi = self.smc._poi(df1h, df15, side, px, atr)
             if poi is None:
                 return (f"SMC_ICT {side.upper()} | 1H_STRUCTURE={structure_side or 'MIXED'} | "
-                        f"4H={h4_state} | POI NOT FOUND WITHIN 2.5 ATR")
+                        f"4H={h4_state} | FRESH POI NOT FOUND WITHIN 2.0 ATR")
             _, tf_name, poi_name, poi_low, poi_high = poi
             return (f"SMC_ICT {side.upper()} | 1H_STRUCTURE={structure_side or 'MIXED'} | "
                     f"4H={h4_state} CONTEXT | {tf_name} {poi_name} PASS | "
