@@ -542,6 +542,47 @@ async def main() -> None:
             return
         trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8"})
         save_json(ledger_path, trades[-2000:])
+ 
+    health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
+    health_history = load_json(health_ledger_path, [])
+    if not isinstance(health_history, list):
+        health_history = []
+
+    def record_position_health(symbol: str, position, mark: float, indicators: dict,
+                               stage: str, event: dict | None = None) -> None:
+        if position is None:
+            return
+        health = position_health(position, indicators or {})
+        long_side = position.direction == "LONG"
+        unrealized = ((mark - position.entry) if long_side else (position.entry - mark)) * position.size
+        record = {
+            "timestamp": time.time(),
+            "position_id": "{}:{}".format(symbol, int(position.opened_at * 1000)),
+            "symbol": symbol, "stage": stage, "direction": position.direction,
+            "entry": float(position.entry), "mark": float(mark), "sl": float(position.sl),
+            "tp1": float(position.tp1), "tp2": float(position.tp2),
+            "tp1_hit": bool(position.tp1_hit), "tp2_hit": bool(position.tp2_hit),
+            "unrealized_pnl": float(unrealized),
+            "realized_partial_pnl": float(position.realized_pnl),
+            "trade_pnl_at_snapshot": float(position.realized_pnl + unrealized),
+            "health_score": int(health["score"]), "health_label": health["label"],
+            "health_reasons": health["reasons"],
+            "trend_bias": health["trend_bias"], "m15_structure": health["structure"],
+            "m5_quality": float(health["quality"]), "m15_context": health["adx_state"],
+            "opposing_choch": bool(health["opposing_choch"]),
+        }
+        if event:
+            record["event"] = event.get("event")
+            record["exit_reason"] = event.get("reason")
+            record["exit_pnl"] = event.get("pnl")
+            record["exit_r"] = event.get("r_multiple")
+        health_history.append(record)
+        del health_history[:-5000]
+        save_json(health_ledger_path, health_history)
+        logger.info(
+            "[%s] POSITION HEALTH HISTORY stage=%s score=%s label=%s trade_pnl=$%+.2f",
+            symbol, stage, health["score"], health["label"], record["trade_pnl_at_snapshot"],
+        )
 
     async def poll_commands():
         nonlocal update_offset, stats_started_at
@@ -759,17 +800,27 @@ async def main() -> None:
                     if reconciled and not bot.position_open:
                         continue
                     if bot.position_open and live_price:
-                        event = bot.check_price(live_price)
+                        position_before_check = bot.position
+                        event = bot.check_price(live_price, latest_indicators.get(symbol, {}))
                         if event:
                             record_event(event)
+                            stage = "EXIT" if event.get("event") == "CLOSE" else "TP1_PARTIAL"
+                            record_position_health(
+                                symbol, position_before_check, live_price,
+                                latest_indicators.get(symbol, {}), stage, event,
+                            )
 
                     # Read-only position health/status snapshot; never changes orders or strategy decisions.
                     if bot.position_open and live_price:
                         now_mono = time.monotonic()
                         if now_mono - last_position_monitor.get(symbol, 0.0) >= position_monitor_interval:
+                            monitor_indicators = latest_indicators.get(symbol, {})
                             logger.info("%s", position_monitor_text(
-                                symbol, bot.position, live_price, latest_indicators.get(symbol, {})
+                                symbol, bot.position, live_price, monitor_indicators
                             ))
+                            record_position_health(
+                                symbol, bot.position, live_price, monitor_indicators, "MONITOR"
+                            )
                             last_position_monitor[symbol] = now_mono
 
                     # Entry and structure decisions are made once per newly closed M5 candle.
@@ -876,6 +927,11 @@ async def main() -> None:
                     event = bot.on_bar(indicators, price=live_price)
                     if event:
                         record_event(event)
+                        if event.get("event") == "OPEN" and bot.position_open:
+                            record_position_health(
+                                symbol, bot.position, live_price, indicators, "ENTRY", event
+                            )
+                            last_position_monitor[symbol] = time.monotonic()
                         logger.info("[%s] %s", symbol, display_payload(event))
                     else:
                         log_status(symbol, "[%s] %s", symbol, bot.last_signal)
