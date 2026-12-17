@@ -1,14 +1,41 @@
 """Read-only position status and setup-health telemetry for Railway logs."""
 from __future__ import annotations
-import json, logging, time
+import logging, time
 
 logger = logging.getLogger("position_monitor")
+
 
 def _num(value, default=0.0):
     try:
         return float(value) if value is not None else default
     except (TypeError, ValueError):
         return default
+
+
+def _price(value):
+    if value is None:
+        return "N/A"
+    value = _num(value, None)
+    if value is None:
+        return "N/A"
+    return f"{value:,.6f}".rstrip("0").rstrip(".")
+
+
+def _distance(value):
+    if not isinstance(value, dict):
+        return "N/A"
+    return f"{_price(value.get('price'))} ({_num(value.get('pct')):.3f}% away)"
+
+
+def _pnl(value, pct=None):
+    amount = _num(value)
+    sign = "+" if amount > 0 else ""
+    result = f"{sign}{amount:,.4f} USDT"
+    if pct is not None:
+        p = _num(pct)
+        result += f" ({p:+.4f}%)"
+    return result
+
 
 class PositionMonitor:
     def __init__(self, interval_seconds=300):
@@ -19,9 +46,62 @@ class PositionMonitor:
     def _key(symbol, strategy):
         return str(symbol) + "||" + str(strategy)
 
+    @staticmethod
+    def _health_icon(label):
+        return {"HEALTHY": "🟢", "CAUTION": "🟡", "WEAK": "🟠", "CRITICAL": "🔴"}.get(label, "⚪")
+
     def _event(self, event, payload):
-        record = {"event": event, "ts": int(time.time() * 1000), **payload}
-        logger.info("[POSITION HEALTH HISTORY] %s", json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=str))
+        """Emit compact, human-readable event blocks; keep the event tag searchable."""
+        symbol = payload.get("symbol", "N/A")
+        strategy = payload.get("strategy", "N/A")
+        lines = [f"[{event}] {symbol} | {strategy}"]
+        if event == "ENTRY":
+            lines += [
+                f"   Side        : {str(payload.get('side', 'N/A')).upper()} | Mode: {payload.get('mode', 'N/A')}",
+                f"   Entry       : {_price(payload.get('entry'))} | Amount: {_price(payload.get('amount'))}",
+                f"   Stop Loss   : {_price(payload.get('sl'))}",
+                f"   TP1 / TP2   : {_price(payload.get('tp1'))} / {_price(payload.get('tp2'))}",
+            ]
+            if payload.get("setup") or payload.get("module"):
+                lines.append(f"   Setup       : {payload.get('setup') or 'N/A'} | Module: {payload.get('module') or 'N/A'}")
+            if payload.get("confidence") is not None:
+                lines.append(f"   Confidence  : {_num(payload.get('confidence')):.1f}")
+        elif event == "MONITOR":
+            health = payload.get("health") or {}
+            components = health.get("components") or {}
+            lines += [
+                f"   Side        : {payload.get('side', 'N/A')}",
+                f"   Entry       : {_price(payload.get('entry'))} | Mark: {_price(payload.get('mark'))}",
+                f"   Unrealized  : {_pnl(payload.get('unrealized_pnl_gross'), payload.get('pnl_pct_on_notional'))}",
+                "   RISK LEVELS",
+                f"   Stop Loss   : {_price(payload.get('sl'))}",
+                f"   TP1         : {_price(payload.get('tp1'))} | {_distance(payload.get('distance_tp1'))} | {payload.get('tp1_status', 'N/A')}",
+                f"   TP2         : {_price(payload.get('tp2'))} | {_distance(payload.get('distance_tp2'))} | {payload.get('tp2_status', 'N/A')}",
+                "   POSITION HEALTH",
+                f"   Score       : {health.get('score', 'N/A')}/100 {self._health_icon(health.get('label'))} {health.get('label', 'UNKNOWN')}",
+                f"   Trend       : {health.get('trend', 'UNKNOWN')} ({components.get('trend', 0)}/30)",
+                f"   Structure   : {health.get('structure', 'UNKNOWN')} ({components.get('structure', 0)}/25)",
+                f"   Momentum    : {health.get('momentum', 'UNKNOWN')} ({components.get('momentum', 0)}/25)",
+                f"   Risk        : {components.get('risk', 0)}/20",
+                f"   Next Target : {payload.get('next_target', 'N/A')}",
+            ]
+        elif event == "TP1":
+            lines += [
+                f"   TP1 Price   : {_price(payload.get('price'))} | Target: {_price(payload.get('tp1'))}",
+                f"   Stop Loss   : {_price(payload.get('sl_after_tp1'))}",
+                f"   Status      : {payload.get('status', 'CONFIRMED')}",
+            ]
+        elif event == "EXIT":
+            health = payload.get("last_health") or {}
+            label = health.get("label", "UNKNOWN")
+            lines += [
+                f"   Exit Price  : {_price(payload.get('exit_price'))}",
+                f"   Reason      : {payload.get('reason', 'N/A')}",
+                f"   TP1 Seen    : {'YES' if payload.get('tp1_seen') else 'NO'}",
+                f"   Last Health : {health.get('score', 'N/A')}/100 {self._health_icon(label)} {label}",
+            ]
+        lines.append("─" * 52)
+        logger.info("[POSITION HEALTH HISTORY] %s", "\n".join(lines))
 
     def on_entry(self, *, symbol, strategy, side, entry, amount, stop_loss=None, tp1=None, tp2=None, paper=True, setup=None, module=None, confidence=None):
         key = self._key(symbol, strategy)
