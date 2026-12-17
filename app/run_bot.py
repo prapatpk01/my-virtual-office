@@ -29,7 +29,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.2-2026-12-13"
+BUILD_ID = "adaptive-smc-v8.3-2026-12-17"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -763,7 +763,7 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V8.2 | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
+        "Adaptive SMC V8.3 | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
         "CONFIGURED" if telegram_enabled else "DISABLED",
     )
