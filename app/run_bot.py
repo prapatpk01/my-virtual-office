@@ -195,33 +195,50 @@ def position_health(position, indicators: dict) -> dict:
 
 
 def position_monitor_text(symbol: str, position, mark_price: float, indicators: dict) -> str:
-    """Build read-only Railway log snapshot; does not influence order management."""
+    """Build one-line, read-only Railway log snapshot; does not influence order management."""
     mark = float(mark_price or position.entry)
     long_side = position.direction == "LONG"
     sign = 1.0 if long_side else -1.0
+
     def distance(target: float, absolute: bool = False) -> str:
         raw = (float(target) - mark) * sign
         remaining = abs(raw) if absolute else max(0.0, raw)
         pct = remaining / max(abs(mark), 1e-12) * 100.0
         return "{:,.5f} ({:.2f}%)".format(remaining, pct)
+
     unrealized = (mark - position.entry) * position.size if long_side else (position.entry - mark) * position.size
     total_open_pnl = float(position.realized_pnl) + unrealized
     tp1_state = "HIT · 50% BANKED" if position.tp1_hit else "WAITING"
     tp2_state = "HIT" if position.tp2_hit else ("WAITING TP1" if not position.tp1_hit else "WAITING")
     health = position_health(position, indicators or {})
-    health_detail = " | ".join(health["reasons"])
-    return (
-        "[{}] POSITION MONITOR | {} {}\n".format(symbol, position.direction, position.style)
-        + "Entry={:,.5f} | Mark={:,.5f} | Size remaining={:.6g}\n".format(position.entry, mark, position.size)
-        + "SL={:,.5f} | SL distance={}{}\n".format(position.sl, distance(position.sl, absolute=True), " | SL LOCKED" if position.be_moved else "")
-        + "TP1={:,.5f} | TP1 status={} | To TP1={}\n".format(position.tp1, tp1_state, distance(position.tp1))
-        + "TP2={:,.5f} | TP2 status={} | To TP2={}\n".format(position.tp2, tp2_state, distance(position.tp2))
-        + "Unrealized PnL=$%+.2f | Realized partial=$%+.2f | Open trade PnL=$%+.2f\n" % (unrealized, position.realized_pnl, total_open_pnl)
-        + "POSITION HEALTH={} {}/100 | {}\n".format(health["label"], health["score"], health_detail)
-        + "1H={} | M15={} | M5 quality={:.0f}/100 | M15 context={} | Held={}".format(
-            health["trend_bias"], health["structure"], health["quality"], health["adx_state"],
-            duration(time.time() - position.opened_at))
-    )
+    health_detail = ", ".join(health["reasons"])
+    parts = [
+        "[{}] POSITION MONITOR".format(symbol),
+        "{} {}".format(position.direction, position.style),
+        "Entry={:,.5f}".format(position.entry),
+        "Mark={:,.5f}".format(mark),
+        "Remaining={:.6g}".format(position.size),
+        "SL={:,.5f}".format(position.sl),
+        "SL distance={}".format(distance(position.sl, absolute=True)),
+        "SL LOCKED" if position.be_moved else "SL ACTIVE",
+        "TP1={:,.5f}".format(position.tp1),
+        "TP1 status={}".format(tp1_state),
+        "To TP1={}".format(distance(position.tp1)),
+        "TP2={:,.5f}".format(position.tp2),
+        "TP2 status={}".format(tp2_state),
+        "To TP2={}".format(distance(position.tp2)),
+        "Unrealized PnL=$" + "{:+.2f}".format(unrealized),
+        "Realized partial=$" + "{:+.2f}".format(position.realized_pnl),
+        "Open trade PnL=$" + "{:+.2f}".format(total_open_pnl),
+        "POSITION HEALTH={} {}/100".format(health["label"], health["score"]),
+        "Health detail={}".format(health_detail),
+        "1H={}".format(health["trend_bias"]),
+        "M15={}".format(health["structure"]),
+        "M5 quality={:.0f}/100".format(health["quality"]),
+        "M15 context={}".format(health["adx_state"]),
+        "Held={}".format(duration(time.time() - position.opened_at)),
+    ]
+    return " | ".join(parts)
 
 
 def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float) -> str:
