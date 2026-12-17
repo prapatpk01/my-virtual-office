@@ -811,10 +811,9 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         c5 = self._closed_candle_series(mtf.get("5m", []), self.FIVE_MIN_MS)
         c1h = self._closed_candle_series(mtf.get("1h", []), 60 * 60_000)
         self._latest_15m, self._latest_5m = c15, c5
+        self._latest_1h = c1h
         px = _f(current_price)
 
-        if self._open_position is not None:
-            return self._ms_hold(px, f"managing open {self._open_position} position")
         warmup = {"1h": len(c1h), "15m": len(c15), "5m": len(c5),
                   "required": {"1h": 30, "15m": 55, "5m": 35}}
         if len(c15) < 55 or len(c5) < 35 or len(c1h) < 30:
@@ -893,6 +892,10 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "atr": {"15m": float(atr15[-1]), "5m": float(atr5[-1])},
         }
         self._latest_analysis = analysis
+        # Refresh read-only health diagnostics while a position is open; never
+        # emit a new entry signal or alter the existing position manager.
+        if self._open_position is not None:
+            return self._ms_hold(px, f"managing open {self._open_position} position", analysis)
         if not selected:
             return self._ms_hold(px, arb["reason"], analysis)
 
