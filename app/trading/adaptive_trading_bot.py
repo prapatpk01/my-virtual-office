@@ -18,7 +18,7 @@ import os
 import sys
 import time
 
-TP1_R = float(os.getenv("SMC_TP1_R", "1.12"))
+TP1_R = float(os.getenv("SMC_TP1_R", "1.22"))
 TP2_R = float(os.getenv("SMC_TP2_R", "1.68"))
 BE_LOCK_R = float(os.getenv("SMC_BE_LOCK_R", "0.10"))
 RISK_USDT = float(os.getenv("MOM_RISK_USDT", "5.0"))
@@ -149,7 +149,7 @@ class TradingBot:
         ml=i.get("micro_long") or {}; ms=i.get("micro_short") or {}; ql=i.get("quality_long") or {}; qs=i.get("quality_short") or {}
         blockers=i.get("blockers_long") if tss=="LONG" else i.get("blockers_short") if tss=="SHORT" else (i.get("blockers_long") or [])
         gate="PASS" if not blockers else "BLOCK "+"/".join(str(x) for x in blockers[:3])
-        return (f"SMC V8.2 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
+        return (f"SMC V8.3 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
                 f"Q L={float(ql.get('score',0)):.0f}/S={float(qs.get('score',0)):.0f} · "
                 f"PB L={int(bool(ml.get('entry_ready')))}/S={int(bool(ms.get('entry_ready')))} · {gate} · WAIT")
 
@@ -293,6 +293,13 @@ class TradingBot:
                 if better:p.sl=trail; p.be_moved=True; self._amend_exchange_sl(p.sl); self.save_state()
             invalid=(p.direction=="LONG" and bool(i.get("runner_exit_long"))) or (p.direction=="SHORT" and bool(i.get("runner_exit_short")))
             if invalid:return self._close(float(i.get("close",live_price)),"RUNNER_M15_CHOCH")
+            amd_phase=str(i.get("amd_phase","WAIT")).upper()
+            opposite_distribution=(
+                (p.direction=="LONG" and amd_phase=="DISTRIBUTION_SHORT")
+                or (p.direction=="SHORT" and amd_phase=="DISTRIBUTION_LONG")
+            )
+            if opposite_distribution:
+                return self._close(float(i.get("close",live_price)),"RUNNER_M5_OPPOSITE_DISTRIBUTION")
         else:
             mc=float(i.get("m15_close",0) or 0); me=float(i.get("m15_ema20",0) or 0)
             if mc and me and ((p.direction=="LONG" and mc<me) or (p.direction=="SHORT" and mc>me)):
