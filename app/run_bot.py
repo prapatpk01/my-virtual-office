@@ -29,7 +29,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.3a-analytics-2026-12-17"
+BUILD_ID = "adaptive-smc-v8.3a-analytics-help-2026-12-18"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -694,7 +694,27 @@ async def main() -> None:
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
-                if command == "/stats":
+                if command == "/help":
+                    help_text = "\n".join([
+                        "🤖 ADAPTIVE SMC — COMMAND GUIDE",
+                        "",
+                        "📊 PERFORMANCE & STATUS",
+                        "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
+                        "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
+                        "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
+                        "/exitstats — แยกผลตามประเภทการออก: TP1 partial, TP2, SL, Runner Exit และ Exchange",
+                        "/excursion — ค่าเฉลี่ย MAE/MFE (หน่วย R) จากข้อมูลราคาที่บันทึกระหว่างถือ Position",
+                        "/healthstats — เปรียบเทียบผลลัพธ์ตาม Entry Health: HEALTHY, CAUTION และ WEAK",
+                        "",
+                        "🧹 DATA MANAGEMENT",
+                        "/restats — รีเซ็ต Trade Stats และ Trade Ledger ที่ใช้คำนวณสถิติ เริ่มนับใหม่จากศูนย์",
+                        "⚠️ /restats ไม่ปิด Position ที่เปิดอยู่ แต่ลบประวัติ Trade Ledger เดิมที่ใช้ทำสถิติ",
+                        "",
+                        "ℹ️ ส่งคำสั่งใดคำสั่งหนึ่งในแชตนี้เพื่อเรียกดูรายงาน",
+                        "คำสั่งรายงานเป็นการอ่านข้อมูล ไม่เปลี่ยน Logic หรือคำสั่งซื้อขาย",
+                    ])
+                    queue.put_nowait({"kind": "text", "text": help_text})
+                elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
                         "text": stats_text(trades, bots, prices, paper, margin, stats_started_at),
@@ -871,7 +891,7 @@ async def main() -> None:
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
-            "Commands: /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
+            "Commands: /help · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
     # First live reconciliation before any scanner is allowed to open a trade.
