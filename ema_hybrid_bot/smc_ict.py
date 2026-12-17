@@ -210,11 +210,16 @@ class SMCICTPlanner:
         if side is None:
             return None
         h_bias = self._structure(h4)
-        if not h_bias or h_bias["side"] != side:
-            return None
         d_bias = self._structure(daily) if self._valid(daily, 35) else None
-        # Daily structure is a confluence label, not a hard gate; 4H + 1H must agree.
-        lo, hi = h_bias["range_low"], h_bias["range_high"]
+        # 1H WMA/RSI is the directional authority. 4H BOS and Daily are context,
+        # not vetoes; use a recent 4H dealing range when structure is mixed/opposed.
+        if h_bias:
+            lo, hi = h_bias["range_low"], h_bias["range_high"]
+            h4_label = f"4H_{h_bias['side'].upper()}_BOS" if h_bias["side"] == side else f"4H_COUNTER_{h_bias['side'].upper()}_SOFT"
+        else:
+            recent = h4.iloc[-30:]
+            lo, hi = float(recent.low.min()), float(recent.high.max())
+            h4_label = "4H_RANGE_ONLY"
         if hi <= lo:
             return None
         midpoint = (hi + lo) / 2.0
@@ -252,9 +257,9 @@ class SMCICTPlanner:
         daily_label = d_bias["side"].upper() if d_bias else "UNCONFIRMED"
         return SMCPlan(
             side=side, entry=float(entry), stop=float(sl), target=float(target), atr=float(atr),
-            bias=f"1H WMA8/15+RSI aligned; 4H {side.upper()} BOS; Daily={daily_label}; 4H {location}",
+            bias=f"1H WMA8/15+RSI aligned; {h4_label}; Daily={daily_label}; 4H {location}",
             poi=f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}]",
             trigger=trigger_name,
             reason=(f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|"
-                    f"{trigger_name}|1H_WMA8_15_RSI|4H_BOS|Daily_soft_context|PD_soft_context"),
+                    f"{trigger_name}|1H_WMA8_15_RSI|4H_SOFT_CONTEXT|Daily_soft_context|PD_soft_context"),
         )
