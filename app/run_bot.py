@@ -801,7 +801,7 @@ async def main() -> None:
                         continue
                     if bot.position_open and live_price:
                         position_before_check = bot.position
-                        event = bot.check_price(live_price, latest_indicators.get(symbol, {}))
+                        event = bot.check_price(live_price)
                         if event:
                             record_event(event)
                             stage = "EXIT" if event.get("event") == "CLOSE" else "TP1_PARTIAL"
