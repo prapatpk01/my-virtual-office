@@ -737,17 +737,21 @@ async def main() -> None:
                     rows = _trade_analytics(trades)
                     buckets = {}
                     for row in rows: buckets.setdefault(_exit_bucket(row["close"].get("reason")), []).append(row)
+                    tp1_events = [{"pnl": float(item.get("pnl", 0) or 0), "r": float(item.get("r_multiple", 0) or 0)} for item in trades if item.get("event") == "PARTIAL" and item.get("reason") == "TP1"]
                     report = ["🎯 PERFORMANCE BY EXIT TYPE"]
+                    if tp1_events:
+                        m = _performance_metrics(tp1_events)
+                        report.append("TP1 PARTIAL · {} events · {:.1f}% positive · PF {} · Avg {:+.3f}R · $".format(m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
                     for bucket in ("TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"):
                         selected = buckets.get(bucket, [])
                         if selected:
                             m = _performance_metrics(selected)
-                            report.append("{} · {} trades · {:.1f}% WR · PF {} · Exp {:+.3f}R · $".format(bucket, m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
+                            report.append("{} FINAL · {} trades · {:.1f}% WR · PF {} · Exp {:+.3f}R · $".format(bucket, m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
                     for bucket in sorted(set(buckets) - {"TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"}):
                         m = _performance_metrics(buckets[bucket])
                         report.append("{} · {} trades · $".format(bucket, m["trades"]) + "{:+.2f}".format(m["net_pnl"]))
-                    if not rows: report.append("No completed round trips in ledger.")
-                    report.append("Classified by final close reason; TP1 partial PnL is included.")
+                    if not rows and not tp1_events: report.append("No completed round trips in ledger.")
+                    report.append("TP1 is shown as partial-exit events; other FINAL rows include all partial PnL in the round trip.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/excursion":
                     rows = [row for row in _trade_analytics(trades) if row.get("mae_r") is not None and row.get("mfe_r") is not None]
