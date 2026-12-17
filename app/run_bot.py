@@ -249,11 +249,11 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V8.2 Stats", "",
+        "📊 Adaptive SMC MTF V8.3 Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
-        "1H: EMA8/13 + RSI14/SMARSI14 (LONG: EMA8>EMA13, close>EMA8, RSI>SMARSI | SHORT: EMA8<EMA13, close<EMA8, RSI<SMARSI)",
+        "1H: WMA10/20 + RSI14/SMARSI14 (LONG: WMA10>WMA20, close>WMA10, RSI>SMARSI | SHORT: WMA10<WMA20, close<WMA10, RSI<SMARSI)",
         "M15: HH/HL · LH/LL · BOS/CHOCH",
         "M5: Accumulation → liquidity sweep → Distribution",
         "M5: inverted FVG + fresh retest/rejection + Micro BOS + Pullback",
@@ -302,7 +302,9 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"TP2 hit  : {sum(t.get('reason') == 'TP2' for t in closed)}",
         f"SL hit   : {sum(t.get('reason') == 'SL' for t in closed)}",
         f"Locked SL: {sum(t.get('reason') == 'LOCKED_SL' for t in closed)}",
-        f"SMC runner exits: {sum(t.get('reason') == 'RUNNER_STRUCTURE_EXIT' for t in closed)}",
+        f"M15 CHOCH runner exits: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT'} for t in closed)}",
+        f"M5 opposite-distribution exits: {sum(t.get('reason') == 'RUNNER_M5_OPPOSITE_DISTRIBUTION' for t in closed)}",
+        f"SMC runner exits total: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT', 'RUNNER_M5_OPPOSITE_DISTRIBUTION'} for t in closed)}",
         f"Exchange reconciles: {sum(str(t.get('reason','')).startswith('EXCHANGE_') for t in closed)}",
         f"Net PnL  : ${net:+.2f}", "",
         "BY STRATEGY", "――――――――――――――――",
@@ -387,7 +389,7 @@ def chart(candles, payload: dict, path: str) -> bool:
     axis.grid(alpha=0.2)
     volume_axis.grid(alpha=0.15)
     axis.set_title(
-        f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V8.2')} | "
+        f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V8.3')} | "
         f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
     fig.tight_layout()
@@ -768,7 +770,7 @@ async def main() -> None:
 
     if telegram_enabled:
         queue.put_nowait({"kind": "text", "text": (
-            f"🤖 Adaptive SMC MTF V8.2 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
+            f"🤖 Adaptive SMC MTF V8.3 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
             "Pipeline: 1H Trend → M15 Market Structure → M5 AMD + Momentum + IFVG/BOS/Pullback\n"
             "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
             "No 1M data or entry checks. 1H sets direction; M15 validates structure; M5 confirms AMD and momentum and times entry.\n"
@@ -936,7 +938,7 @@ async def main() -> None:
                                     qparts = quality.get("parts") or {}
                                     caption = (
                                         f"📡 PAPER SETUP WATCH — {symbol} {bias}\n"
-                                        f"1H EMA8/13: {float(trend.get('ema8',0)):.5g}/{float(trend.get('ema13',0)):.5g} · "
+                                        f"1H WMA10/20: {float(trend.get('wma10',0)):.5g}/{float(trend.get('wma20',0)):.5g} · "
                                         f"RSI {float(trend.get('rsi14',0)):.1f} vs SMA {float(trend.get('smarsi14',0)):.1f}\n"
                                         f"M15: {indicators.get('structure')} ({indicators.get('structure_bias')})\n"
                                         f"M5 AMD: {amd_phase} · Sweep: {'YES' if sweep.get('valid') else 'WAIT'}\n"
