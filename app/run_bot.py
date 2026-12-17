@@ -583,7 +583,8 @@ async def main() -> None:
         if event:
             record["event"] = event.get("event")
             record["exit_reason"] = event.get("reason")
-            record["exit_pnl"] = event.get("pnl")
+            event_pnl = float(event.get("pnl", 0.0) or 0.0)
+            record["exit_pnl"] = float(position.realized_pnl) + event_pnl if event.get("event") == "CLOSE" else event_pnl
             record["exit_r"] = event.get("r_multiple")
         health_history.append(record)
         del health_history[:-5000]
