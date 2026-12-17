@@ -19,6 +19,14 @@ class MultiEngineRouter:
         return s.astype(float).ewm(span=n, adjust=False).mean()
 
     @staticmethod
+    def _wma(s, n):
+        weights = pd.Series(range(1, n + 1), dtype=float)
+        denom = float(weights.sum())
+        return s.astype(float).rolling(n, min_periods=n).apply(
+            lambda x: float((x * weights.to_numpy()).sum() / denom), raw=True
+        )
+
+    @staticmethod
     def _rsi(s, n=14):
         d=s.astype(float).diff()
         up=d.clip(lower=0).ewm(alpha=1/n,adjust=False,min_periods=n).mean()
@@ -97,6 +105,18 @@ class MultiEngineRouter:
                 else None)
         if side is None:
             return None
+        # 1H direction: WMA8/15 + RSI14/SMARSI14, evaluated on closed candles.
+        close1h = d1.close.astype(float)
+        wma8, wma15 = self._wma(close1h, 8), self._wma(close1h, 15)
+        rsi1h = self._rsi(close1h, 14)
+        smarsi1h = rsi1h.rolling(14, min_periods=14).mean()
+        vals = (wma8.iloc[-1], wma15.iloc[-1], rsi1h.iloc[-1], smarsi1h.iloc[-1])
+        if not all(pd.notna(x) for x in vals):
+            return None
+        w8, w15, rv, rm = map(float, vals)
+        direction_ok = (w8 > w15 and rv > rm) if side == "long" else (w8 < w15 and rv < rm)
+        if not direction_ok:
+            return None
         adx, _, _, chop, _ = self._adx_chop(d1, 14)
         adx_now, chop_now = float(adx.iloc[-1]), float(chop.iloc[-1])
         if not (pd.notna(adx_now) and pd.notna(chop_now) and adx_now > 18 and chop_now < 58):
@@ -106,7 +126,7 @@ class MultiEngineRouter:
             return None
         self.last_cross["MA_CROSS"] = key
         return self._structural_signal(df5, side, "MA_CROSS",
-            f"Fresh 5M EMA8/13 cross | 1H ADX={adx_now:.1f}>18 CHOP={chop_now:.1f}<58 PASS")
+            f"Fresh 5M EMA8/13 cross | 1H WMA8/15={w8:.6g}/{w15:.6g} RSI14/SMARSI14={rv:.1f}/{rm:.1f} | ADX={adx_now:.1f}>18 CHOP={chop_now:.1f}<58 PASS")
 
     def _structural_signal(self, df5, side, engine, reason):
         n=int(os.getenv("MA_CROSS_FALLBACK_LOOKBACK","20")) if engine=="MA_CROSS" else 20
@@ -196,14 +216,21 @@ class MultiEngineRouter:
             side = "LONG" if fast.iloc[-2] <= slow.iloc[-2] and fast.iloc[-1] > slow.iloc[-1] else "SHORT" if fast.iloc[-2] >= slow.iloc[-2] and fast.iloc[-1] < slow.iloc[-1] else "NEUTRAL"
             adx, _, _, chop, _ = self._adx_chop(df1h, 14)
             a, ch = float(adx.iloc[-1]), float(chop.iloc[-1])
+            c1 = df1h.close.astype(float)
+            w8, w15 = self._wma(c1, 8).iloc[-1], self._wma(c1, 15).iloc[-1]
+            r = self._rsi(c1, 14)
+            rv, rm = r.iloc[-1], r.rolling(14, min_periods=14).mean().iloc[-1]
+            dir_side = "LONG" if pd.notna(w8) and pd.notna(w15) and pd.notna(rv) and pd.notna(rm) and w8>w15 and rv>rm else "SHORT" if pd.notna(w8) and pd.notna(w15) and pd.notna(rv) and pd.notna(rm) and w8<w15 and rv<rm else "NEUTRAL"
+            direction_ok = side == dir_side
             adx_ok = a > 18
             chop_ok = ch < 58
-            quality = "PASS" if adx_ok and chop_ok else "BLOCK"
+            quality = "PASS" if direction_ok and adx_ok and chop_ok else "BLOCK"
             cross_state = "FRESH CROSS" if side != "NEUTRAL" else "WAIT FRESH CROSS"
-            entry_state = "READY TO TRIGGER" if side != "NEUTRAL" and adx_ok and chop_ok else "NO ENTRY"
+            entry_state = "READY TO TRIGGER" if side != "NEUTRAL" and direction_ok and adx_ok and chop_ok else "NO ENTRY"
             ma_text = (
                 f"MA_CROSS: 5M EMA8/13={cross_state} side={side} | "
-                f"1H ADX14={a:.1f} {'PASS(>18)' if adx_ok else 'BLOCK(<=18)'} | "
+                f"1H WMA8/15={float(w8):.6g}/{float(w15):.6g} RSI14/SMARSI14={float(rv):.1f}/{float(rm):.1f} DIR={dir_side} {'PASS' if direction_ok else 'BLOCK'} | "
+                f"ADX14={a:.1f} {'PASS(>18)' if adx_ok else 'BLOCK(<=18)'} | "
                 f"CHOP14={ch:.1f} {'PASS(<58)' if chop_ok else 'BLOCK(>=58)'} | "
                 f"QUALITY={quality} | {entry_state}"
             )
