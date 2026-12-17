@@ -555,10 +555,19 @@ async def main() -> None:
         health = position_health(position, indicators or {})
         long_side = position.direction == "LONG"
         unrealized = ((mark - position.entry) if long_side else (position.entry - mark)) * position.size
+        position_id = "{}:{}".format(symbol, int(position.opened_at * 1000))
+        entry_record = next(
+            (item for item in reversed(health_history)
+             if item.get("position_id") == position_id and item.get("stage") == "ENTRY"),
+            None,
+        )
+        entry_health_score = int(entry_record.get("health_score", health["score"])) if entry_record else int(health["score"])
         record = {
             "timestamp": time.time(),
-            "position_id": "{}:{}".format(symbol, int(position.opened_at * 1000)),
+            "position_id": position_id,
             "symbol": symbol, "stage": stage, "direction": position.direction,
+            "entry_health_score": entry_health_score,
+            "health_score_change_from_entry": int(health["score"]) - entry_health_score,
             "entry": float(position.entry), "mark": float(mark), "sl": float(position.sl),
             "tp1": float(position.tp1), "tp2": float(position.tp2),
             "tp1_hit": bool(position.tp1_hit), "tp2_hit": bool(position.tp2_hit),
@@ -620,6 +629,22 @@ async def main() -> None:
                         "kind": "text",
                         "text": stats_text(trades, bots, prices, paper, margin, stats_started_at),
                     })
+                elif command == "/healthstats":
+                    completed = [item for item in health_history if item.get("stage") == "EXIT"]
+                    groups = {"HEALTHY": [], "CAUTION": [], "WEAK": []}
+                    for item in completed:
+                        score = int(item.get("entry_health_score", item.get("health_score", 0)))
+                        bucket = "HEALTHY" if score >= 80 else "CAUTION" if score >= 60 else "WEAK"
+                        groups[bucket].append(float(item.get("exit_pnl", 0.0) or 0.0))
+                    lines = ["ADAPTIVE POSITION HEALTH STATS", "Closed positions: {}".format(len(completed))]
+                    for bucket, values in groups.items():
+                        wins = sum(1 for value in values if value > 0)
+                        avg = sum(values) / len(values) if values else 0.0
+                        lines.append("{}: {} trades | Win rate {:.1f}% | Avg PnL ${:+.2f}".format(
+                            bucket, len(values), wins / len(values) * 100.0 if values else 0.0, avg
+                        ))
+                    lines.append("Entry health vs final exit PnL. Monitor-only; no order impact.")
+                    queue.put_nowait({"kind": "text", "text": "\n".join(lines)})
                 elif command == "/restats":
                     trades.clear()
                     save_json(ledger_path, [])
@@ -646,8 +671,13 @@ async def main() -> None:
 
         if bot.position_open:
             if pos is None:
+                position_before_reconcile = bot.position
                 event = bot.reconcile_exchange_closed(live_price, "EXCHANGE_CLOSED")
                 record_event(event)
+                record_position_health(
+                    symbol, position_before_reconcile, live_price,
+                    latest_indicators.get(symbol, {}), "EXIT", event,
+                )
                 blocked_external.discard(symbol)
                 logger.warning("[%s] local position reconciled flat from OKX", symbol)
                 return True
@@ -924,6 +954,7 @@ async def main() -> None:
                             log_status(symbol, "[%s] WAIT max positions", symbol)
                             continue
 
+                    position_before_bar = bot.position
                     event = bot.on_bar(indicators, price=live_price)
                     if event:
                         record_event(event)
@@ -932,6 +963,10 @@ async def main() -> None:
                                 symbol, bot.position, live_price, indicators, "ENTRY", event
                             )
                             last_position_monitor[symbol] = time.monotonic()
+                        elif event.get("event") == "CLOSE" and position_before_bar is not None:
+                            record_position_health(
+                                symbol, position_before_bar, live_price, indicators, "EXIT", event
+                            )
                         logger.info("[%s] %s", symbol, display_payload(event))
                     else:
                         log_status(symbol, "[%s] %s", symbol, bot.last_signal)
