@@ -81,26 +81,16 @@ class SMCICTPlanner:
         v = tr.ewm(alpha=1/n, adjust=False, min_periods=n).mean().iloc[-1]
         return float(v) if pd.notna(v) else 0.0
 
-    @staticmethod
-    def _direction_1h(df: pd.DataFrame):
-        close = df.close.astype(float)
-        def wma(n):
-            weights = pd.Series(range(1, n + 1), dtype=float).to_numpy()
-            return close.rolling(n, min_periods=n).apply(
-                lambda x: float((x * weights).sum() / weights.sum()), raw=True
-            )
-        delta = close.diff()
-        gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        rsi = 100 - 100 / (1 + gain / loss.replace(0, 1e-12))
-        smarsi = rsi.rolling(14, min_periods=14).mean()
-        w8, w15 = wma(8).iloc[-1], wma(15).iloc[-1]
-        rv, rm = rsi.iloc[-1], smarsi.iloc[-1]
-        if not all(pd.notna(x) for x in (w8, w15, rv, rm)):
+    def _structure_bias(self, df: pd.DataFrame):
+        """Classify 1H swing structure as HH/HL or LH/LL; no moving-average gate."""
+        highs, lows = self._pivots(df)
+        if len(highs) < 2 or len(lows) < 2:
             return None
-        if w8 > w15 and rv > rm:
+        h0, h1 = float(highs[-2][1]), float(highs[-1][1])
+        l0, l1 = float(lows[-2][1]), float(lows[-1][1])
+        if h1 > h0 and l1 > l0:
             return "long"
-        if w8 < w15 and rv < rm:
+        if h1 < h0 and l1 < l0:
             return "short"
         return None
 
@@ -205,37 +195,46 @@ class SMCICTPlanner:
               m15: pd.DataFrame, m5: pd.DataFrame, m1: pd.DataFrame):
         if not all(self._valid(x, 35) for x in (h4, h1, m15, m5)):
             return None
-        # 1H WMA8/15 + RSI14/SMARSI14 is the directional authority for SMC_ICT too.
-        side = self._direction_1h(h1)
-        if side is None:
-            return None
+        # SMC direction comes from 1H swing structure, not MA_CROSS indicators.
+        # A confirmed opposite-side liquidity sweep + MSS is allowed to override that bias.
+        structure_side = self._structure_bias(h1)
         h_bias = self._structure(h4)
         d_bias = self._structure(daily) if self._valid(daily, 35) else None
-        # 1H WMA/RSI is the directional authority. 4H BOS and Daily are context,
-        # not vetoes; use a recent 4H dealing range when structure is mixed/opposed.
         if h_bias:
             lo, hi = h_bias["range_low"], h_bias["range_high"]
-            h4_label = f"4H_{h_bias['side'].upper()}_BOS" if h_bias["side"] == side else f"4H_COUNTER_{h_bias['side'].upper()}_SOFT"
+            h4_label = f"4H_{h_bias['side'].upper()}_STRUCTURE_CONTEXT"
         else:
             recent = h4.iloc[-30:]
             lo, hi = float(recent.low.min()), float(recent.high.max())
-            h4_label = "4H_RANGE_ONLY"
+            h4_label = "4H_RANGE_CONTEXT"
         if hi <= lo:
             return None
         midpoint = (hi + lo) / 2.0
         current = float(m5.close.iloc[-1])
         location = "DISCOUNT" if current < midpoint else "PREMIUM" if current > midpoint else "MID"
-        # Premium/discount remains contextual; do not veto an otherwise aligned POI setup.
         atr = self._atr(m5, self.atr_len)
         if atr <= 0:
             return None
+        day_data = daily.iloc[:-1] if self._valid(daily, 3) else daily
+        # Prefer a trigger aligned with 1H structure. If it is absent, a fully
+        # confirmed opposite-side sweep -> MSS may establish a reversal entry.
+        candidate_sides = ([structure_side, "short" if structure_side == "long" else "long"]
+                           if structure_side else
+                           ([h_bias["side"], "short" if h_bias["side"] == "long" else "long"]
+                            if h_bias else ["long", "short"]))
+        side, trigger = None, None
+        for candidate in candidate_sides:
+            found = self._sweep_and_mss(m5, m1, candidate, day_data)
+            if found is not None:
+                side, trigger = candidate, found
+                break
+        if side is None or trigger is None:
+            return None
+        reversal = structure_side is not None and side != structure_side
         poi = self._poi(h1, m15, side, current, atr)
         if poi is None:
             return None
         _, tf_name, poi_name, poi_low, poi_high = poi
-        trigger = self._sweep_and_mss(m5, m1, side, daily.iloc[:-1] if self._valid(daily, 3) else daily)
-        if trigger is None:
-            return None
         sweep_extreme, trigger_name = trigger
         # Use the actual trigger timeframe's latest completed close for OTE calculation.
         trigger_df = m1 if self._valid(m1, 20) else m5
@@ -257,9 +256,12 @@ class SMCICTPlanner:
         daily_label = d_bias["side"].upper() if d_bias else "UNCONFIRMED"
         return SMCPlan(
             side=side, entry=float(entry), stop=float(sl), target=float(target), atr=float(atr),
-            bias=f"1H WMA8/15+RSI aligned; {h4_label}; Daily={daily_label}; 4H {location}",
+            bias=f"1H_STRUCTURE={structure_side.upper() if structure_side else 'MIXED'}; "
+                 f"{'CONFIRMED_REVERSAL' if reversal else 'STRUCTURE_ALIGNED' if structure_side == side else 'MSS_DIRECTION'}="
+                 f"{side.upper()}; {h4_label}; Daily={daily_label}; 4H {location}",
             poi=f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}]",
             trigger=trigger_name,
             reason=(f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|"
-                    f"{trigger_name}|1H_WMA8_15_RSI|4H_SOFT_CONTEXT|Daily_soft_context|PD_soft_context"),
+                    f"{trigger_name}|1H_STRUCTURE_BIAS|REVERSAL_OVERRIDE={int(reversal)}|"
+                    f"4H_CONTEXT_ONLY|Daily_soft_context|PD_soft_context"),
         )
