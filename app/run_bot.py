@@ -423,7 +423,7 @@ async def main() -> None:
     latest_candles, prices = {}, {}
     latest_indicators: dict[str, dict] = {}
     last_position_monitor: dict[str, float] = {}
-    position_monitor_interval = max(15, int(os.getenv('POSITION_MONITOR_INTERVAL_SECONDS', '60')))
+    position_monitor_interval = max(300, int(os.getenv('POSITION_MONITOR_INTERVAL_SECONDS', '300')))
 
     def telegram_api(method: str, fields: dict, photo: str = ""):
         url = f"https://api.telegram.org/bot{token}/{method}"
