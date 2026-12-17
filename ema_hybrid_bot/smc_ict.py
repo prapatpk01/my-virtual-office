@@ -25,7 +25,7 @@ class SMCPlan:
 
 
 class SMCICTPlanner:
-    """Daily/4H structure -> 1H/15M POI -> 5M/1M sweep and MSS -> OTE limit."""
+    """Daily/4H structure -> fresh 1H/15M POI -> 5M sweep/MSS displacement -> OTE limit."""
 
     def __init__(self, swing: int = 3, atr_len: int = 14,
                  ote_low: float = 0.62, ote_high: float = 0.79,
@@ -259,7 +259,8 @@ class SMCICTPlanner:
         atr = self._atr(m5, self.atr_len)
         if atr <= 0:
             return None
-        day_data = daily.iloc[:-1] if self._valid(daily, 3) else daily
+        # Input frames are already closed-candle only; keep the latest completed daily bar.
+        day_data = daily
         # Prefer a trigger aligned with 1H structure. If it is absent, a fully
         # confirmed opposite-side sweep -> MSS may establish a reversal entry.
         candidate_sides = ([structure_side, "short" if structure_side == "long" else "long"]
