@@ -381,7 +381,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         chart=None
         try:
             if core.ema_build_entry_chart is not None:
-                chart=core.ema_build_entry_chart(symbol,df5,direction.upper(),fill,sl,tp1,tp,ema_fast_len=8,ema_slow_len=13,tf_label="5M")
+                chart=core.ema_build_entry_chart(symbol,df15,direction.upper(),fill,sl,tp1,tp,ema_fast_len=8,ema_slow_len=13,tf_label="15M")
         except Exception as exc: _LOG.warning("[%s] MA_CROSS chart failed: %s",symbol,exc)
         if chart: await self.tg._send_photo(chart,caption)
         else: await self.tg.send_text(caption)
