@@ -219,7 +219,13 @@ def render_adaptive_stats(s: dict) -> str:
         lines += ["", sep, "📌 OPEN POSITIONS", sep]
         for i, p in enumerate(open_positions, 1):
             symbol = p.get("symbol") or p.get("short") or "N/A"
-            side = str(p.get("side") or "N/A").upper()
+            raw_side = str(p.get("side") or "").strip().lower()
+            if raw_side in ("long", "buy"):
+                side = "🟢 LONG"
+            elif raw_side in ("short", "sell"):
+                side = "🔴 SHORT"
+            else:
+                side = f"⚪ {raw_side.upper() or 'N/A'}"
             strategy = p.get("strategy") or "UNASSIGNED"
             entry = p.get("entry", p.get("entry_price"))
             amount = p.get("amount")
