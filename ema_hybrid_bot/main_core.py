@@ -842,6 +842,19 @@ class Bot(base.Bot):
                 tp1 = val(pos, "tp1_price")
                 tp2 = val(pos, "tp")
                 amount = val(pos, "amount")
+                # Read-only quote for the stats display; never feeds execution or risk logic.
+                mark = 0.0
+                unrealized = None
+                try:
+                    exchange = getattr(self.client, "_exchange", None)
+                    if exchange is not None:
+                        ticker = await exchange.fetch_ticker(symbol)
+                        info = ticker.get("info") or {}
+                        mark = float(info.get("markPx") or ticker.get("last") or ticker.get("close") or 0.0)
+                        if mark > 0 and entry > 0:
+                            unrealized = (mark - entry) * amount if is_long else (entry - mark) * amount
+                except Exception as exc:
+                    _LOG.warning("[EMA STATS] mark-price lookup failed for %s: %s", symbol, str(exc)[:160])
                 initial_amount = val(pos, "initial_amount", amount)
                 margin = val(pos, "margin_usd")
                 leverage = val(pos, "leverage", self.cfg.leverage)
@@ -853,7 +866,9 @@ class Bot(base.Bot):
                 tp1_status = "DONE — SL LOCKED" if tp1_done else "WAITING"
                 open_positions.extend([
                     f"{direction_icon} {symbol.split('/')[0]} {side_label} | Engine: {engine}",
-                    f"   Entry: {entry:.8g} | Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
+                    f"   Entry: {entry:.8g} | Mark: {mark:.8g}" if mark > 0 else f"   Entry: {entry:.8g} | Mark: N/A",
+                    f"   Unrealized PnL: {unrealized:+.4f} USDT (gross, estimate)" if unrealized is not None else "   Unrealized PnL: N/A (quote unavailable)",
+                    f"   Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
                     f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}",
                     f"   Qty remaining: {amount:.8g} | Initial qty: {initial_amount:.8g} | Notional: ${notional:.2f}",
                     f"   Margin: ${margin:.2f} | Leverage: x{leverage:g} | Risk/unit: {risk:.8g} | Open: {duration}m ago",
