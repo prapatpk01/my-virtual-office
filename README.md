@@ -1,64 +1,53 @@
-# EMA Hybrid BeSight — V2.6
+# EMA Hybrid Adaptive 2-Engine
 
-This branch deploys the **EMA Hybrid BeSight V2.6** runtime on Railway.
+Production runtime for Railway: **SMC_ICT + MA_CROSS only**.
 
-> **Current production runtime:** EMA Hybrid BeSight  
-> **Version:** V2.6  
-> **Timeframes:** 1H directional confirmation + 5M entry execution  
-> **Active entry routes:** A / B / C
+## Active architecture
+
+Both engines share the same closed-candle market data, entry arbitration, OKX execution layer, Telegram reporting, trade journal and Shared Risk Manager.
+
+- **15M — Entry and execution timeframe:** all entry triggers, structure, sweep/MSS, swing stops and signal charts use completed 15-minute candles.
+- **1H — Context timeframe:** structure bias and MA_CROSS quality context use completed hourly candles.
+- No 5M, 1M, 4H or Daily OHLCV feeds are requested by the active strategy runtime.
+
+### SMC_ICT
+- 1H confirmed swing structure (HH/HL or LH/LL).
+- Fresh, unmitigated 1H/15M Order Block or Fair Value Gap.
+- 15M liquidity sweep followed by a later confirmed 15M Market Structure Shift with displacement.
+- OTE 62–79% retracement; passive LIMIT entry only.
+- Stop beyond the sweep extreme with ATR buffer.
+
+### MA_CROSS
+- 15M triple moving-average alignment and cross:
+  - EMA 5/9
+  - HMA 16/32
+  - WMA 10/20
+- All three pairs must cross in the same direction within the last 6 completed 15M bars, and remain stacked in that direction.
+- 1H quality context:
+  - LONG: RSI14 > SMA(RSI14)
+  - SHORT: RSI14 < SMA(RSI14)
+  - ADX14 > 20
+  - CHOP14 < 58
+- Market entry; stop from confirmed 15M swing with ATR buffer.
+
+### Adaptive engine arbitration
+- If both engines signal in the same direction, prefer the SMC_ICT passive LIMIT plan.
+- If both signal in opposite directions on the same scan, block the entry to avoid engine conflict.
+- If only one engine has a valid signal, that engine may enter.
+- No BeSight, MTF_STACK, shadow strategy-library observer or standalone spike-reversal strategy is connected to entry routing.
+
+## Shared risk management
+- TP1: +1.22R, trim 70%.
+- After TP1: move SL to BE +0.15R.
+- TP2: +1.68R, close the remaining 30%.
+- Existing shared sizing, leverage, margin, max-position controls, pending-order lifecycle, OKX reconciliation, Telegram alerts and PAPER journal remain in the common runtime.
 
 ## Runtime and deployment
-
 - Railway build: `Dockerfile.bot`
-- Railway start command: `python main.py`
-- Root launcher: `launcher.py` (copied to `main.py` in the Docker image)
-- Runtime target: `ema_hybrid_bot/main.py`
-- Active strategy module: `ema_hybrid_bot/strategy.py`
+- Runtime entry: `launcher.py` -> `ema_hybrid_bot/main.py`
 - Runtime mode: `MODE=ema_hybrid`
+- Persistent state: `STATE_DIR=state` on a Railway volume.
+- PAPER mode should remain enabled until 15M/1H signal generation, chart output, order lifecycle and position management have been verified.
 
-The launcher routes the production mode to `ema_hybrid_bot/main.py`. The HMA and Signal Regime folders are retained as compatibility/runtime dependencies; they are **not separate active trading bots** in this deployment.
-
-## Strategy logic
-
-### 1H — Directional confirmation
-
-- LONG: candle close above SMA14, RSI14 above its RSI-SMA14, and SMA14 slope positive.
-- SHORT: candle close below SMA14, RSI14 below its RSI-SMA14, and SMA14 slope negative.
-- If these conditions are not aligned, the strategy waits and does not open a new position.
-
-### 5M — Entry execution
-
-The 5M entry routes must agree with the 1H directional bias:
-
-- **A — EMA8/13 Cross:** fresh EMA8/13 crossover, confirming candle and expanding EMA spread.
-- **B — EMA13 Reclaim:** pullback/touch of EMA13 followed by a reclaim in the 1H trend direction.
-- **C — Micro BOS + Retest:** break of recent micro structure followed by a retest and close back in the trend direction.
-
-The active `ema_hybrid_bot/strategy.py` implements the A/B/C routes. D/E labels and attribution helpers in the runtime should not be interpreted as proof that D/E are currently active entry routes.
-
-## Risk management
-
-- Stop loss: recent 5M structure with an ATR buffer.
-- Initial stop distance is rejected when below 0.35% or above 1.00% (subject to environment overrides).
-- TP1: +1.22R; runtime trims 70% and moves the remaining stop to BE +0.15R.
-- TP2: +1.68R; closes the remaining 30% after TP1.
-- The runtime also includes symbol cooldown and XAU/XAG/CL session controls, plus metal-correlation protection.
-
-## Compatibility modules
-
-EMA Hybrid reuses the established OKX execution and Telegram infrastructure from the HMA runtime. The `hma_bot/` and `signal_regime_bot/` directories contain modules required by the inheritance/import chain. Do not remove them unless those imports are refactored.
-
-## Railway configuration
-
-Use the repository root with `railway.json` and `Dockerfile.bot`.
-
-Minimum environment variables:
-
-- `MODE=ema_hybrid`
-- `PAPER_TRADING=true` for paper trading; set to `false` only when intentionally enabling live trading
-- `OKX_API_KEY`, `OKX_SECRET`, `OKX_PASSPHRASE` for live trading
-- `SYMBOLS`, `LEVERAGE`, `MARGIN_PER_POSITION_USD`, `MAX_POSITIONS`
-- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
-- `STATE_DIR=state` on a persistent Railway volume
-
-Never commit real API keys or Telegram tokens. Use `.env.example` for safe placeholders.
+## Environment
+See `.env.example` for safe placeholders. Never commit OKX credentials or Telegram tokens.
