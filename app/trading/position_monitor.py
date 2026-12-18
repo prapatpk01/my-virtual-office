@@ -101,7 +101,11 @@ class PositionMonitor:
                 f"   Last Health : {health.get('score', 'N/A')}/100 {self._health_icon(label)} {label}",
             ]
         lines.append("─" * 52)
-        logger.info("[POSITION HEALTH HISTORY] %s", "\n".join(lines))
+        # Keep every event as ONE physical log record. Railway's log viewer
+        # may split embedded newlines into separate rows, making a single
+        # position look like several unrelated messages.
+        message = " | ".join(part.strip() for part in lines if part.strip())
+        logger.info("[POSITION HEALTH HISTORY] %s", message)
 
     def on_entry(self, *, symbol, strategy, side, entry, amount, stop_loss=None, tp1=None, tp2=None, paper=True, setup=None, module=None, confidence=None):
         key = self._key(symbol, strategy)
