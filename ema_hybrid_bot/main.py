@@ -63,7 +63,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — ยอด Balance USDT จาก OKX\n"
                 "/stats — สรุปผลเทรด\n"
-                "/restats — ล้างประวัติ Trade Journal และรีเซ็ตสถิติทั้งหมด\n"
+                "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
                 "ทุกคำสั่งเป็นแบบอ่านข้อมูล ไม่ส่งคำสั่งเปิด/ปิด Position"
@@ -122,10 +122,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     self.ema_journal = []
                     _LOG.warning("[RESTATS] DESTRUCTIVE RESET reset_ms=%d deleted_records=%d file=%s", reset_ms, previous_count, journal_path)
                     await self.tg.send_text(
-                        "🧹 PAPER trade history and statistics cleared\n"
+                        "🧹 PAPER Trade Journal cleared — Stats V2 reset\n"
                         f"Deleted local journal records: {previous_count}\n"
-                        "Stats: เริ่มนับใหม่จากศูนย์\n"
-                        "หมายเหตุ: ลบเฉพาะไฟล์ Trade Journal ในบอท ไม่ได้ลบประวัติคำสั่งซื้อขายบน OKX"
+                        "Stats V2: เริ่มนับใหม่จากศูนย์สำหรับรายการปิดหลังจากนี้\n"
+                        "หมายเหตุ: ไม่แตะ Position/Pending และไม่ลบประวัติคำสั่งซื้อขายบน OKX"
                     )
                 except Exception as exc:
                     _LOG.exception("[RESTATS] clear failed: %s", exc)
