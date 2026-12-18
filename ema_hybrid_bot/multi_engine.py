@@ -175,7 +175,7 @@ class MultiEngineRouter:
                     f"ADX={adx.iloc[-1]:.1f} CHOP={chop.iloc[-1]:.1f} | {state}")
         except Exception as exc:
             ma_text = f"MA_CROSS DIAGNOSTIC ERROR ({str(exc)[:80]})"
-        return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text}"
+        return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text} || ARBITRATION={self.last_arbitration}"
 
     def generate(self, h1, m15):
         self.last_selected = None
