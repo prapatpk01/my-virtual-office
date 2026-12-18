@@ -176,7 +176,7 @@ def _money(v: float) -> str:
 def render_adaptive_stats(s: dict) -> str:
     """Render one consistent /stats report. PAPER uses the local journal;
     LIVE uses OKX realized positions history. Never mix their balances/PnL."""
-    paper = s.get("mode") == "PAPER" or s.get("source") == "internal"
+    paper = s.get("mode", "PAPER" if s.get("source") == "internal" else "LIVE") == "PAPER"
     mode = "PAPER" if paper else "LIVE"
     balance = s.get("balance")
     money = lambda v: f"{'+' if float(v or 0) >= 0 else '-'}${abs(float(v or 0)):,.2f}"
