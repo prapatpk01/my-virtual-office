@@ -818,27 +818,27 @@ class Bot(base.Bot):
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
             await self.tg.send_text(
-                f"📈 *EMA Hybrid Multi-Engine — {mode}*\n"
+                f"📈 *EMA Hybrid Adaptive 2-Engine — {mode}*\n"
                 f"Symbols: `{', '.join(self.cfg.symbols)}`\n"
                 f"Balance: `{balance:.2f}` USDT | Margin `${self.cfg.margin_per_position_usd:.2f}`/position "
                 f"| Leverage `x{self.cfg.leverage}` | Max `{self.cfg.max_positions}` positions\n\n"
-                "*ACTIVE ENGINES*\\n"
-                "1) SMC_ICT — 1H structure + fresh 1H/15M OB/FVG + 15M liquidity sweep/MSS; OTE LIMIT.\\n"
-                "2) MA_CROSS — 15M EMA5/9 + HMA16/32 + WMA10/20 triple cross; 1H RSI/SMA RSI + ADX + CHOP quality.\\n"
-                "Adaptive: same-side confluence prefers SMC_ICT LIMIT; opposing signals are blocked; a single valid engine may enter.\\n"
-                "TIMEFRAMES: 15M Entry/Analysis + 1H Context. No 5M, 1M, 4H or Daily strategy feeds.\\n"
-                "SHARED POSITION MANAGEMENT\\n"
-                f"TP1: +{self.TP1_R:.2f}R -> trim {self.TP1_TRIM_PCT*100:.0f}% -> SL BE+{self.TP1_LOCK_R:.2f}R\\n"
-                "TP2: +1.68R close remaining 30%\\n"
-                "Shared sizing / leverage / margin / max positions / position protection\\n"
-                "Telegram: Engine ID + 15M chart + Entry/SL/TP + TP1/TP2/SL/BE alerts\\n"
+                "*ACTIVE ENGINES*\n"
+                "1) SMC_ICT — 1H structure + fresh 1H/15M OB/FVG + 15M liquidity sweep/MSS; OTE LIMIT.\n"
+                "2) MA_CROSS — 15M EMA5/9 + HMA16/32 + WMA10/20 triple cross; 1H RSI/SMA RSI + ADX + CHOP quality.\n"
+                "Adaptive: same-side confluence prefers SMC_ICT LIMIT; opposing signals are blocked; a single valid engine may enter.\n"
+                "TIMEFRAMES: 15M Entry/Analysis + 1H Context. No 5M, 1M, 4H or Daily strategy feeds.\n"
+                "SHARED POSITION MANAGEMENT\n"
+                f"TP1: +{self.TP1_R:.2f}R -> trim {self.TP1_TRIM_PCT*100:.0f}% -> SL BE+{self.TP1_LOCK_R:.2f}R\n"
+                "TP2: +1.68R close remaining 30%\n"
+                "Shared sizing / leverage / margin / max positions / position protection\n"
+                "Telegram: Engine ID + 15M chart + Entry/SL/TP + TP1/TP2/SL/BE alerts\n"
                 "Crypto entries: 24/7 | XAU/XAG/CL entries: 24/5 | Open positions managed: 24/7"
             )
         _LOG.info(
             "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
             getattr(ema_build_entry_chart, "__module__", "unknown"),
         )
-        _LOG.info("EMA Hybrid SMC/ICT Multi-Engine startup complete: pending limit lifecycle + shared risk alerts active")
+        _LOG.info("EMA Hybrid Adaptive 2-Engine startup complete: pending limit lifecycle + shared risk alerts active")
 
 
 async def _main():
