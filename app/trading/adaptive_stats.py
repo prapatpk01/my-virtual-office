@@ -213,6 +213,31 @@ def render_adaptive_stats(s: dict) -> str:
         f"Pending Signals : {s.get('pending', 0)}",
     ]
 
+    # Detailed open positions are shown independently from the position count.
+    open_positions = s.get("position_list") or s.get("open_list") or []
+    if open_positions:
+        lines += ["", sep, "📌 OPEN POSITIONS", sep]
+        for i, p in enumerate(open_positions, 1):
+            symbol = p.get("symbol") or p.get("short") or "N/A"
+            side = str(p.get("side") or "N/A").upper()
+            strategy = p.get("strategy") or "UNASSIGNED"
+            entry = p.get("entry", p.get("entry_price"))
+            amount = p.get("amount")
+            sl = p.get("stop_loss", p.get("sl"))
+            tp = p.get("take_profit", p.get("tp"))
+            mark = p.get("mark", p.get("mark_price"))
+            upnl = p.get("upnl", p.get("unrealized_pnl"))
+            lines += [
+                f"{i}. {symbol} | {side}",
+                f"   Strategy : {strategy}",
+                f"   Entry : {money(entry) if entry is not None else 'N/A'} | Amount : {val(amount)}",
+                f"   Mark : {money(mark) if mark is not None else 'N/A'}",
+                f"   SL : {money(sl) if sl is not None else 'N/A'} | TP : {money(tp) if tp is not None else 'N/A'}",
+                f"   Unrealized PnL : {money(upnl) if upnl is not None else 'N/A'}",
+            ]
+    else:
+        lines += ["", sep, "📌 OPEN POSITIONS", sep, "No open positions"]
+
     strategies = s.get("strategy_breakdown_7d") or {}
     if strategies:
         lines += ["", sep, "🎯 BY STRATEGY — 7D", sep]
