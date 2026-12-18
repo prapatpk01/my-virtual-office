@@ -1,4 +1,4 @@
-"""EMA Hybrid Adaptive 2-Engine runtime — 115M entry / 1H context.
+"""EMA Hybrid Adaptive 2-Engine runtime — 15M entry / 1H context.
 
 1H HMA16/32 + slope + market structure + RSI14 directional bias
 15M triple-MA trigger with 1H quality context
