@@ -390,11 +390,22 @@ class SignalState:
         for o in outcomes_r:
             s = o.get("strategy") or "unknown"
             if s not in data:
-                data[s] = {"signals": 0, "wins": 0, "losses": 0}
+                data[s] = {"signals": 0, "wins": 0, "losses": 0,
+                           "net_pnl": 0.0, "total_r": 0.0,
+                           "gross_win": 0.0, "gross_loss": 0.0,
+                           "win_r": [], "loss_r": []}
+            pnl = float(o.get("pnl_usd", 0.0) or 0.0)
+            r_value = float(o.get("pnl_r", 0.0) or 0.0)
+            data[s]["net_pnl"] += pnl
+            data[s]["total_r"] += r_value
             if o.get("won", o.get("pnl_r", 0) > 0):
-                data[s]["wins"]   += 1
+                data[s]["wins"] += 1
+                data[s]["gross_win"] += max(0.0, pnl)
+                data[s]["win_r"].append(r_value)
             else:
                 data[s]["losses"] += 1
+                data[s]["gross_loss"] += abs(min(0.0, pnl))
+                data[s]["loss_r"].append(r_value)
 
         result = {}
         for s, d in sorted(data.items()):
@@ -405,6 +416,13 @@ class SignalState:
                 "wins":    d["wins"],
                 "losses":  d["losses"],
                 "win_rate": wr,
+                "closed": closed,
+                "net_pnl": round(d["net_pnl"], 2),
+                "total_r": round(d["total_r"], 2),
+                "avg_r": round(d["total_r"] / closed, 2) if closed else None,
+                "avg_win_r": round(sum(d["win_r"]) / len(d["win_r"]), 2) if d["win_r"] else None,
+                "avg_loss_r": round(sum(d["loss_r"]) / len(d["loss_r"]), 2) if d["loss_r"] else None,
+                "profit_factor": round(d["gross_win"] / d["gross_loss"], 2) if d["gross_loss"] else None,
             }
         return result
 
