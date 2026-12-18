@@ -11,6 +11,8 @@ class MultiEngineRouter:
         self.last_cross = {}
         self.last_selected = None
         self.last_arbitration = "WAIT"
+        self.pending_consensus = {}
+        self.last_pending_bar = {}
         from smc_ict import SMCICTPlanner
         self.smc = SMCICTPlanner()
 
@@ -189,29 +191,33 @@ class MultiEngineRouter:
                 f"{smc_plan.reason}|POI={smc_plan.poi}|BIAS={smc_plan.bias}", m15)
         ma_sig = self._ma(m15, h1)
 
-        # Three-state consensus: LONG / SHORT / NEUTRAL.
+        # Three-state consensus with a 1-4 closed 15M-bar confirmation window.
         def _direction(signal):
             if signal is None:
                 return "NEUTRAL"
             raw = str(getattr(getattr(signal, "side", None), "value", getattr(signal, "side", ""))).strip().lower()
-            if raw in ("long", "buy"):
+            if raw in ("long", "buy") or raw.endswith(".long") or raw.endswith(".buy"):
                 return "LONG"
-            if raw in ("short", "sell"):
+            if raw in ("short", "sell") or raw.endswith(".short") or raw.endswith(".sell"):
                 return "SHORT"
             return "NEUTRAL"
 
         smc_direction = _direction(smc_sig)
         ma_direction = _direction(ma_sig)
+        symbol = str(getattr(self.strategy, "symbol", getattr(self.strategy, "current_symbol", "DEFAULT")))
+        bar_key = str(m15.index[-1]) if m15 is not None and len(m15) else "NO_BAR"
+        pending = self.pending_consensus.get(symbol)
 
         status = {
             "selected": None,
-            "arbitration": None,
             "smc": smc_direction,
             "ma_cross": ma_direction,
+            "bar": bar_key,
         }
 
-        # Opposing directional signals are a genuine conflict.
+        # Opposing fresh directions always cancel any pending confirmation.
         if {smc_direction, ma_direction} == {"LONG", "SHORT"}:
+            self.pending_consensus.pop(symbol, None)
             self.last_arbitration = "CONFLICT_BLOCK"
             status.update({
                 "arbitration": self.last_arbitration,
@@ -220,31 +226,111 @@ class MultiEngineRouter:
             self.strategy.last_engine_status = status
             return None
 
-        # Neutral means wait; a single directional signal is not enough.
+        # If one engine is neutral, retain the directional engine as the anchor
+        # and wait for the neutral engine to confirm on a later closed 15M bar.
         if smc_direction == "NEUTRAL" or ma_direction == "NEUTRAL":
-            if smc_direction == "NEUTRAL" and ma_direction == "NEUTRAL":
+            directional = smc_direction if smc_direction != "NEUTRAL" else ma_direction
+            anchor_engine = "SMC_ICT" if smc_direction != "NEUTRAL" else "MA_CROSS"
+            if directional == "NEUTRAL":
+                self.pending_consensus.pop(symbol, None)
                 self.last_arbitration = "NEUTRAL_BOTH"
+                status.update({
+                    "arbitration": self.last_arbitration,
+                    "blocked": "Both engines NEUTRAL; waiting for a fresh directional setup",
+                    "confirmation_bars": 0,
+                })
+                self.strategy.last_engine_status = status
+                return None
+
+            if pending is None or pending.get("direction") != directional:
+                pending = {
+                    "direction": directional,
+                    "anchor_engine": anchor_engine,
+                    "start_bar": bar_key,
+                    "age": 0,
+                }
+                self.pending_consensus[symbol] = pending
+            elif bar_key != pending.get("last_bar", pending.get("start_bar")):
+                try:
+                    start_pos = m15.index.get_loc(pd.Timestamp(pending["start_bar"]))
+                    current_pos = len(m15.index) - 1
+                    pending["age"] = max(0, current_pos - int(start_pos))
+                except Exception:
+                    pending["age"] = int(pending.get("age", 0)) + 1
+            pending["last_bar"] = bar_key
+
+            max_wait = max(1, min(4, int(os.getenv("NEUTRAL_CONFIRM_BARS", "4"))))
+            age = int(pending.get("age", 0))
+            if age >= max_wait:
+                self.pending_consensus.pop(symbol, None)
+                self.last_arbitration = "NEUTRAL_TIMEOUT"
+                status.update({
+                    "arbitration": self.last_arbitration,
+                    "blocked": f"Neutral confirmation expired after {age} closed 15M bars",
+                    "confirmation_bars": age,
+                    "confirmation_window": max_wait,
+                })
             else:
                 self.last_arbitration = "NEUTRAL_WAIT_CONFIRMATION"
-            status.update({
-                "arbitration": self.last_arbitration,
-                "blocked": "NEUTRAL: wait until both engines confirm the same direction",
-            })
+                status.update({
+                    "arbitration": self.last_arbitration,
+                    "blocked": f"Waiting for {pending.get('anchor_engine')} bias confirmation; {age}/{max_wait} bars elapsed",
+                    "pending_direction": directional,
+                    "pending_engine": pending.get("anchor_engine"),
+                    "confirmation_bars": age,
+                    "confirmation_window": max_wait,
+                })
             self.strategy.last_engine_status = status
             return None
 
-        # Only matching LONG/LONG or SHORT/SHORT may proceed.
-        selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
-        self.last_arbitration = "CONFLUENCE_SMC_LIMIT"
-        status.update({
-            "selected": engine,
-            "order_type": order_type,
-            "arbitration": self.last_arbitration,
-            "direction": smc_direction,
-        })
-        self.strategy.last_engine_status = status
+        # Both engines now have fresh, matching directions. If there was a
+        # pending setup, ensure it is still within the confirmation window.
+        if smc_direction == ma_direction:
+            if pending is not None:
+                try:
+                    start_pos = m15.index.get_loc(pd.Timestamp(pending["start_bar"]))
+                    age = max(0, len(m15.index) - 1 - int(start_pos))
+                except Exception:
+                    age = int(pending.get("age", 0))
+                max_wait = max(1, min(4, int(os.getenv("NEUTRAL_CONFIRM_BARS", "4"))))
+                if pending.get("direction") != smc_direction or age > max_wait:
+                    self.pending_consensus.pop(symbol, None)
+                    self.last_arbitration = "NEUTRAL_TIMEOUT"
+                    status.update({
+                        "arbitration": self.last_arbitration,
+                        "blocked": "Pending setup expired or direction changed before dual confirmation",
+                        "confirmation_bars": age,
+                        "confirmation_window": max_wait,
+                    })
+                    self.strategy.last_engine_status = status
+                    return None
 
-        self.last_selected = engine
-        self.strategy.last_engine_status = {"selected": engine, "order_type": order_type,
-            "arbitration": self.last_arbitration}
-        return selected
+            # SMC_ICT must provide a current executable LIMIT setup; never submit
+            # a stale cached entry from the first neutral bar.
+            if smc_sig is None:
+                self.last_arbitration = "CONFIRMATION_NO_FRESH_SMC_LIMIT"
+                status.update({
+                    "arbitration": self.last_arbitration,
+                    "blocked": "Both engines agree, but no fresh SMC_ICT LIMIT setup is available",
+                })
+                self.strategy.last_engine_status = status
+                return None
+
+            self.pending_consensus.pop(symbol, None)
+            selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
+            self.last_arbitration = "CONFLUENCE_SMC_LIMIT"
+            status.update({
+                "selected": engine,
+                "order_type": order_type,
+                "arbitration": self.last_arbitration,
+                "direction": smc_direction,
+                "confirmation_bars": age if pending is not None else 0,
+            })
+            self.strategy.last_engine_status = status
+            self.last_selected = engine
+            return selected
+
+        self.last_arbitration = "WAIT"
+        status["arbitration"] = self.last_arbitration
+        self.strategy.last_engine_status = status
+        return None
