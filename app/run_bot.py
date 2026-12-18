@@ -21,6 +21,8 @@ import logging
 import os
 import signal
 import sys
+
+from trading.command_center_telemetry import heartbeat_loop
 from datetime import datetime, timedelta, time as dt_time, timezone
 from zoneinfo import ZoneInfo
 
@@ -663,9 +665,11 @@ async def main():
     # Auto-optimize SL/TP via backtest (for legacy strategies)
     await _run_backtest(crypto_bot, config, telegram)
 
+    telemetry_task = asyncio.create_task(heartbeat_loop())
     tasks = [
         asyncio.create_task(crypto_bot.start()),
         asyncio.create_task(_fx_sleep_monitor(config)),
+        telemetry_task,
     ]
     if forex_bot:
         tasks.append(asyncio.create_task(forex_bot.start()))
@@ -677,6 +681,11 @@ async def main():
     await crypto_bot.stop()
     if forex_bot:
         await forex_bot.stop()
+    telemetry_task.cancel()
+    try:
+        await telemetry_task
+    except asyncio.CancelledError:
+        pass
 
     try:
         await crypto_bot.connector.close()
