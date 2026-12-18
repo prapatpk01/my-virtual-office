@@ -744,11 +744,8 @@ class TelegramNotifier:
             # Real stats from OKX positions-history (post-fee). Sent as PLAIN
             # TEXT (parse_mode="") so the emoji + rule-line layout isn't mangled.
             s = self._stats_after_reset(await self._fetch_stats())
-            if s.get("source") == "okx" or ("month_label" in s):
-                from .adaptive_stats import render_adaptive_stats
-                await self._send(render_adaptive_stats(s), parse_mode="")
-            else:
-                await self._send(self._render_stats(s))
+            from .adaptive_stats import render_adaptive_stats
+            await self._send(render_adaptive_stats(s), parse_mode="")
 
         elif cmd == "restats":
             s = await self._fetch_stats()
