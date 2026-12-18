@@ -734,6 +734,7 @@ class Bot(base.Bot):
             wins = [x for x in pnls if x > 1e-10]
             losses = [x for x in pnls if x < -1e-10]
             gross_win, gross_loss = sum(wins), abs(sum(losses))
+            gross_realized = sum(val(r, "gross_pnl", val(r, "net_pnl", val(r, "pnl"))) for r in block)
             net = sum(pnls)
             pf = gross_win / gross_loss if gross_loss > 1e-12 else (float("inf") if gross_win > 0 else 0.0)
             rs = [val(r, "realized_r", float("nan")) for r in block]
@@ -757,7 +758,7 @@ class Bot(base.Bot):
             return {
                 "n": len(block), "w": len(wins), "l": len(losses),
                 "wr": len(wins) / len(block) * 100 if block else 0.0,
-                "gross_win": gross_win, "gross_loss": gross_loss, "net": net,
+                "gross_win": gross_win, "gross_loss": gross_loss, "gross_realized": gross_realized, "net": net,
                 "pf": pf, "avg": net / len(block) if block else 0.0,
                 "avg_win": sum(wins) / len(wins) if wins else 0.0,
                 "avg_loss": sum(losses) / len(losses) if losses else 0.0,
