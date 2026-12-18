@@ -401,9 +401,12 @@ class SignalState:
             r_value = float(o.get("pnl_r", 0.0) or 0.0)
             data[s]["net_pnl"] += pnl
             data[s]["total_r"] += r_value
-            if o.get("won", o.get("pnl_r", 0) > 0):
+            # Journal metrics must use the same simulated net P&L that
+            # updates the journal balance; exchange fill outcomes are reported
+            # separately by the OKX section.
+            if pnl > 0:
                 data[s]["wins"] += 1
-                data[s]["gross_win"] += max(0.0, pnl)
+                data[s]["gross_win"] += pnl
                 data[s]["win_r"].append(r_value)
             else:
                 data[s]["losses"] += 1
