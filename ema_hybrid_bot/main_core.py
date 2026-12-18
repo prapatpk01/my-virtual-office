@@ -108,7 +108,7 @@ def _ema_runtime_text(text: str) -> str:
         (" | Final TP `", " | TP2 Liquidity/Swing `"),
         ("T1 `+0.6%` → lock `+0.3%` | T2 `+1.0%` → lock `+0.7%`", "TP1 `+1.22R` → trim `70%` + SL `BE+0.15R` | TP2 `+1.68R` close remaining `30%`"),
         ("Stage 1 `+0.7%` → lock `+0.4%` | Stage 2 `+1.1%` → lock `+0.75%`", "TP1 `+1.22R` → trim `70%` + SL `BE+0.15R` | TP2 `+1.68R` close remaining `30%`"),
-        ("15M `PULLBACK` → 5M `", "5M Trigger `"),
+        ("15M `PULLBACK` → 15M `", "15M Trigger `"),
     )
     for old, new in replacements:
         text = text.replace(old, new)
@@ -807,7 +807,7 @@ class Bot(base.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID SMC/ICT MULTI-ENGINE [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
+            "=== EMA HYBRID ADAPTIVE 2-ENGINE [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
