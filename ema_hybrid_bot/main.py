@@ -249,7 +249,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         guard = getattr(self.strat, "correlation_guard", None)
         if callable(guard) and guard(symbol, sig.side):
             return
-        engine = str(getattr(self.strat, "last_engine_status", {}).get("selected") or "UNKNOWN").upper()
+        engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
+        engine = str(engine_status.get("selected") or "UNKNOWN").upper()
+        arbitration = str(engine_status.get("arbitration") or "UNKNOWN")
         direction = "long" if sig.side == strategy_module.Side.LONG else "short"
         ticker = await self.client.fetch_ticker(symbol)
         market_px = float((ticker or {}).get("last") or 0.0)
@@ -298,7 +300,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 return
             st["pending"] = {"order_id": order_id, "side": direction, "entry": entry, "sl": sl, "tp": tp,
                 "amount": amount, "atr": atr, "margin_usd": margin, "trigger": str(sig.trigger),
-                "created_ms": int(time.time()*1000), "expires_ms": int(time.time()*1000)+expiry*60_000}
+                "created_ms": int(time.time()*1000), "expires_ms": int(time.time()*1000)+expiry*60_000,
+                "arbitration": arbitration, "entry_tf": "15m", "context_tf": "1h"}
             self._save_state()
             tp1 = entry+self.TP1_R*risk if direction == "long" else entry-self.TP1_R*risk
             caption = (f"🟡 *{symbol.split('/')[0]} SMC_ICT 15M LIMIT PENDING*\nEntry `{entry:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
@@ -328,7 +331,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "margin_usd": margin, "leverage": self.cfg.leverage, "notional_usd": notional,
             "opened_ms": int(time.time()*1000), "exit_bar": None, "best_price": fill, "lock_stage": 0,
             "setup": str(getattr(sig.setup, "value", sig.setup)), "q_1h": 0.0, "room_pct": 0.0,
-            "trigger": str(sig.trigger), "strategy_id": "MA_CROSS"}
+            "trigger": str(sig.trigger), "strategy_id": "MA_CROSS", "engine": "MA_CROSS",
+            "arbitration": arbitration, "entry_tf": "15m", "context_tf": "1h",
+            "initial_amount": float(getattr(order, "amount", 0.0) or amount),
+            "tp1_net_pnl": 0.0, "tp1_gross_pnl": 0.0, "tp1_fees": 0.0}
         self._save_state()
         caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
             f"Engine: `MA_CROSS` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
@@ -379,7 +385,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "tp1_price":tp1,"tp2_rr":1.68,"amount":amount,"margin_usd":float(pending.get("margin_usd") or self.cfg.margin_per_position_usd),
             "leverage":self.cfg.leverage,"notional_usd":amount*fill,"opened_ms":int(time.time()*1000),"exit_bar":None,
             "best_price":fill,"lock_stage":0,"setup":"PULLBACK","q_1h":0.0,"room_pct":0.0,
-            "trigger":str(pending.get("trigger") or "SMC_ICT|LIMIT|ENGINE_TP2"),"strategy_id":"SMC_ICT"}
+            "trigger":str(pending.get("trigger") or "SMC_ICT|LIMIT|ENGINE_TP2"),"strategy_id":"SMC_ICT",
+            "engine":"SMC_ICT", "arbitration":str(pending.get("arbitration") or "SMC_ONLY"),
+            "entry_tf":"15m", "context_tf":"1h", "initial_amount":amount,
+            "tp1_net_pnl":0.0, "tp1_gross_pnl":0.0, "tp1_fees":0.0}
         st["pending"]=None; self._save_state()
         await self.tg.send_text(f"🟢 *{symbol.split('/')[0]} SMC_ICT LIMIT FILLED* `{fill:.8g}`\nSL `{pending['sl']:.8g}` | TP1 `{tp1:.8g}` | TP2 `{pending['tp']:.8g}`")
 
