@@ -12,6 +12,9 @@ SetupType = base.SetupType
 
 class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     """Compatibility facade; routes only the two supported engines."""
+    SL_MIN_PCT = float(os.getenv("EMA_15M_SL_MIN_PCT", "0.0035"))
+    SL_MAX_PCT = float(os.getenv("EMA_15M_SL_MAX_PCT", "0.0200"))
+
     def __init__(self, config=None):
         super().__init__(config)
         self.stage_locks_enabled = False
