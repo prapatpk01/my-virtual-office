@@ -174,98 +174,89 @@ def _money(v: float) -> str:
 
 
 def render_adaptive_stats(s: dict) -> str:
-    """Render source-separated stats with explicit measurement windows."""
-    if s.get("source") != "okx":
-        bal = s.get("balance")
-        return "\n".join([
-            "📊 TRADING PERFORMANCE — LOCAL JOURNAL",
-            RULE,
-            f"💰 Exchange balance: {_money(bal)}" if bal is not None else "💰 Exchange balance: —",
-            "⚠️ OKX closed-position history unavailable; no exchange P&L is inferred.",
-            f"Journal closed trades: {s.get('trades', 0)}",
-            f"Win rate: {s.get('win_rate', 0)}%",
-            f"Journal net P&L: {_money(s.get('total_pnl_usd', 0.0) or 0.0)}",
-            f"Journal model balance: {_money(s.get('paper_balance', 0.0) or 0.0)}",
-        ])
-
+    """Render one consistent /stats report. PAPER uses the local journal;
+    LIVE uses OKX realized positions history. Never mix their balances/PnL."""
+    paper = s.get("mode") == "PAPER" or s.get("source") == "internal"
+    mode = "PAPER" if paper else "LIVE"
+    balance = s.get("balance")
+    money = lambda v: f"{'+' if float(v or 0) >= 0 else '-'}${abs(float(v or 0)):,.2f}"
+    pct = lambda v: f"{float(v):+.2f}%" if v is not None else "N/A"
+    val = lambda v, suffix="": f"{v}{suffix}" if v is not None else "N/A"
+    sep = RULE
     lines = [
-        "📊 TRADING PERFORMANCE",
-        RULE,
-        "SOURCE: OKX positions history (realized P&L, post fees/funding)",
-        f"💰 Account balance: {_money(s['balance'])}" if s.get("balance") is not None else "💰 Account balance: —",
-        f"📌 Open positions: {len(s.get('open_list', []))}",
+        f"📊 TRADING STATS — {'📄 PAPER' if paper else '💰 LIVE'}",
+        sep,
+        "💰 ACCOUNT OVERVIEW",
+        f"Account Balance : {money(balance) if balance is not None else 'N/A'}",
+        f"Open Positions : {s.get('open_positions', len(s.get('open_list', [])))}",
+        f"Unrealized PnL : {money(s.get('unrealized_pnl')) if s.get('unrealized_pnl') is not None else 'N/A'}",
         "",
-        RULE,
-        f"📈 CLOSED PERFORMANCE — {s.get('month_label', 'Current month')} (UTC)",
-        RULE,
-        f"Closed trades : {s.get('trades', 0)}  |  {s.get('wins', 0)}W / {s.get('losses', 0)}L",
-        f"Win rate      : {s.get('win_rate', 0):.1f}%",
-        f"Net realized  : {_money(s.get('net_pnl', 0.0))}",
-        f"TP1 / TP2 / SL: {s.get('tp1', 0)} / {s.get('tp2', 0)} / {s.get('sl', 0)}",
+        sep,
+        "📈 PERFORMANCE",
+        sep,
+        f"Closed Trades : {s.get('trades', 0)}",
+        f"Wins / Losses : {s.get('wins', 0)}W / {s.get('losses', 0)}L",
+        f"Win Rate : {val(s.get('win_rate'), '%')}",
+        f"Net PnL : {money(s.get('net_pnl', s.get('total_pnl_usd', 0)))}",
+        f"Return : {pct(s.get('return_pct'))}",
+        f"Total R : {val(s.get('total_r'), 'R')}",
+        f"Avg R / Trade : {val(s.get('avg_r'), 'R')}",
+        f"Avg Win / Loss : {val(s.get('avg_win_r'), 'R')} / {val(s.get('avg_loss_r'), 'R')}",
+        f"Profit Factor : {val(s.get('profit_factor'))}",
+        f"Current Streak : {s.get('streak_label', '—')}",
+        "",
+        sep,
+        "⚡ ACTIVITY",
+        sep,
+        f"Signals Fired : {s.get('signals_fired', s.get('signals_7d', 0))}",
+        f"Signals / Day : {val(s.get('signals_per_day'))}",
+        f"Pending Signals : {s.get('pending', 0)}",
     ]
-    if s.get("untracked", 0):
-        lines.append(f"Untracked     : {s['untracked']} (no matching local exit record)")
-    lines.append(f"Previous month: {_money(s.get('prev_month_pnl', 0.0))} ({s.get('prev_month_label', 'previous month')})")
-
-    journal = s.get("journal_model") or {}
-    if journal:
-        lines += [
-            "",
-            RULE,
-            "🧪 LOCAL PAPER JOURNAL MODEL — NOT OKX P&L",
-            RULE,
-            f"Model balance : {_money(journal.get('balance', 0.0) or 0.0)}",
-            f"Start balance : {_money(journal.get('start_balance', 0.0) or 0.0)}",
-            f"Model net P&L : {_money(journal.get('net_pnl', 0.0) or 0.0)}",
-            f"Model return  : {float(journal.get('return_pct', 0.0) or 0.0):+.2f}%",
-            f"Journal closes: {journal.get('trades', 0)}",
-        ]
-
-    open_list = s.get("open_list", [])
-    if open_list:
-        lines += ["", RULE, "📍 OPEN POSITIONS — LIVE SNAPSHOT", RULE]
-        for p in open_list:
-            icon = "🟢" if p.get("side") == "long" else "🔴"
-            upnl = "—" if p.get("upnl") is None else _money(p["upnl"])
-            lines.append(
-                f"{icon} {p.get('short')} {str(p.get('side', '')).upper()} | "
-                f"Qty {p.get('amount', 0):g} | Entry {p.get('entry', 0):,.4f} | "
-                f"Notional {_money(p.get('notional', 0))} | uPnL {upnl}")
 
     strategies = s.get("strategy_breakdown_7d") or {}
     if strategies:
-        lines += ["", RULE, "🧭 BY STRATEGY — LAST 7 DAYS (LOCAL JOURNAL)", RULE]
-        for name, d in sorted(strategies.items(), key=lambda kv: kv[1].get("net_pnl", 0)):
-            closed = d.get("closed", d.get("wins", 0) + d.get("losses", 0))
-            wr = "—" if d.get("win_rate") is None else f"{d['win_rate']:.1f}%"
-            pf = "—" if d.get("profit_factor") is None else f"{d['profit_factor']:.2f}"
-            lines.append(
-                f"{name}: {d.get('signals', 0)} signals | {closed} closed "
-                f"({d.get('wins', 0)}W/{d.get('losses', 0)}L) | WR {wr}")
-            lines.append(
-                f"   Journal P&L {_money(d.get('net_pnl', 0))} | "
-                f"R {d.get('total_r', 0):+.2f} | Avg {d.get('avg_r', 0) if d.get('avg_r') is not None else 0:+.2f}R | PF {pf}")
+        lines += ["", sep, "🎯 BY STRATEGY — 7D", sep]
+        for name, d in sorted(strategies.items()):
+            wr = val(d.get("win_rate"), "%")
+            lines += [
+                str(name).upper(),
+                f"Signals : {d.get('signals', 0)}",
+                f"Closed Trades : {d.get('closed', d.get('wins', 0) + d.get('losses', 0))}",
+                f"Win Rate : {wr}",
+                f"Net PnL : {money(d.get('net_pnl', 0))}",
+                f"Total R : {val(d.get('total_r'), 'R')}",
+            ]
 
-    per = s.get("per_symbol", {})
+    per = s.get("per_symbol") or {}
     if per:
-        lines += ["", RULE, "🌐 BY SYMBOL — ALL HISTORY SINCE CONFIGURED START DATE", RULE]
-        for sym, d in sorted(per.items(), key=lambda kv: -kv[1]["net"]):
+        lines += ["", sep, "🌐 BY SYMBOL", sep]
+        for sym, d in sorted(per.items(), key=lambda kv: -float(kv[1].get("net", 0) or 0)):
+            wr = val(d.get("win_rate"), "%")
             lines.append(
-                f"{sym}: {d['trades']} closed | WR {d['win_rate']:.1f}% | Net {_money(d['net'])}")
-        total = s.get("total", {})
-        lines.append(
-            f"TOTAL: {total.get('trades', 0)} closed | WR {total.get('win_rate', 0):.1f}% | "
-            f"Net {_money(total.get('net', 0.0))}")
+                f"{sym} | {d.get('trades', 0)} trades | {wr} WR | "
+                f"{money(d.get('net', 0))} | {val(d.get('total_r'), 'R')}")
 
-    last = s.get("last5", [])
+    last = s.get("last5") or s.get("last_trades") or []
     if last:
-        lines += ["", RULE, "🕒 LAST 5 CLOSED TRADES — OKX", RULE]
-        for i, t in enumerate(last, 1):
-            icon = "✅" if t.get("won") else "❌"
-            lines.append(
-                f"{i}. {icon} {t.get('short')} {str(t.get('side', '')).upper()} "
-                f"{_money(t.get('net', 0.0))} | {_age_str(t.get('age_s', 0))}")
+        lines += ["", sep, "📝 LAST 5 CLOSED TRADES", sep]
+        for i, t in enumerate(last[:5], 1):
+            net = t.get("net", t.get("pnl_usd", 0))
+            side = str(t.get("side", "")).upper()
+            symbol = t.get("short") or _sym_short(t.get("symbol", ""))
+            r_value = t.get("pnl_r")
+            r_text = f" | {float(r_value):+.2f}R" if r_value is not None else ""
+            age = f" | {_age_str(t.get('age_s', 0))}" if t.get("age_s") is not None else ""
+            icon = "✅" if float(net or 0) > 0 else "❌"
+            lines.append(f"{i}. {icon} {symbol} {side} {money(net)}{r_text}{age}")
 
-    lines += ["", RULE, "Definitions: WR = winning closed positions / all closed positions.",
-              "OKX P&L and local journal model are separate accounting records."]
-    return "\n".join(lines)
+    if strategies:
+        lines += ["", sep, "🧩 MULTI-STRATEGY — BY MODULE", sep]
+        for name, d in sorted(strategies.items()):
+            closed = d.get("closed", d.get("wins", 0) + d.get("losses", 0))
+            lines.append(
+                f"{str(name).upper()} | {closed} trades | {val(d.get('win_rate'), '%')} WR | "
+                f"{money(d.get('net_pnl', 0))} | {val(d.get('total_r'), 'R')}")
+
+    lines += ["", sep, f"⏱️ Updated : {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
+              f"📡 Mode : {mode}"]
+    return "\\n".join(lines)
