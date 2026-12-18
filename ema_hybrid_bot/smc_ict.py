@@ -155,7 +155,7 @@ class SMCICTPlanner:
         if risk<=0 or risk/entry<0.001 or risk/entry>0.02: return None
         target=entry+(1.68*risk if side=="long" else -1.68*risk)
         return SMCPlan(side,float(entry),float(sl),float(target),float(atr),
-            f"1H_STRUCTURE={bias or 'MIXED'}; {'REVERSAL' if reversal else 'ALIGNED' if bias==side else 'MSS'}",
+            f"15M_STRUCTURE={bias or 'MIXED'}; {'REVERSAL' if reversal else 'ALIGNED' if bias==side else 'MSS'}",
             f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}]",trigger_name,
             f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|{trigger_name}|TF=15M+1H")
 
@@ -171,10 +171,10 @@ class SMCICTPlanner:
             if trigger:
                 found=(side,trigger); break
         if not found:
-            return f"1H_STRUCTURE={bias or 'MIXED'} | WAIT 15M SWEEP THEN MSS"
+            return f"15M_STRUCTURE={bias or 'MIXED'} | WAIT 15M SWEEP THEN MSS"
         side,trigger=found
         poi=self._poi(h1,m15,side,float(m15.close.iloc[-1]),atr)
         if not poi: return f"{side.upper()} | FRESH 1H/15M POI NOT FOUND"
         _,tf,name,lo,hi=poi
         reversal=bias is not None and side!=bias
-        return f"{side.upper()} | 1H_STRUCTURE={bias or 'MIXED'} | {tf} {name} PASS | {trigger[1]} PASS | {'REVERSAL' if reversal else 'STRUCTURE'}"
+        return f"{side.upper()} | 15M_STRUCTURE={bias or 'MIXED'} | {tf} {name} PASS | {trigger[1]} PASS | {'REVERSAL' if reversal else 'STRUCTURE'}"
