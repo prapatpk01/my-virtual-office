@@ -704,160 +704,149 @@ class Bot(base.Bot):
             return False
 
     async def _build_stats_report(self) -> str:
+        """Versioned, journal-backed PAPER analytics for the adaptive two-engine system."""
         if not self.cfg.paper:
             inherited = await super()._build_stats_report()
             lines = inherited.splitlines()
             if lines and lines[0].startswith("📊"):
                 lines = lines[1:]
-            return "📊 EMA Hybrid Advanced Stats\n" + "\n".join(lines)
+            return "📊 EMA Hybrid Advanced Stats — LIVE (Exchange data)\n" + "\n".join(lines)
 
         balance = await self.client.fetch_balance_usdt()
         now = datetime.now(timezone.utc)
         month_start = int(datetime(now.year, now.month, 1, tzinfo=timezone.utc).timestamp() * 1000)
-        configured_since_ms = int(self.cfg.stats_since_ms() or 0)
-        since_ms = max(configured_since_ms, int(getattr(self, "_ema_stats_reset_ms", 0) or 0))
-        rows = [r for r in self.ema_journal if int(r.get("close_ms") or 0) >= since_ms]
+        configured_since = int(self.cfg.stats_since_ms() or 0)
+        reset_since = int(getattr(self, "_ema_stats_reset_ms", 0) or 0)
+        since_ms = max(configured_since, reset_since)
+        rows = sorted([r for r in self.ema_journal if int(r.get("close_ms") or 0) >= since_ms],
+                      key=lambda r: int(r.get("close_ms") or 0))
         month_rows = [r for r in rows if int(r.get("close_ms") or 0) >= month_start]
 
-        def metrics(block: list[dict]):
-            wins = sum(1 for r in block if float(r.get("pnl") or 0.0) > 0)
-            losses = sum(1 for r in block if float(r.get("pnl") or 0.0) < 0)
-            net = sum(float(r.get("pnl") or 0.0) for r in block)
-            gross_win = sum(float(r.get("pnl") or 0.0) for r in block if float(r.get("pnl") or 0.0) > 0)
-            gross_loss = abs(sum(float(r.get("pnl") or 0.0) for r in block if float(r.get("pnl") or 0.0) < 0))
+        def val(row, key, default=0.0):
+            try:
+                x = row.get(key, default)
+                return default if x is None else float(x)
+            except (TypeError, ValueError):
+                return default
+
+        def metrics(block):
+            pnls = [val(r, "net_pnl", val(r, "pnl")) for r in block]
+            wins = [x for x in pnls if x > 1e-10]
+            losses = [x for x in pnls if x < -1e-10]
+            gross_win, gross_loss = sum(wins), abs(sum(losses))
+            net = sum(pnls)
             pf = gross_win / gross_loss if gross_loss > 1e-12 else (float("inf") if gross_win > 0 else 0.0)
-            wr = (wins / len(block) * 100.0) if block else 0.0
-            return wins, losses, net, pf, wr
-
-        def row_setup_key(r: dict) -> str:
-            explicit = str(r.get("setup") or "")
-            trigger = str(r.get("trigger") or "")
-            return _setup_key_from_trigger(trigger)
-
-        mw, ml, mnet, mpf, mwr = metrics(month_rows)
-        sw, sl, snet, spf, swr = metrics(rows)
-        month_tp1_hits = sum(1 for r in month_rows if bool(r.get("tp1_done")))
-        month_tp1_trims = sum(1 for r in month_rows if float(r.get("tp1_trimmed") or 0.0) > 0)
-        since_tp1_hits = sum(1 for r in rows if bool(r.get("tp1_done")))
-        since_tp1_trims = sum(1 for r in rows if float(r.get("tp1_trimmed") or 0.0) > 0)
-        open_lines = []
-        for symbol in self.cfg.symbols:
-            pos = (self.state.get(symbol) or {}).get("pos") or {}
-            if pos:
-                setup = _setup_label_from_trigger(str(pos.get("trigger") or ""))
-                entry = float(pos.get("entry") or 0.0)
-                side = str(pos.get("side") or "").lower()
-                trigger = str(pos.get("trigger") or "").upper()
-                is_besight = any(tag in trigger for tag in (
-                    "BESIGHT_DYN_EARLY_", "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
-                ))
-                # Legacy PAPER positions without an original stop get a deterministic
-                # structural stop from the active 15M ATR/structure model.
-                if not self.cfg.paper:
-                    pass
+            rs = [val(r, "realized_r", float("nan")) for r in block]
+            rs = [x for x in rs if x == x]
+            fees = sum(val(r, "total_fees") for r in block)
+            peak = equity = max_dd = 0.0
+            for pnl in pnls:
+                equity += pnl
+                peak = max(peak, equity)
+                max_dd = max(max_dd, peak - equity)
+            streak = best_streak = worst_streak = 0
+            for pnl in pnls:
+                if pnl > 1e-10:
+                    streak = streak + 1 if streak > 0 else 1
+                    best_streak = max(best_streak, streak)
+                elif pnl < -1e-10:
+                    streak = streak - 1 if streak < 0 else -1
+                    worst_streak = min(worst_streak, streak)
                 else:
-                    # Always let the recovery validator inspect every open PAPER
-                    # position. Legacy state can contain partial/stale risk fields
-                    # (e.g. risk without SL, or initial_sl without active sl).
-                    await self._recover_legacy_atr_levels(symbol, pos)
-                risk = float(pos.get("risk") or 0.0)
-                initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
-                active_sl = float(pos.get("sl") or 0.0)
-                if risk <= 0 and entry > 0 and initial_sl <= 0 and not pos.get("tp1_done") and active_sl > 0:
-                    initial_sl = active_sl
-                if risk <= 0 and entry > 0 and initial_sl > 0:
-                    risk = abs(entry - initial_sl)
-                # If TP1 already happened, BE+0.15R lock is a recoverable source of initial R.
-                if risk <= 0 and pos.get("tp1_done") and entry > 0 and active_sl > 0:
-                    lock_distance = (active_sl - entry) if side == "long" else (entry - active_sl)
-                    if lock_distance > 0:
-                        risk = lock_distance / self.TP1_LOCK_R
-                risk_pct = risk / entry if entry > 0 and risk > 0 else 0.0
-                risk_valid = (
-                    risk > 0 and entry > 0 and side in ("long", "short")
-                    and ((side == "long" and (
-                            (initial_sl > 0 and initial_sl < entry)
-                            or (pos.get("tp1_done") and active_sl > entry)
-                         ))
-                         or (side == "short" and (
-                            initial_sl > entry
-                            or (pos.get("tp1_done") and 0 < active_sl < entry)
-                         )))
-                )
-                tp1 = entry + self.TP1_R * risk if side == "long" and risk_valid else (
-                    entry - self.TP1_R * risk if side == "short" and risk_valid else 0.0
-                )
-                tp2 = entry + 1.68 * risk if side == "long" and risk_valid else (
-                    entry - 1.68 * risk if side == "short" and risk_valid else 0.0
-                )
-                sl_label = "ACTIVE SL" if pos.get("tp1_done") else "SL"
-                tp1_text = f"{tp1:.6g}" if tp1 > 0 else "NEEDS ORIGINAL STOP (R unavailable)"
-                tp2_text = f"{tp2:.6g} (1.68R)" if tp2 > 0 else "NEEDS ORIGINAL STOP (R unavailable)"
-                sl_text = f"{active_sl:.6g}" if active_sl > 0 else "NEEDS STOP RECOVERY"
-                open_lines.extend([
-                    f"📌 {symbol.split('/')[0]} {side.upper() or '?'} @ {entry:.6g} | {setup}",
-                    f"   🎯 TP1: {tp1_text} ({'DONE' if pos.get('tp1_done') else 'WAIT'}) | Target {self.TP1_R:.2f}R",
-                    f"   🎯 TP2: {tp2_text} (30% runner)",
-                    f"   🛑 {sl_label}: {sl_text}",
-                ])
+                    streak = 0
+            return {
+                "n": len(block), "w": len(wins), "l": len(losses),
+                "wr": len(wins) / len(block) * 100 if block else 0.0,
+                "gross_win": gross_win, "gross_loss": gross_loss, "net": net,
+                "pf": pf, "avg": net / len(block) if block else 0.0,
+                "avg_win": sum(wins) / len(wins) if wins else 0.0,
+                "avg_loss": sum(losses) / len(losses) if losses else 0.0,
+                "avg_r": sum(rs) / len(rs) if rs else 0.0,
+                "fees": fees, "max_dd": max_dd,
+                "avg_duration": sum(val(r, "duration_min") for r in block) / len(block) if block else 0.0,
+                "tp1": sum(1 for r in block if bool(r.get("tp1_done"))),
+                "tp1_trim": sum(1 for r in block if val(r, "tp1_trimmed") > 0),
+                "best_streak": best_streak, "worst_streak": abs(worst_streak),
+            }
 
-        def pf_text(v: float) -> str:
-            return "∞" if v == float("inf") else f"{v:.2f}"
+        def pf_text(value):
+            return "∞" if value == float("inf") else f"{value:.2f}"
 
-        month_label = now.strftime("%b %Y")
-        since_label = datetime.fromtimestamp(since_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d") if since_ms else "ALL"
-        sep = "――――――――――――――――"
-        by_symbol = []
+        def summary_line(label, m):
+            return (f"{label}: {m['n']} trades | {m['w']}W/{m['l']}L | WR {m['wr']:.1f}% | "
+                    f"PF {pf_text(m['pf'])} | Net \${m['net']:+.2f} | AvgR {m['avg_r']:+.2f}R")
+
+        def grouped(key, block):
+            result = {}
+            for row in block:
+                name = str(row.get(key) or "UNKNOWN").upper()
+                result.setdefault(name, []).append(row)
+            return result
+
+        def group_lines(key, block, limit=12):
+            items = sorted(grouped(key, block).items(), key=lambda item: metrics(item[1])["net"], reverse=True)
+            if not items:
+                return ["(no completed trades)"]
+            output = []
+            for name, subset in items[:limit]:
+                m = metrics(subset)
+                output.append(f"{name:14s} {m['n']:3d} trades | WR {m['wr']:5.1f}% | "
+                              f"PF {pf_text(m['pf']):>5s} | Net \${m['net']:+.2f} | AvgR {m['avg_r']:+.2f}")
+            return output
+
+        all_m, month_m = metrics(rows), metrics(month_rows)
+        since_label = datetime.fromtimestamp(since_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if since_ms else "ALL"
+        open_positions, pending_orders = [], []
         for symbol in self.cfg.symbols:
-            block = [r for r in month_rows if r.get("symbol") == symbol]
-            if not block:
-                continue
-            w, l, net, pf, wr = metrics(block)
-            by_symbol.append(f"{symbol.split('/')[0]:5s} {len(block)} trades | {wr:.0f}% WR | PF {pf_text(pf)} | ${net:+.2f}")
+            state = self.state.get(symbol) or {}
+            pos, pending = state.get("pos") or {}, state.get("pending") or {}
+            if pos:
+                open_positions.append(f"{symbol.split('/')[0]} {str(pos.get('side') or '?').upper()} "
+                    f"{self._engine_from_record(pos)} @ {val(pos, 'entry'):.8g} | TP1 {'DONE' if pos.get('tp1_done') else 'WAIT'}")
+            if pending:
+                pending_orders.append(f"{symbol.split('/')[0]} {str(pending.get('side') or '?').upper()} "
+                    f"SMC_ICT LIMIT @ {val(pending, 'entry'):.8g}")
 
-        return "\n".join([
-            "📊 EMA Hybrid Advanced Stats",
-            "",
-            f"💰 Balance: ${balance:.2f}",
-            *(open_lines or ["📌 No open positions"]),
-            "Source: PAPER EMA Hybrid 2-stage R plan",
-            "",
-            sep,
-            f"OVERALL — {month_label}",
-            sep,
-            f"Trades   : {len(month_rows)} ({mw}W / {ml}L)",
-            f"Win rate : {mwr:.0f}%" if month_rows else "Win rate : —",
-            f"Profit Factor : {pf_text(mpf)}" if month_rows else "Profit Factor : —",
-            f"Net PnL  : ${mnet:+.2f}",
-            f"TP1 hits : {month_tp1_hits} | TP1 trims: {month_tp1_trims}",
-            "Exit tags : " + (", ".join(f"{k} {sum(1 for r in month_rows if r.get('exit_type') == k)}" for k in ("TP2", "TP1_LOCK", "SL")) if month_rows else "—"),
-            "",
-            sep,
-            f"BY SYMBOL — {month_label}",
-            sep,
-            *(by_symbol or ["(no completed EMA Hybrid trades this month)"]),
-            "",
-            sep,
-            f"SINCE {since_label}",
-            sep,
-            f"Trades   : {len(rows)} ({sw}W / {sl}L)",
-            f"Win rate : {swr:.0f}%" if rows else "Win rate : —",
-            f"Profit Factor : {pf_text(spf)}" if rows else "Profit Factor : —",
-            f"Net PnL  : ${snet:+.2f}",
-            f"TP1 hits : {since_tp1_hits} | TP1 trims: {since_tp1_trims}",
-            "",
-            "BY ENGINE — SINCE",
-            sep,
-            *(
-                [
-                    f"{engine:12s} {len(block)} trades | {metrics(block)[4]:.0f}% WR | PF {pf_text(metrics(block)[3])} | ${metrics(block)[2]:+.2f}"
-                    for engine, block in (
-                        (name, [r for r in rows if self._engine_from_record(r) == name])
-                        for name in ("SMC_ICT", "MA_CROSS", "LEGACY", "UNKNOWN")
-                    )
-                ] or ["(no engine-attributed trades in this period)"]
-            ),
-        ])
+        cross = {}
+        for row in rows:
+            key = (str(row.get("engine") or "UNKNOWN").upper(), str(row.get("symbol") or "UNKNOWN").split("/")[0])
+            cross.setdefault(key, []).append(row)
+        sep = "━━━━━━━━━━━━━━━━━━━━"
+        out = [
+            "📊 EMA HYBRID — STATS V2",
+            f"💰 Balance: \${balance:.2f} | Mode: PAPER",
+            f"🧾 Journal schema: v2 | Closed trades: {len(rows)}",
+            f"📅 Stats since: {since_label}",
+            "", "OPEN POSITIONS", *(open_positions or ["None"]),
+            "PENDING ORDERS", *(pending_orders or ["None"]),
+            "", sep, f"MONTH TO DATE — {now.strftime('%b %Y')}",
+            summary_line("MTD", month_m),
+            f"Gross PnL \${month_m['gross_win']-month_m['gross_loss']:+.2f} | Fees \${month_m['fees']:.4f} | "
+            f"Max DD \${month_m['max_dd']:.2f} | Avg duration {month_m['avg_duration']:.0f}m",
+            f"TP1 hit {month_m['tp1']}/{month_m['n']} | actual trims {month_m['tp1_trim']} | "
+            f"Best/Worst streak {month_m['best_streak']}/{month_m['worst_streak']}",
+            "", sep, "SINCE RESET — ALL NEW TRADES", summary_line("ALL", all_m),
+            f"Gross win \${all_m['gross_win']:.2f} | Gross loss \${all_m['gross_loss']:.2f} | "
+            f"Fees \${all_m['fees']:.4f} | Expectancy \${all_m['avg']:+.3f}/trade",
+            f"Avg win \${all_m['avg_win']:+.3f} | Avg loss \${all_m['avg_loss']:+.3f} | "
+            f"Max DD \${all_m['max_dd']:.2f} | Avg duration {all_m['avg_duration']:.0f}m",
+            f"TP1 hit {all_m['tp1']}/{all_m['n']} | actual trims {all_m['tp1_trim']} | "
+            f"Best/Worst streak {all_m['best_streak']}/{all_m['worst_streak']}",
+            "", sep, "BY ENGINE", *group_lines("engine", rows),
+            "", sep, "BY SYMBOL", *group_lines("symbol", rows),
+            "", sep, "ENGINE × SYMBOL",
+        ]
+        for (engine, symbol), subset in sorted(cross.items(), key=lambda item: metrics(item[1])["net"], reverse=True):
+            m = metrics(subset)
+            out.append(f"{engine}/{symbol}: {m['n']} | WR {m['wr']:.0f}% | PF {pf_text(m['pf'])} | \${m['net']:+.2f}")
+        if not cross:
+            out.append("(no completed trades)")
+        out.extend(["", sep, "BY DIRECTION", *group_lines("side", rows),
+                    "", sep, "BY EXIT REASON", *group_lines("exit_type", rows),
+                    "", sep, "BY ADAPTIVE ARBITRATION", *group_lines("arbitration", rows),
+                    "", sep, "BY SETUP", *group_lines("setup", rows),
+                    "", "Net PnL = realized gross PnL minus TP1/final/open fees where available."])
+        return "\n".join(out)
 
     def _set_view_v3(self, symbol: str, df5, df15, df1h, df4h):
         try:
