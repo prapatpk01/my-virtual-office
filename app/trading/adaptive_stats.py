@@ -227,12 +227,13 @@ def render_adaptive_stats(s: dict) -> str:
             tp = p.get("take_profit", p.get("tp"))
             mark = p.get("mark", p.get("mark_price"))
             upnl = p.get("upnl", p.get("unrealized_pnl"))
+            price = lambda x: f"{float(x):,.6f}".rstrip("0").rstrip(".") if x is not None else "N/A"
             lines += [
                 f"{i}. {symbol} | {side}",
                 f"   Strategy : {strategy}",
-                f"   Entry : {money(entry) if entry is not None else 'N/A'} | Amount : {val(amount)}",
-                f"   Mark : {money(mark) if mark is not None else 'N/A'}",
-                f"   SL : {money(sl) if sl is not None else 'N/A'} | TP : {money(tp) if tp is not None else 'N/A'}",
+                f"   Entry : {price(entry)} | Amount : {val(amount)}",
+                f"   Mark : {price(mark)}",
+                f"   SL : {price(sl)} | TP : {price(tp)}",
                 f"   Unrealized PnL : {money(upnl) if upnl is not None else 'N/A'}",
             ]
     else:
