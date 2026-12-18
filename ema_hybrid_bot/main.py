@@ -1,8 +1,8 @@
-"""EMA Hybrid BeSight Improved runtime — HMA 1H bias / 15M entry / 15M quality.
+"""EMA Hybrid Adaptive 2-Engine runtime — 115M entry / 1H context.
 
 1H HMA16/32 + slope + market structure + RSI14 directional bias
-5M EMA8/13 fresh crossover aligned with 1H bias
-15M Structure + EMA20 + ADX14 + CHOP14 context score (60/100 minimum)
+15M triple-MA trigger with 1H quality context
+1H structure and quality context for SMC_ICT + MA_CROSS
 
 Keeps the proven EMA Hybrid runtime/journal/Telegram lifecycle code in main_core.py,
 plus XAU/XAG correlation protection and sync/async client compatibility.
@@ -274,9 +274,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._symbol_cooldowns = self._load_symbol_cooldowns()
 
     async def _entry_frames(self, symbol: str):
-        """Only fetch completed 15M and 1H candles; no 5M/1M/4H/D dependencies."""
+        """Only fetch completed 15M and 1H candles; no 15M/4H/D dependencies."""
         df15, df1h = await asyncio.gather(
-            self._frame(symbol, "115m", 15, 300),
+            self._frame(symbol, "15m", 15, 300),
             self._frame(symbol, "1h", 60, 300),
         )
         for frame in (df15, df1h):
@@ -588,7 +588,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         # Context score: closed-candle alignment only. This is a diagnostic,
         # not an entry filter, stop adjustment, or automatic exit condition.
-        df5, df15, df1h, df4h = frames
+        df15, _df15_alias, df1h, _df1h_alias = frames
         checks = []
         def add_check(df, fast, slow, weight, label):
             a, b = self._health_ema(df, fast), self._health_ema(df, slow)
@@ -680,7 +680,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | active=SMC_ICT,MA_CROSS | disabled=BESIGHT,MTF_STACK")
+        _LOG.info("[EMA HYBRID ROUTER] startup | active=SMC_ICT,MA_CROSS | only=SMC_ICT,MA_CROSS")
         return await super().start()
 
 
