@@ -188,20 +188,14 @@ class Bot(base.Bot):
         trigger = str(record.get("trigger") or "").upper()
         if trigger.startswith("SMC_ICT") or "SMC_ICT|" in trigger:
             return "SMC_ICT"
-        if trigger.startswith("MTF_STACK") or "MTF_STACK|" in trigger:
-            return "MTF_STACK"
         if trigger.startswith("MA_CROSS") or "MA_CROSS|" in trigger:
             return "MA_CROSS"
-        if any(tag in trigger for tag in (
-            "BESIGHT_DYN_EARLY_", "BESIGHT_A_CROSS_",
-            "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_",
-        )):
-            return "BESIGHT"
         for field in ("engine", "strategy_id"):
             value = str(record.get(field) or "").strip().upper()
-            if value in {"SMC_ICT", "BESIGHT", "MTF_STACK", "MA_CROSS"}:
+            if value in {"SMC_ICT", "MA_CROSS"}:
                 return value
-        # Do not silently classify an unrecognized trigger as LEGACY.
+        if any(tag in trigger for tag in ("BESIGHT", "MTF_STACK")):
+            return "LEGACY"
         return "LEGACY" if not trigger else "UNKNOWN"
 
     def _load_ema_stats_reset_ms(self) -> int:
@@ -477,7 +471,7 @@ class Bot(base.Bot):
 
         active_sl = float(pos.get("sl") or 0.0)
         trigger_tag = str(pos.get("trigger") or "").upper()
-        # Only a target explicitly tagged from a confirmed 5M swing may close a position.
+        # Only a target explicitly tagged from a confirmed 15M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
         tp2_rr_live = abs(tp2-entry)/risk if risk > 0 and tp2 > 0 else 0.0
         is_ma_cross = trigger_tag.startswith("MA_CROSS|")
@@ -788,7 +782,7 @@ class Bot(base.Bot):
                     f"{engine:12s} {len(block)} trades | {metrics(block)[4]:.0f}% WR | PF {pf_text(metrics(block)[3])} | ${metrics(block)[2]:+.2f}"
                     for engine, block in (
                         (name, [r for r in rows if self._engine_from_record(r) == name])
-                        for name in ("SMC_ICT", "MA_CROSS", "BESIGHT", "MTF_STACK", "LEGACY", "UNKNOWN")
+                        for name in ("SMC_ICT", "MA_CROSS", "LEGACY", "UNKNOWN")
                     )
                 ] or ["(no engine-attributed trades in this period)"]
             ),
@@ -799,12 +793,12 @@ class Bot(base.Bot):
             if self.open_position_count() >= self.cfg.max_positions:
                 self._view[symbol] = f"EMA HYBRID POSITION LIMIT | MAX {self.cfg.max_positions}"
                 return
-            # BeSight executes on 5M; 15M is context only. Show the active entry price/timeframe.
-            px = float(df5["close"].iloc[-1]) if len(df5) else 0.0
-            status = self.strat.entry_status(df4h, df1h, df15, df5)
+            # Active engines execute on 15M with 1H context.
+            px = float(df15["close"].iloc[-1]) if len(df15) else 0.0
+            status = self.strat.entry_status(df1h, df1h, df15, df15)
             mode = "PAPER" if self.cfg.paper else "LIVE"
             status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | Crypto 24/7, commodities 24/5")
-            self._view[symbol] = f"5M px={px:.6g} | {status}"
+            self._view[symbol] = f"15M px={px:.6g} | 1H Context | {status}"
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid view error: {str(exc)[:140]}"
 
