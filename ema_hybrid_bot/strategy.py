@@ -25,7 +25,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     def _entry_schedule_open(self):
         return True
 
-    def _prep5(self, frame):
+    def _prep15(self, frame):
         # Kept as a timeframe-neutral ATR helper for legacy position recovery.
         d = frame.copy()
         d["atr"] = self._atr(d, self.cfg.atr_len)
