@@ -1836,6 +1836,17 @@ class TradingBot:
             journal = self._sig.summary()
             result["mode"] = "LIVE"
             result["open_positions"] = len(open_positions_detail)
+            tracked_positions = list(self.risk.get_positions())
+            live_list = result.get("open_list", [])
+            for live_pos in live_list:
+                match = next((p for p in tracked_positions
+                              if p.get("symbol") == live_pos.get("symbol")
+                              and p.get("side") == live_pos.get("side")), None)
+                if match:
+                    live_pos["strategy"] = match.get("strategy", "UNASSIGNED")
+                    live_pos["sl"] = match.get("stop_loss")
+                    live_pos["tp"] = match.get("take_profit")
+            result["position_list"] = live_list
             result["unrealized_pnl"] = (
                 round(sum(float(p.get("unrealized_pnl", 0) or 0) for p in open_positions_detail), 2)
                 if open_positions_detail and all(p.get("unrealized_pnl") is not None for p in open_positions_detail)
@@ -1888,11 +1899,25 @@ class TradingBot:
         wins = int(s.get("wins", 0) or 0)
         losses = int(s.get("losses", 0) or 0)
         r_total = float(s.get("total_r", 0.0) or 0.0)
+        paper_positions = self.risk.get_positions()
+        position_list = [{
+            "symbol": p.get("symbol"),
+            "side": p.get("side"),
+            "strategy": p.get("strategy") or "UNASSIGNED",
+            "entry": p.get("entry"),
+            "amount": p.get("amount"),
+            "mark": None,
+            "stop_loss": p.get("stop_loss"),
+            "take_profit": p.get("take_profit"),
+            "upnl": None,
+        } for p in paper_positions]
+
         s.update({
             "source": "internal",
             "mode": "PAPER" if self.connector.paper else "LIVE",
             "balance": s.get("paper_balance") if self.connector.paper else balance,
-            "open_positions": len(self.risk.get_positions()),
+            "open_positions": len(position_list),
+            "position_list": position_list,
             "unrealized_pnl": None,
             "net_pnl": float(s.get("total_pnl_usd", 0.0) or 0.0),
             "avg_r": round(r_total / trades, 2) if trades else None,
