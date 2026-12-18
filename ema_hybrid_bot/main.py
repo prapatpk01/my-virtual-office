@@ -1,4 +1,4 @@
-"""EMA Hybrid BeSight Improved runtime — HMA 1H bias / 5M entry / 15M quality.
+"""EMA Hybrid BeSight Improved runtime — HMA 1H bias / 15M entry / 15M quality.
 
 1H HMA16/32 + slope + market structure + RSI14 directional bias
 5M EMA8/13 fresh crossover aligned with 1H bias
@@ -18,8 +18,7 @@ import time
 from datetime import datetime, timezone
 
 import main_core as core
-import strategy as besight_strategy
-from spike_reversal_guard import analyze_spike_reversal
+import strategy as strategy_module
 from entry_alert_guard import EntryAlertGuardMixin
 from fx_session import fx_entry_session, format_next_open
 
@@ -258,7 +257,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     def __init__(self):
         super().__init__()
         # Keep the SMC_ICT + MA_CROSS router created by main_core.Bot.
-        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | SMC_ICT + MA_CROSS | BESIGHT/MTF_STACK DISABLED")
+        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | SMC_ICT + MA_CROSS | ONLY SMC_ICT + MA_CROSS")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }
@@ -274,25 +273,35 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._cooldown_path = os.path.join(self.cfg.state_dir, 'symbol_cooldowns.json')
         self._symbol_cooldowns = self._load_symbol_cooldowns()
 
-    async def _smc_frames(self, symbol: str):
-        return await asyncio.gather(self._frame(symbol, "1d", 1440, 260), self._frame(symbol, "1m", 1, 240))
+    async def _entry_frames(self, symbol: str):
+        """Only fetch completed 15M and 1H candles; no 5M/1M/4H/D dependencies."""
+        df15, df1h = await asyncio.gather(
+            self._frame(symbol, "115m", 15, 300),
+            self._frame(symbol, "1h", 60, 300),
+        )
+        for frame in (df15, df1h):
+            try:
+                frame.attrs["symbol"] = symbol
+            except Exception:
+                pass
+        # Preserve the inherited four-frame call contract without making any
+        # lower/higher timeframe exchange requests: (15M, 15M, 1H, 1H).
+        return df15, df15, df1h, df1h
 
     def _active_slot_count(self) -> int:
         open_positions = self.open_position_count()
         pending_orders = sum(1 for state in self.state.values() if (state or {}).get("pending"))
         return open_positions + pending_orders
 
-    def _set_view_v3(self, symbol: str, df5, df15, df1h, df4h, daily=None, df1m=None):
-        """Render per-engine diagnostics for the currently enabled router."""
+    def _set_view_v3(self, symbol: str, df15, _df15_alias, df1h, _df1h_alias):
+        """Viewlog uses the same 15M entry and 1H context frames as the engines."""
         try:
-            px = float(df5["close"].iloc[-1]) if len(df5) else 0.0
-            status = self.strat.entry_status(
-                df4h, df1h, df15, df5, daily=daily, df1m=df1m
-            )
+            px = float(df15["close"].iloc[-1]) if len(df15) else 0.0
+            status = self.strat.entry_status(df1h, df1h, df15, df15)
             mode = "PAPER" if self.cfg.paper else "LIVE"
-            status = status.replace("Schedule=24/7 PAPER", f"Schedule={mode} | Crypto 24/7, commodities 24/5")
-            status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | Crypto 24/7, commodities 24/5")
-            self._view[symbol] = f"5M px={px:.6g} | {status}"
+            status = status.replace("Schedule=24/7 PAPER", f"Schedule={mode} | 15M Entry / 1H Context")
+            status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | 15M Entry / 1H Context")
+            self._view[symbol] = f"15M px={px:.6g} | 1H Context | {status}"
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid engine diagnostics error: {str(exc)[:140]}"
 
@@ -300,90 +309,109 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
             self._view[symbol] = "SMC_ICT LIMIT PENDING" if st.get("pending") else f"POSITION LIMIT {self.cfg.max_positions}"
             return
-        df5, df15, df1h, df4h = await self._entry_frames(symbol)
-        daily, df1m = await self._smc_frames(symbol)
-        if min(len(df5),len(df15),len(df1h),len(df4h)) < 60 or min(len(daily),len(df1m)) < 35:
-            self._view[symbol] = f"WARMUP | 5M={len(df5)} 15M={len(df15)} 1H={len(df1h)} 4H={len(df4h)} D={len(daily)} 1M={len(df1m)}"
+        df15, _df15_alias, df1h, _df1h_alias = await self._entry_frames(symbol)
+        if min(len(df15), len(df1h)) < 60:
+            self._view[symbol] = f"WARMUP | 15M={len(df15)} 1H={len(df1h)}"
             return
-        self._set_view_v3(symbol,df5,df15,df1h,df4h,daily=daily,df1m=df1m)
-        bar_key=df5.index[-1].isoformat()
-        if st.get("last_bar")==bar_key: return
-        st["last_bar"]=bar_key
+        self._set_view_v3(symbol, df15, df15, df1h, df1h)
+        bar_key = df15.index[-1].isoformat()
+        if st.get("last_bar") == bar_key:
+            return
+        st["last_bar"] = bar_key
         self._save_state()
-        sig=self.strat.generate_entry(df4h,df1h,df15,df5,has_open_position=False,daily=daily,df1m=df1m)
-        if sig is None: return
-        engine=str(getattr(self.strat,"last_engine_status",{}).get("selected") or "UNKNOWN").upper()
-        direction="long" if sig.side==besight_strategy.Side.LONG else "short"
-        ticker=await self.client.fetch_ticker(symbol)
-        market_px=float((ticker or {}).get("last") or 0.0)
-        signal_entry,signal_sl,signal_tp=float(sig.entry_price),float(sig.stop_loss),float(sig.take_profit)
-        atr=float(getattr(sig,"atr",0.0) or 0.0)
-        entry,sl,tp=signal_entry,signal_sl,signal_tp
-        if engine=="SMC_ICT":
-            if market_px<=0 or not ((direction=="long" and entry<market_px) or (direction=="short" and entry>market_px)):
-                self._view[symbol]="SMC_ICT LIMIT BLOCKED — OTE is no longer passive"; return
-        elif engine=="MA_CROSS":
-            if market_px<=0: return
-            sl_dist,tp_dist=abs(signal_entry-signal_sl),abs(signal_tp-signal_entry)
-            entry=market_px
-            sl=entry-sl_dist if direction=="long" else entry+sl_dist
-            tp=entry+tp_dist if direction=="long" else entry-tp_dist
+        sig = self.strat.generate_entry(df1h, df1h, df15, df15, has_open_position=False)
+        if sig is None:
+            return
+        engine = str(getattr(self.strat, "last_engine_status", {}).get("selected") or "UNKNOWN").upper()
+        direction = "long" if sig.side == strategy_module.Side.LONG else "short"
+        ticker = await self.client.fetch_ticker(symbol)
+        market_px = float((ticker or {}).get("last") or 0.0)
+        signal_entry, signal_sl, signal_tp = float(sig.entry_price), float(sig.stop_loss), float(sig.take_profit)
+        atr = float(getattr(sig, "atr", 0.0) or 0.0)
+        entry, sl, tp = signal_entry, signal_sl, signal_tp
+        if engine == "SMC_ICT":
+            if market_px <= 0 or not ((direction == "long" and entry < market_px) or (direction == "short" and entry > market_px)):
+                self._view[symbol] = "SMC_ICT 15M LIMIT BLOCKED — OTE is no longer passive"
+                return
+        elif engine == "MA_CROSS":
+            if market_px <= 0:
+                return
+            sl_dist, tp_dist = abs(signal_entry-signal_sl), abs(signal_tp-signal_entry)
+            entry = market_px
+            sl = entry-sl_dist if direction == "long" else entry+sl_dist
+            tp = entry+tp_dist if direction == "long" else entry-tp_dist
         else:
-            _LOG.error("[%s] unsupported engine selected: %s",symbol,engine); return
-        risk=abs(entry-sl)
-        if not (entry>0 and risk>0 and ((direction=="long" and sl<entry<tp) or (direction=="short" and tp<entry<sl))):
-            self._view[symbol]="ENTRY BLOCKED — invalid Entry/SL/TP geometry"; return
-        balance=await self.client.fetch_balance_usdt()
-        margin=float(self.cfg.margin_per_position_usd)
-        if balance<margin: self._view[symbol]=f"INSUFFICIENT BALANCE ${balance:.2f}"; return
-        notional=margin*float(self.cfg.leverage)
-        amount=notional/entry
-        if amount<=0 or amount*entry<5: return
-        side="buy" if direction=="long" else "sell"
-        if engine=="SMC_ICT":
-            expiry=max(1,int(os.getenv("SMC_LIMIT_EXPIRY_MINUTES","90")))
+            _LOG.error("[%s] unsupported engine selected: %s", symbol, engine)
+            return
+        risk = abs(entry-sl)
+        if not (entry > 0 and risk > 0 and ((direction == "long" and sl < entry < tp) or (direction == "short" and tp < entry < sl))):
+            self._view[symbol] = "ENTRY BLOCKED — invalid Entry/SL/TP geometry"
+            return
+        balance = await self.client.fetch_balance_usdt()
+        margin = float(self.cfg.margin_per_position_usd)
+        if balance < margin:
+            self._view[symbol] = f"INSUFFICIENT BALANCE ${balance:.2f}"
+            return
+        notional = margin*float(self.cfg.leverage)
+        amount = notional/entry
+        if amount <= 0 or amount*entry < 5:
+            return
+        side = "buy" if direction == "long" else "sell"
+        if engine == "SMC_ICT":
+            expiry = max(1, int(os.getenv("SMC_LIMIT_EXPIRY_MINUTES", "90")))
             try:
-                order=await self.client.create_limit_order(symbol,side,amount,pos_side=direction,price=entry,tp_price=tp,sl_price=sl)
+                order = await self.client.create_limit_order(symbol, side, amount, pos_side=direction, price=entry, tp_price=tp, sl_price=sl)
             except Exception as exc:
-                _LOG.exception("[%s] SMC_ICT limit placement failed",symbol)
-                await self.tg.send_text(f"❌ *{symbol.split('/')[0]} SMC_ICT LIMIT FAILED*\n{str(exc)[:160]}"); return
-            order_id=str(getattr(order,"order_id",None) or getattr(order,"id",None) or "")
-            if not order_id: _LOG.error("[%s] SMC_ICT response missing order id",symbol); return
-            st["pending"]={"order_id":order_id,"side":direction,"entry":entry,"sl":sl,"tp":tp,"amount":amount,"atr":atr,
-                "margin_usd":margin,"trigger":str(sig.trigger),"created_ms":int(time.time()*1000),
-                "expires_ms":int(time.time()*1000)+expiry*60_000}
+                _LOG.exception("[%s] SMC_ICT limit placement failed", symbol)
+                await self.tg.send_text(f"❌ *{symbol.split('/')[0]} SMC_ICT LIMIT FAILED*\n{str(exc)[:160]}")
+                return
+            order_id = str(getattr(order, "order_id", None) or getattr(order, "id", None) or "")
+            if not order_id:
+                _LOG.error("[%s] SMC_ICT response missing order id", symbol)
+                return
+            st["pending"] = {"order_id": order_id, "side": direction, "entry": entry, "sl": sl, "tp": tp,
+                "amount": amount, "atr": atr, "margin_usd": margin, "trigger": str(sig.trigger),
+                "created_ms": int(time.time()*1000), "expires_ms": int(time.time()*1000)+expiry*60_000}
             self._save_state()
-            tp1=entry+self.TP1_R*risk if direction=="long" else entry-self.TP1_R*risk
-            caption=(f"🟡 *{symbol.split('/')[0]} SMC_ICT LIMIT PENDING*\nEntry `{entry:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\nEngine: `SMC_ICT`\n{str(sig.reason)[:220]}")
-            chart=None
+            tp1 = entry+self.TP1_R*risk if direction == "long" else entry-self.TP1_R*risk
+            caption = (f"🟡 *{symbol.split('/')[0]} SMC_ICT 15M LIMIT PENDING*\nEntry `{entry:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
+                f"Engine: `SMC_ICT` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
+            chart = None
             try:
                 if core.ema_build_entry_chart is not None:
-                    chart=core.ema_build_entry_chart(symbol,df5,direction.upper(),entry,sl,tp1,tp,ema_fast_len=8,ema_slow_len=13,tf_label="5M")
-            except Exception as exc: _LOG.warning("[%s] SMC chart failed: %s",symbol,exc)
-            if chart: await self.tg._send_photo(chart,caption)
+                    chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), entry, sl, tp1, tp, ema_fast_len=5, ema_slow_len=9, tf_label="15M")
+            except Exception as exc:
+                _LOG.warning("[%s] SMC chart failed: %s", symbol, exc)
+            if chart: await self.tg._send_photo(chart, caption)
             else: await self.tg.send_text(caption)
             return
+
         try:
-            order=await self.client.create_order(symbol,side,amount,pos_side=direction,tp_price=tp,sl_price=sl)
+            order = await self.client.create_order(symbol, side, amount, pos_side=direction, tp_price=tp, sl_price=sl)
         except Exception as exc:
-            _LOG.exception("[%s] MA_CROSS market entry failed",symbol)
-            await self.tg.send_text(f"❌ *{symbol.split('/')[0]} MA_CROSS ENTRY FAILED*\n{str(exc)[:160]}"); return
-        fill=float(getattr(order,"avg_price",0.0) or getattr(order,"price",0.0) or market_px)
-        risk=abs(fill-sl)
-        tp1=fill+self.TP1_R*risk if direction=="long" else fill-self.TP1_R*risk
-        st["pos"]={"side":direction,"entry":fill,"sl":sl,"initial_sl":sl,"tp":tp,"risk":risk,"risk_atr":atr,
-            "risk_source":"MA_CROSS_SWING","tp1_price":tp1,"tp2_rr":abs(tp-fill)/risk if risk else 0.0,
-            "amount":float(getattr(order,"amount",0.0) or amount),"margin_usd":margin,"leverage":self.cfg.leverage,
-            "notional_usd":notional,"opened_ms":int(time.time()*1000),"exit_bar":None,"best_price":fill,"lock_stage":0,
-            "setup":str(getattr(sig.setup,"value",sig.setup)),"q_1h":0.0,"room_pct":0.0,"trigger":str(sig.trigger),"strategy_id":"MA_CROSS"}
+            _LOG.exception("[%s] MA_CROSS market entry failed", symbol)
+            await self.tg.send_text(f"❌ *{symbol.split('/')[0]} MA_CROSS ENTRY FAILED*\n{str(exc)[:160]}")
+            return
+        fill = float(getattr(order, "avg_price", 0.0) or getattr(order, "price", 0.0) or market_px)
+        risk = abs(fill-sl)
+        tp1 = fill+self.TP1_R*risk if direction == "long" else fill-self.TP1_R*risk
+        st["pos"] = {"side": direction, "entry": fill, "sl": sl, "initial_sl": sl, "tp": tp, "risk": risk,
+            "risk_atr": atr, "risk_source": "MA_CROSS_15M_SWING", "tp1_price": tp1,
+            "tp2_rr": abs(tp-fill)/risk if risk else 0.0, "amount": float(getattr(order, "amount", 0.0) or amount),
+            "margin_usd": margin, "leverage": self.cfg.leverage, "notional_usd": notional,
+            "opened_ms": int(time.time()*1000), "exit_bar": None, "best_price": fill, "lock_stage": 0,
+            "setup": str(getattr(sig.setup, "value", sig.setup)), "q_1h": 0.0, "room_pct": 0.0,
+            "trigger": str(sig.trigger), "strategy_id": "MA_CROSS"}
         self._save_state()
-        caption=(f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\nEngine: `MA_CROSS`\n{str(sig.reason)[:220]}")
-        chart=None
+        caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
+            f"Engine: `MA_CROSS` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
+        chart = None
         try:
             if core.ema_build_entry_chart is not None:
-                chart=core.ema_build_entry_chart(symbol,df5,direction.upper(),fill,sl,tp1,tp,ema_fast_len=5,ema_slow_len=9,tf_label="5M")
-        except Exception as exc: _LOG.warning("[%s] MA_CROSS chart failed: %s",symbol,exc)
-        if chart: await self.tg._send_photo(chart,caption)
+                chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), fill, sl, tp1, tp, ema_fast_len=5, ema_slow_len=9, tf_label="15M")
+        except Exception as exc:
+            _LOG.warning("[%s] MA_CROSS chart failed: %s", symbol, exc)
+        if chart: await self.tg._send_photo(chart, caption)
         else: await self.tg.send_text(caption)
 
     async def _manage_pending(self, symbol: str, st: dict):
@@ -435,7 +463,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             from strategy_library import StrategyLibrary
             import json
             import os
-            df5, df15, df1h, df4h = frames
+            df15, _df15_alias, df1h, _df1h_alias = frames
             if not hasattr(self, "_strategy_library"):
                 self._strategy_library = StrategyLibrary()
                 self._strategy_library_last_bar = {}
@@ -496,17 +524,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             self.client.move_sl_to_breakeven = _move_sl_to_breakeven
             _LOG.info("[EMA COMPAT] wrapped sync move_sl_to_breakeven as awaitable")
 
-    async def _entry_frames(self, symbol: str):
-        frames = await super()._entry_frames(symbol)
-        for frame in frames:
-            try:
-                frame.attrs["symbol"] = symbol
-            except Exception:
-                pass
-
-        # BeSight Improved is now the active BeSight engine; no shadow PAPER observer.
-
-        return frames
+    # _entry_frames is defined above and fetches only 15M + 1H.
 
     def _load_symbol_cooldowns(self) -> dict:
         import json
@@ -623,13 +641,12 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 return
             aligned = (a > b) if side == "long" else (a < b)
             checks.append((weight, weight if aligned else 0, label, aligned))
-        add_check(df4h, 20, 50, 25, "4H")
-        add_check(df1h, 20, 50, 25, "1H")
+        add_check(df1h, 20, 50, 50, "1H")
         ema15 = self._health_ema(df15, 20)
         if ema15 is not None and len(df15):
             aligned = float(df15["close"].iloc[-1]) > ema15 if side == "long" else float(df15["close"].iloc[-1]) < ema15
             checks.append((20, 20 if aligned else 0, "15M", aligned))
-        add_check(df5, 8, 13, 20, "5M")
+        
         if df15 is not None and len(df15) >= 20:
             delta = df15["close"].diff()
             gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
@@ -685,35 +702,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         health_frames = (None, None, None, None)
         if side_txt in {"long", "short"}:
             try:
-                df5, df15, df1h, df4h = await self._entry_frames(symbol)
-                health_frames = (df5, df15, df1h, df4h)
-                side = besight_strategy.Side.LONG if side_txt == "long" else besight_strategy.Side.SHORT
-                guard = analyze_spike_reversal(df15, df5, side_txt)
-                warning, detail = bool(guard["confirmed"]), str(guard["detail"])
-                if warning:
-                    # Confirm both timeframe signals, then close only this position via reduce-only.
-                    live_amount = await self.client.fetch_position_amount(symbol, side_txt)
-                    if live_amount > 0:
-                        ticker = await self.client.fetch_ticker(symbol)
-                        exit_price = float((ticker or {}).get("last") or 0.0)
-                        if exit_price > 0:
-                            close_side = "sell" if side_txt == "long" else "buy"
-                            order = await self.client.create_order(
-                                symbol, close_side, live_amount, pos_side=side_txt, reduce_only=True
-                            )
-                            row = self._paper_trade_finalize(symbol, pos, order, "EARLY_REVERSAL")
-                            await self._send_exit_alert(symbol, pos, "EARLY_REVERSAL", exit_price, row)
-                            self._save_state()
-                            _LOG.warning(
-                                "[%s] EARLY_REVERSAL close side=%s amount=%.8g price=%.8g | %s",
-                                symbol, side_txt, live_amount, exit_price, detail,
-                            )
-                            return await self._report_close(symbol, st, hint="EARLY_REVERSAL")
-                elif pos.get("ema_mtf_reversal_warned"):
-                    pos.pop("ema_mtf_reversal_warned", None)
-                    self._save_state()
+                df15, _df15_alias, df1h, _df1h_alias = await self._entry_frames(symbol)
+                health_frames = (df15, df15, df1h, df1h)
             except Exception as exc:
-                _LOG.warning("[%s] standalone spike-reversal guard unavailable: %s", symbol, exc)
+                _LOG.warning("[%s] 15M/1H position context unavailable: %s", symbol, exc)
         # Let the existing position manager process TP/SL first, then report
         # the refreshed state. The health score is diagnostic only.
         result = await super()._manage(symbol, st)
