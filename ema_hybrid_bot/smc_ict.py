@@ -15,6 +15,7 @@ class SMCPlan:
     poi: str
     trigger: str
     reason: str
+    poi_age_bars: int
 
 
 class SMCICTPlanner:
@@ -156,10 +157,12 @@ class SMCICTPlanner:
         risk=abs(entry-sl)
         if risk<=0 or risk/entry<0.001 or risk/entry>0.02: return None
         target=entry+(1.68*risk if side=="long" else -1.68*risk)
+        poi_age_bars = max(0, len(m15) - 1 - int(poi[0]))
         return SMCPlan(side,float(entry),float(sl),float(target),float(atr),
             f"15M_STRUCTURE={bias or 'MIXED'}; {'REVERSAL' if reversal else 'ALIGNED' if bias==side else 'MSS'}",
             f"{tf_name} {poi_name} [{poi_low:.8g}-{poi_high:.8g}]",trigger_name,
-            f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|{trigger_name}|TF=15M")
+            f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|{trigger_name}|TF=15M",
+            int(poi_age_bars))
 
     def status_text(self,h1,m15):
         if not self._valid(m15,35):
