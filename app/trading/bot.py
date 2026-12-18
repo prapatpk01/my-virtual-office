@@ -1828,9 +1828,24 @@ class TradingBot:
                 logger.warning("[Stats] positions-history fetch failed: %s", e)
 
         if okx_positions:
-            return build_adaptive_stats(
+            result = build_adaptive_stats(
                 okx_positions, list(getattr(self._sig, "_outcomes", [])),
                 open_positions_detail, balance, since)
+            # Keep exchange performance and the local $1,000 journal model
+            # explicitly separate: they use different accounting sources.
+            journal = self._sig.summary()
+            result["journal_model"] = {
+                "start_balance": journal.get("start_balance"),
+                "balance": journal.get("paper_balance"),
+                "net_pnl": journal.get("total_pnl_usd"),
+                "return_pct": journal.get("return_pct"),
+                "trades": journal.get("trades", 0),
+            }
+            result["strategy_breakdown_7d"] = self._sig.strategy_stats(days=7)
+            result["signals_7d"] = sum(
+                int(v.get("signals", 0) or 0)
+                for v in result["strategy_breakdown_7d"].values())
+            return result
 
         # Fallback — internal record + real balance, tagged so the renderer knows.
         s = self._sig.summary()
