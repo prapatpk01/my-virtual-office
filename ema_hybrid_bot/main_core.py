@@ -872,7 +872,7 @@ class Bot(base.Bot):
                     "", "Net PnL = realized gross PnL minus TP1/final/open fees where available."])
         return "\n".join(out)
 
-    def _set_view_v3(self, symbol: str, df5, df15, df1h, df4h):
+    def _set_view_v3(self, symbol: str, _df15_alias, df15, df1h, _df1h_alias):
         try:
             if self.open_position_count() >= self.cfg.max_positions:
                 self._view[symbol] = f"EMA HYBRID POSITION LIMIT | MAX {self.cfg.max_positions}"
