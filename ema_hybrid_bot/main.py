@@ -197,6 +197,15 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._cooldown_path = os.path.join(self.cfg.state_dir, 'symbol_cooldowns.json')
         self._symbol_cooldowns = self._load_symbol_cooldowns()
 
+    async def _frame(self, symbol, tf, minutes, limit=300):
+        """Hard block all OHLCV timeframes except 15M entry and 1H context."""
+        timeframe = str(tf).strip().lower()
+        if timeframe not in {"15m", "1h"}:
+            raise ValueError(
+                f"EMA Hybrid timeframe disabled: {timeframe}; allowed feeds are 15m and 1h only"
+            )
+        return await super()._frame(symbol, timeframe, minutes, limit)
+
     async def _entry_frames(self, symbol: str):
         """Only fetch completed 15M and 1H candles; no 5M/1M/4H/D dependencies."""
         df15, df1h = await asyncio.gather(
