@@ -204,12 +204,12 @@ class Bot(base.Bot):
             return 0
 
     def _reset_ema_stats(self) -> int:
-        """Start a new stats window while preserving every historical trade record."""
+        """Start a fresh v2 stats window; /restats separately clears the PAPER journal."""
         reset_ms = int(time.time() * 1000)
         os.makedirs(self.cfg.state_dir, exist_ok=True)
         tmp_path = self._ema_stats_reset_path + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump({"reset_ms": reset_ms}, f)
+            json.dump({"schema_version": 2, "reset_ms": reset_ms, "reset_reason": "telegram_restats"}, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, self._ema_stats_reset_path)
@@ -774,7 +774,7 @@ class Bot(base.Bot):
 
         def summary_line(label, m):
             return (f"{label}: {m['n']} trades | {m['w']}W/{m['l']}L | WR {m['wr']:.1f}% | "
-                    f"PF {pf_text(m['pf'])} | Net \${m['net']:+.2f} | AvgR {m['avg_r']:+.2f}R")
+                    f"PF {pf_text(m['pf'])} | Net ${m['net']:+.2f} | AvgR {m['avg_r']:+.2f}R")
 
         def grouped(key, block):
             result = {}
@@ -791,7 +791,7 @@ class Bot(base.Bot):
             for name, subset in items[:limit]:
                 m = metrics(subset)
                 output.append(f"{name:14s} {m['n']:3d} trades | WR {m['wr']:5.1f}% | "
-                              f"PF {pf_text(m['pf']):>5s} | Net \${m['net']:+.2f} | AvgR {m['avg_r']:+.2f}")
+                              f"PF {pf_text(m['pf']):>5s} | Net ${m['net']:+.2f} | AvgR {m['avg_r']:+.2f}")
             return output
 
         all_m, month_m = metrics(rows), metrics(month_rows)
@@ -814,22 +814,22 @@ class Bot(base.Bot):
         sep = "━━━━━━━━━━━━━━━━━━━━"
         out = [
             "📊 EMA HYBRID — STATS V2",
-            f"💰 Balance: \${balance:.2f} | Mode: PAPER",
+            f"💰 Balance: ${balance:.2f} | Mode: PAPER",
             f"🧾 Journal schema: v2 | Closed trades: {len(rows)}",
             f"📅 Stats since: {since_label}",
             "", "OPEN POSITIONS", *(open_positions or ["None"]),
             "PENDING ORDERS", *(pending_orders or ["None"]),
             "", sep, f"MONTH TO DATE — {now.strftime('%b %Y')}",
             summary_line("MTD", month_m),
-            f"Gross PnL \${month_m['gross_win']-month_m['gross_loss']:+.2f} | Fees \${month_m['fees']:.4f} | "
-            f"Max DD \${month_m['max_dd']:.2f} | Avg duration {month_m['avg_duration']:.0f}m",
+            f"Gross PnL ${month_m['gross_win']-month_m['gross_loss']:+.2f} | Fees ${month_m['fees']:.4f} | "
+            f"Max DD ${month_m['max_dd']:.2f} | Avg duration {month_m['avg_duration']:.0f}m",
             f"TP1 hit {month_m['tp1']}/{month_m['n']} | actual trims {month_m['tp1_trim']} | "
             f"Best/Worst streak {month_m['best_streak']}/{month_m['worst_streak']}",
             "", sep, "SINCE RESET — ALL NEW TRADES", summary_line("ALL", all_m),
-            f"Gross win \${all_m['gross_win']:.2f} | Gross loss \${all_m['gross_loss']:.2f} | "
-            f"Fees \${all_m['fees']:.4f} | Expectancy \${all_m['avg']:+.3f}/trade",
-            f"Avg win \${all_m['avg_win']:+.3f} | Avg loss \${all_m['avg_loss']:+.3f} | "
-            f"Max DD \${all_m['max_dd']:.2f} | Avg duration {all_m['avg_duration']:.0f}m",
+            f"Gross win ${all_m['gross_win']:.2f} | Gross loss ${all_m['gross_loss']:.2f} | "
+            f"Fees ${all_m['fees']:.4f} | Expectancy ${all_m['avg']:+.3f}/trade",
+            f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | "
+            f"Max DD ${all_m['max_dd']:.2f} | Avg duration {all_m['avg_duration']:.0f}m",
             f"TP1 hit {all_m['tp1']}/{all_m['n']} | actual trims {all_m['tp1_trim']} | "
             f"Best/Worst streak {all_m['best_streak']}/{all_m['worst_streak']}",
             "", sep, "BY ENGINE", *group_lines("engine", rows),
@@ -838,7 +838,7 @@ class Bot(base.Bot):
         ]
         for (engine, symbol), subset in sorted(cross.items(), key=lambda item: metrics(item[1])["net"], reverse=True):
             m = metrics(subset)
-            out.append(f"{engine}/{symbol}: {m['n']} | WR {m['wr']:.0f}% | PF {pf_text(m['pf'])} | \${m['net']:+.2f}")
+            out.append(f"{engine}/{symbol}: {m['n']} | WR {m['wr']:.0f}% | PF {pf_text(m['pf'])} | ${m['net']:+.2f}")
         if not cross:
             out.append("(no completed trades)")
         out.extend(["", sep, "BY DIRECTION", *group_lines("side", rows),
