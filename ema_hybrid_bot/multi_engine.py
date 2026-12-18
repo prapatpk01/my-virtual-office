@@ -81,46 +81,39 @@ class MultiEngineRouter:
         )
 
     def _ma(self, m15, h1):
-        """15M triple-cross trigger; 1H RSI/RSI-SMA, ADX and CHOP quality gate."""
+        """15M directional alignment (EMA/HMA/WMA); 1H RSI/RSI-SMA, ADX and CHOP quality gate."""
         if not self._valid(m15) or not self._valid(h1):
             return None
         c = m15.close.astype(float)
         e5, e9 = self._ema(c, 5), self._ema(c, 9)
         h16, h32 = self._hma(c, 16), self._hma(c, 32)
         w10, w20 = self._wma(c, 10), self._wma(c, 20)
+        # Relaxed confirmation: all three MA pairs must currently be ordered
+        # in the same direction; a fresh/recent crossover is NOT required.
         long_stack = (e5 > e9) & (h16 > h32) & (w10 > w20)
         short_stack = (e5 < e9) & (h16 < h32) & (w10 < w20)
-        long_cross = (self._recent_cross(e5,e9,6,"up") & self._recent_cross(h16,h32,6,"up") & self._recent_cross(w10,w20,6,"up"))
-        short_cross = (self._recent_cross(e5,e9,6,"down") & self._recent_cross(h16,h32,6,"down") & self._recent_cross(w10,w20,6,"down"))
 
         rsi = self._rsi(h1.close.astype(float), 14)
         rsi_sma = rsi.rolling(14, min_periods=14).mean()
         adx, _, _, chop, _ = self._adx_chop(h1, 14)
-        h1_index = h1.index
         quality_long = ((rsi > rsi_sma) & (adx > 20) & (chop < 58))
         quality_short = ((rsi < rsi_sma) & (adx > 20) & (chop < 58))
         ql = quality_long.reindex(m15.index, method="ffill").fillna(False)
         qs = quality_short.reindex(m15.index, method="ffill").fillna(False)
-        long_ok, short_ok = long_stack & long_cross & ql, short_stack & short_cross & qs
-        long_edge = long_ok & ~long_ok.shift(1, fill_value=False)
-        short_edge = short_ok & ~short_ok.shift(1, fill_value=False)
-        side = "long" if bool(long_edge.iloc[-1]) else "short" if bool(short_edge.iloc[-1]) else None
+        long_ok, short_ok = long_stack & ql, short_stack & qs
+        side = "long" if bool(long_ok.iloc[-1]) else "short" if bool(short_ok.iloc[-1]) else None
         if side is None:
             return None
 
-        key = str(m15.index[-1])
-        if self.last_cross.get("MA_CROSS") == key:
-            return None
         vals = [e5.iloc[-1],e9.iloc[-1],h16.iloc[-1],h32.iloc[-1],w10.iloc[-1],w20.iloc[-1],
                 rsi.iloc[-1],rsi_sma.iloc[-1],adx.iloc[-1],chop.iloc[-1]]
         if not all(pd.notna(v) for v in vals):
             return None
-        self.last_cross["MA_CROSS"] = key
         reason = (
-            f"MA_TRIPLE_CROSS_15M|EMA5/9={e5.iloc[-1]:.6g}/{e9.iloc[-1]:.6g}|"
+            f"MA_DIRECTIONAL_ALIGNMENT_15M|EMA5/9={e5.iloc[-1]:.6g}/{e9.iloc[-1]:.6g}|"
             f"HMA16/32={h16.iloc[-1]:.6g}/{h32.iloc[-1]:.6g}|WMA10/20={w10.iloc[-1]:.6g}/{w20.iloc[-1]:.6g}|"
-            f"QUALITY_1H|RSI14/SMA14={rsi.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
-            f"ADX14={adx.iloc[-1]:.1f}>20|CHOP14={chop.iloc[-1]:.1f}<58|CROSS_LOOKBACK=6x15M|CLOSED"
+            f"ALIGNMENT=3/3|QUALITY_1H|RSI14/SMA14={rsi.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
+            f"ADX14={adx.iloc[-1]:.1f}>20|CHOP14={chop.iloc[-1]:.1f}<58|CLOSED"
         )
         return self._structural_signal(m15, side, reason)
 
@@ -165,16 +158,16 @@ class MultiEngineRouter:
                 adx,_,_,chop,_ = self._adx_chop(h1,14)
                 long_stack = e5.iloc[-1]>e9.iloc[-1] and h16.iloc[-1]>h32.iloc[-1] and w10.iloc[-1]>w20.iloc[-1]
                 short_stack = e5.iloc[-1]<e9.iloc[-1] and h16.iloc[-1]<h32.iloc[-1] and w10.iloc[-1]<w20.iloc[-1]
-                lx = [self._recent_cross(e5,e9,6,"up").iloc[-1],self._recent_cross(h16,h32,6,"up").iloc[-1],self._recent_cross(w10,w20,6,"up").iloc[-1]]
-                sx = [self._recent_cross(e5,e9,6,"down").iloc[-1],self._recent_cross(h16,h32,6,"down").iloc[-1],self._recent_cross(w10,w20,6,"down").iloc[-1]]
                 good = pd.notna(rsi.iloc[-1]) and pd.notna(rs.iloc[-1]) and pd.notna(adx.iloc[-1]) and pd.notna(chop.iloc[-1])
-                state = "LONG READY" if good and long_stack and all(lx) and rsi.iloc[-1]>rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58 else (
-                    "SHORT READY" if good and short_stack and all(sx) and rsi.iloc[-1]<rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58 else "WAIT"
+                long_quality = good and rsi.iloc[-1]>rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58
+                short_quality = good and rsi.iloc[-1]<rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58
+                state = "LONG ALIGNED 3/3" if long_stack and long_quality else (
+                    "SHORT ALIGNED 3/3" if short_stack and short_quality else "WAIT ALIGNMENT/QUALITY"
                 )
-                ma_text = (f"ENTRY=15M TRIPLE CROSS | EMA5/9={e5.iloc[-1]:.6g}/{e9.iloc[-1]:.6g} "
+                ma_text = (f"ENTRY=15M DIRECTIONAL ALIGNMENT | EMA5/9={e5.iloc[-1]:.6g}/{e9.iloc[-1]:.6g} "
                     f"HMA16/32={h16.iloc[-1]:.6g}/{h32.iloc[-1]:.6g} WMA10/20={w10.iloc[-1]:.6g}/{w20.iloc[-1]:.6g} | "
-                    f"CrossRecent6 L/S={int(all(lx))}/{int(all(sx))} | 1H RSI/SMA={rsi.iloc[-1]:.1f}/{rs.iloc[-1]:.1f} "
-                    f"ADX={adx.iloc[-1]:.1f} CHOP={chop.iloc[-1]:.1f} | {state}")
+                    f"ALIGN L/S={int(long_stack)}/{int(short_stack)} (3/3 required; no fresh cross needed) | "
+                    f"1H RSI/SMA={rsi.iloc[-1]:.1f}/{rs.iloc[-1]:.1f} ADX={adx.iloc[-1]:.1f} CHOP={chop.iloc[-1]:.1f} | {state}")
         except Exception as exc:
             ma_text = f"MA_CROSS DIAGNOSTIC ERROR ({str(exc)[:80]})"
         return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text} || ARBITRATION={self.last_arbitration}"
