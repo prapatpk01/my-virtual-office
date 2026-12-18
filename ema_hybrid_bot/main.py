@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
-import re
 import signal
 import time
 from datetime import datetime, timezone
@@ -23,81 +22,6 @@ from entry_alert_guard import EntryAlertGuardMixin
 from fx_session import fx_entry_session, format_next_open
 
 _LOG = core._LOG
-
-
-# Extend the existing runtime attribution without rewriting main_core.py.
-_BASE_SETUP_KEY = core._setup_key_from_trigger
-_BASE_SETUP_LABEL = core._setup_label_from_trigger
-_BASE_SETUP_TEXT = core._setup_label_from_text
-_BASE_RUNTIME_TEXT = core._ema_runtime_text
-
-
-def _setup_key_from_trigger(trigger: str) -> str:
-    t = str(trigger or "").upper()
-    if "MACD_VOLUME_" in t:
-        return "E_MACD_VOLUME"
-    if "MA5_MA20_" in t:
-        return "D_MA5_MA20"
-    if "BOLL_MACD_KDJ_" in t:
-        return "C_BOLL_MACD_KDJ"
-    return _BASE_SETUP_KEY(trigger)
-
-
-def _setup_label_from_trigger(trigger: str) -> str:
-    key = _setup_key_from_trigger(trigger)
-    if key == "E_MACD_VOLUME":
-        return "E · MACD+VOLUME CONFIRM"
-    if key == "D_MA5_MA20":
-        return "D · MA5/MA20 TREND PULLBACK"
-    if key == "C_BOLL_MACD_KDJ":
-        return "C · BOLL+MACD+KDJ REVERSAL"
-    return _BASE_SETUP_LABEL(trigger)
-
-
-def _setup_label_from_text(text: str) -> str | None:
-    upper = str(text or "").upper()
-    if "MACD_VOLUME_" in upper:
-        return "E · MACD+VOLUME CONFIRM"
-    if "MA5_MA20_" in upper:
-        return "D · MA5/MA20 TREND PULLBACK"
-    if "BOLL_MACD_KDJ_" in upper:
-        return "C · BOLL+MACD+KDJ REVERSAL"
-    return _BASE_SETUP_TEXT(text)
-
-
-def _v25_runtime_text(text: str) -> str:
-    """Normalize inherited alert text to EMA Hybrid BeSight V2.6 and remove stale HMA context."""
-    text = _BASE_RUNTIME_TEXT(text)
-    if not isinstance(text, str):
-        return text
-
-    text = re.sub(
-        r"EMA Hybrid A\+B QUALITY V2\.1",
-        "EMA Hybrid BeSight V2.6",
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        r"\bA\+B QUALITY V2\.1\b",
-        "BeSight V2.6",
-        text,
-        flags=re.IGNORECASE,
-    )
-
-    cleaned = []
-    for line in text.splitlines():
-        plain = line.replace("`", "").strip()
-        # Legacy inherited HMA line; V2.6 uses 1H bias, 15M entry and 1H context.
-        if plain.startswith("4H ") and "1H Q" in plain:
-            continue
-        cleaned.append(line)
-    return "\n".join(cleaned)
-
-
-core._setup_key_from_trigger = _setup_key_from_trigger
-core._setup_label_from_trigger = _setup_label_from_trigger
-core._setup_label_from_text = _setup_label_from_text
-core._ema_runtime_text = _v25_runtime_text
 
 
 class Bot(EntryAlertGuardMixin, core.Bot):
@@ -274,7 +198,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._symbol_cooldowns = self._load_symbol_cooldowns()
 
     async def _entry_frames(self, symbol: str):
-        """Only fetch completed 15M and 1H candles; no 15M/4H/D dependencies."""
+        """Only fetch completed 15M and 1H candles; no 5M/1M/4H/D dependencies."""
         df15, df1h = await asyncio.gather(
             self._frame(symbol, "15m", 15, 300),
             self._frame(symbol, "1h", 60, 300),
@@ -321,6 +245,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._save_state()
         sig = self.strat.generate_entry(df1h, df1h, df15, df15, has_open_position=False)
         if sig is None:
+            return
+        guard = getattr(self.strat, "correlation_guard", None)
+        if callable(guard) and guard(symbol, sig.side):
             return
         engine = str(getattr(self.strat, "last_engine_status", {}).get("selected") or "UNKNOWN").upper()
         direction = "long" if sig.side == strategy_module.Side.LONG else "short"
