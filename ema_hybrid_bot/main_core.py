@@ -272,28 +272,63 @@ class Bot(base.Bot):
         if initial_amount <= 0:
             initial_amount = float(pos.get("amount") or 0.0) + float(pos.get("tp1_trimmed") or 0.0)
         tp1_net = float(pos.get("tp1_net_pnl") or 0.0)
-        final_net = float(getattr(final_order, "realized_pnl", 0.0) or 0.0) - float(getattr(final_order, "fee_cost", 0.0) or 0.0)
+        final_gross = float(getattr(final_order, "realized_pnl", 0.0) or 0.0)
+        final_fee = float(getattr(final_order, "fee_cost", 0.0) or 0.0)
+        tp1_gross = float(pos.get("tp1_gross_pnl") or tp1_net)
+        tp1_fees = float(pos.get("tp1_fees") or 0.0)
         open_fee = initial_amount * entry * float(getattr(self.cfg, "fee_rate", 0.0) or 0.0)
-        net = tp1_net + final_net - open_fee
+        gross = tp1_gross + final_gross
+        fees = tp1_fees + final_fee + open_fee
+        net = gross - fees
+        risk = float(pos.get("risk") or abs(entry - float(pos.get("initial_sl") or pos.get("sl") or 0.0)))
+        risk_usd = risk * initial_amount
+        open_ms = int(pos.get("opened_ms") or 0)
+        close_ms = int(time.time() * 1000)
         trigger = str(pos.get("trigger") or "")
         setup_key = _setup_key_from_trigger(trigger)
         row = {
-            "close_ms": int(time.time() * 1000),
-            "open_ms": int(pos.get("opened_ms") or 0),
+            "schema_version": 2,
+            "trade_id": f"{symbol}:{open_ms}:{close_ms}",
+            "open_ms": open_ms,
+            "close_ms": close_ms,
+            "duration_min": round(max(0, close_ms-open_ms) / 60000, 2) if open_ms else 0.0,
             "symbol": symbol,
-            "side": str(pos.get("side") or ""),
+            "side": str(pos.get("side") or "").lower(),
+            "engine": self._engine_from_record(pos),
+            "strategy_id": str(pos.get("strategy_id") or self._engine_from_record(pos)),
+            "setup": setup_key,
+            "trigger": trigger,
+            "arbitration": str(pos.get("arbitration") or "UNKNOWN"),
+            "entry_tf": str(pos.get("entry_tf") or "15m"),
+            "context_tf": str(pos.get("context_tf") or "1h"),
             "entry": entry,
+            "exit_price": float(getattr(final_order, "avg_price", 0.0) or getattr(final_order, "price", 0.0) or entry),
+            "initial_sl": float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0),
+            "active_sl": float(pos.get("sl") or 0.0),
+            "tp1_price": float(pos.get("tp1_price") or 0.0),
+            "tp2_price": float(pos.get("tp") or 0.0),
+            "initial_risk": risk,
+            "risk_usd": round(risk_usd, 8),
             "initial_amount": initial_amount,
+            "margin_usd": float(pos.get("margin_usd") or 0.0),
+            "leverage": float(pos.get("leverage") or self.cfg.leverage),
+            "notional_usd": float(pos.get("notional_usd") or initial_amount * entry),
             "tp1_done": bool(pos.get("tp1_done")),
             "tp1_trimmed": float(pos.get("tp1_trimmed") or 0.0),
             "tp1_net_pnl": round(tp1_net, 8),
-            "final_net_pnl": round(final_net, 8),
+            "tp1_gross_pnl": round(tp1_gross, 8),
+            "tp1_fees": round(tp1_fees, 8),
+            "final_gross_pnl": round(final_gross, 8),
+            "final_fee": round(final_fee, 8),
             "open_fee": round(open_fee, 8),
+            "gross_pnl": round(gross, 8),
+            "total_fees": round(fees, 8),
+            "net_pnl": round(net, 8),
             "pnl": round(net, 8),
-            "exit_type": exit_reason,
-            "setup": setup_key,
-            "trigger": trigger,
-            "engine": self._engine_from_record(pos),
+            "realized_r": round(net / risk_usd, 6) if risk_usd > 0 else None,
+            "exit_type": str(exit_reason).upper(),
+            "risk_source": str(pos.get("risk_source") or "UNKNOWN"),
+            "risk_atr": float(pos.get("risk_atr") or 0.0),
         }
         self._append_ema_trade(row)
         pos["ema_trade_journaled"] = True
