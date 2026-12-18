@@ -229,7 +229,7 @@ def render_adaptive_stats(s: dict) -> str:
             upnl = "—" if p.get("upnl") is None else _money(p["upnl"])
             lines.append(
                 f"{icon} {p.get('short')} {str(p.get('side', '')).upper()} | "
-                f"Qty {p.get('amount', 0):g} | Entry {_price if False else format(p.get('entry', 0), ',.4f')} | "
+                f"Qty {p.get('amount', 0):g} | Entry {p.get('entry', 0):,.4f} | "
                 f"Notional {_money(p.get('notional', 0))} | uPnL {upnl}")
 
     strategies = s.get("strategy_breakdown_7d") or {}
