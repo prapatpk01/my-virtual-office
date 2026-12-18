@@ -177,7 +177,7 @@ def render_adaptive_stats(s: dict) -> str:
     """Render source-separated stats with explicit measurement windows."""
     if s.get("source") != "okx":
         bal = s.get("balance")
-        return "\\n".join([
+        return "\n".join([
             "📊 TRADING PERFORMANCE — LOCAL JOURNAL",
             RULE,
             f"💰 Exchange balance: {_money(bal)}" if bal is not None else "💰 Exchange balance: —",
@@ -268,4 +268,4 @@ def render_adaptive_stats(s: dict) -> str:
 
     lines += ["", RULE, "Definitions: WR = winning closed positions / all closed positions.",
               "OKX P&L and local journal model are separate accounting records."]
-    return "\\n".join(lines)
+    return "\n".join(lines)
