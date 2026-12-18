@@ -540,7 +540,9 @@ class Bot(base.Bot):
                     close_side = "sell" if side == "long" else "buy"
                     order = await self.client.create_order(symbol, close_side, trim_base, pos_side=side, reduce_only=True)
                     trimmed = float(order.amount or trim_base)
-                    tp1_net = float(order.realized_pnl or 0.0) - float(order.fee_cost or 0.0)
+                    tp1_gross = float(order.realized_pnl or 0.0)
+                    tp1_fee = float(order.fee_cost or 0.0)
+                    tp1_net = tp1_gross - tp1_fee
                     await asyncio.sleep(0.15)
                     live_amount = await self.client.fetch_position_amount(symbol, side)
                 else:
@@ -562,6 +564,8 @@ class Bot(base.Bot):
                     pos["tp1_price"] = tp1
                     pos["tp1_trimmed"] = trimmed
                     pos["tp1_net_pnl"] = float(pos.get("tp1_net_pnl") or 0.0) + tp1_net
+                    pos["tp1_gross_pnl"] = float(pos.get("tp1_gross_pnl") or 0.0) + (tp1_gross if trimmed > 0 else 0.0)
+                    pos["tp1_fees"] = float(pos.get("tp1_fees") or 0.0) + (tp1_fee if trimmed > 0 else 0.0)
                     pos["amount"] = live_amount
                     pos["sl"] = lock_sl
                     pos["lock_stage"] = 1
