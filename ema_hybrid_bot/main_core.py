@@ -297,7 +297,7 @@ class Bot(base.Bot):
         tp1_net = float(pos.get("tp1_net_pnl") or 0.0)
         final_gross = float(getattr(final_order, "realized_pnl", 0.0) or 0.0)
         final_fee = float(getattr(final_order, "fee_cost", 0.0) or 0.0)
-        tp1_gross = float(pos.get("tp1_gross_pnl") or tp1_net)
+        tp1_gross = float(pos.get("tp1_gross_pnl", tp1_net) or 0.0)
         tp1_fees = float(pos.get("tp1_fees") or 0.0)
         open_fee = initial_amount * entry * float(getattr(self.cfg, "fee_rate", 0.0) or 0.0)
         gross = tp1_gross + final_gross
