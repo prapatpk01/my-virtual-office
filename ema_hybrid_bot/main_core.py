@@ -23,7 +23,7 @@ import main_v15 as base
 from chart_engine import build_entry_chart as ema_build_entry_chart
 
 # main_v3 resolves its chart renderer from the original HMA base module.
-# Bind the same 5M renderer explicitly for the EMA Hybrid runtime.
+# Bind the shared chart renderer for the EMA Hybrid 15M entry runtime.
 base.v14.v13.v12.v11.v10.v9.v8.v7.v5.v4.v3.base.build_entry_chart = ema_build_entry_chart
 
 _strategy_path = os.path.join(HERE, "strategy.py")
@@ -156,12 +156,8 @@ class Bot(base.Bot):
         # downloads from the scan loop and the open-position health monitor.
         self._ohlcv_cache = {}
         self._ohlcv_cache_ttl = {
-            "1m": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_1M_SEC", "3"))),
-            "5m": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_5M_SEC", "5"))),
             "15m": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_15M_SEC", "10"))),
             "1h": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_1H_SEC", "30"))),
-            "4h": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_4H_SEC", "60"))),
-            "1d": max(1.0, float(os.getenv("EMA_OHLCV_CACHE_1D_SEC", "300"))),
         }
         self._ema_journal_path = os.path.join(self.cfg.state_dir, "ema_hybrid_trades.jsonl")
         self._ema_stats_reset_path = os.path.join(self.cfg.state_dir, "ema_hybrid_stats_reset.json")
@@ -603,8 +599,8 @@ class Bot(base.Bot):
         if geometry_ok and existing_active_sl > 0:
             return False
         try:
-            df5, _df15, _df1h, _df4h = await self._entry_frames(symbol)
-            prepared = self.strat._prep5(df5)
+            df15, _df15_alias, _df1h, _df1h_alias = await self._entry_frames(symbol)
+            prepared = self.strat._prep5(df15)
             atr = float(prepared["atr"].iloc[-1])
             if not (atr > 0):
                 return False
@@ -619,12 +615,12 @@ class Bot(base.Bot):
             pos["sl"] = float(stop)
             pos["tp"] = float(tp2)
             pos["tp1_price"] = float(tp1)
-            pos["risk_source"] = "LEGACY_ATR_1_5X_5M"
+            pos["risk_source"] = "LEGACY_ATR_1_5X_15M"
             pos["risk_atr"] = float(atr)
             pos["trigger"] = str(pos.get("trigger") or "LEGACY").split("|TP2_1_68R")[0] + "|TP2_1_68R"
             self._save_state()
             _LOG.warning(
-                "[%s] legacy PAPER risk recovered from current 5M ATR (not original entry ATR): entry=%.8g SL=%.8g risk=%.8g TP1=%.8g TP2=%.8g",
+                "[%s] legacy PAPER risk recovered from current 15M ATR (not original entry ATR): entry=%.8g SL=%.8g risk=%.8g TP1=%.8g TP2=%.8g",
                 symbol, entry, stop, risk, tp1, tp2,
             )
             return True
@@ -681,7 +677,7 @@ class Bot(base.Bot):
                     "BESIGHT_DYN_EARLY_", "BESIGHT_A_CROSS_", "BESIGHT_B_RECLAIM_", "BESIGHT_C_BOS_RETEST_"
                 ))
                 # Legacy PAPER positions without an original stop get a deterministic
-                # structural stop from the active 5M ATR/structure model.
+                # structural stop from the active 15M ATR/structure model.
                 if not self.cfg.paper:
                     pass
                 else:
