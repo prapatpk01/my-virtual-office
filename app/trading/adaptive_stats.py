@@ -259,4 +259,4 @@ def render_adaptive_stats(s: dict) -> str:
 
     lines += ["", sep, f"⏱️ Updated : {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
               f"📡 Mode : {mode}"]
-    return "\\n".join(lines)
+    return "\n".join(lines)
