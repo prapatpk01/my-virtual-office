@@ -14,6 +14,8 @@ import inspect
 import os
 import signal
 import time
+
+from command_center_telemetry import heartbeat_loop
 from datetime import datetime, timezone
 
 import main_core as core
@@ -717,6 +719,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
 async def _main():
     bot = Bot()
+    telemetry_task = asyncio.create_task(heartbeat_loop(
+        lambda: {"openPositions": bot.open_position_count()}
+    ))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
@@ -727,6 +732,11 @@ async def _main():
     try:
         await bot.run_forever()
     finally:
+        telemetry_task.cancel()
+        try:
+            await telemetry_task
+        except asyncio.CancelledError:
+            pass
         await bot.stop()
 
 
