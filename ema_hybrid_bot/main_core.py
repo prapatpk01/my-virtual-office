@@ -600,7 +600,7 @@ class Bot(base.Bot):
             return False
         try:
             df15, _df15_alias, _df1h, _df1h_alias = await self._entry_frames(symbol)
-            prepared = self.strat._prep5(df15)
+            prepared = self.strat._prep15(df15)
             atr = float(prepared["atr"].iloc[-1])
             if not (atr > 0):
                 return False
