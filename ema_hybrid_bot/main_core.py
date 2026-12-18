@@ -825,8 +825,41 @@ class Bot(base.Bot):
             state = self.state.get(symbol) or {}
             pos, pending = state.get("pos") or {}, state.get("pending") or {}
             if pos:
-                open_positions.append(f"{symbol.split('/')[0]} {str(pos.get('side') or '?').upper()} "
-                    f"{self._engine_from_record(pos)} @ {val(pos, 'entry'):.8g} | TP1 {'DONE' if pos.get('tp1_done') else 'WAIT'}")
+                side = str(pos.get("side") or "?").lower()
+                is_long = side in ("long", "buy")
+                direction_icon = "🟢" if is_long else "🔴" if side in ("short", "sell") else "⚪"
+                side_label = "LONG" if is_long else "SHORT" if side in ("short", "sell") else side.upper()
+                engine = self._engine_from_record(pos)
+                trigger = str(pos.get("trigger") or "—")
+                if engine in ("UNKNOWN", "LEGACY") and trigger != "—":
+                    if "MA_CROSS" in trigger.upper():
+                        engine = "MA_CROSS"
+                    elif "SMC_ICT" in trigger.upper():
+                        engine = "SMC_ICT"
+                entry = val(pos, "entry")
+                active_sl = val(pos, "sl")
+                initial_sl = val(pos, "initial_sl", val(pos, "initial_stop", active_sl))
+                tp1 = val(pos, "tp1_price")
+                tp2 = val(pos, "tp")
+                amount = val(pos, "amount")
+                initial_amount = val(pos, "initial_amount", amount)
+                margin = val(pos, "margin_usd")
+                leverage = val(pos, "leverage", self.cfg.leverage)
+                notional = val(pos, "notional_usd", initial_amount * entry)
+                risk = val(pos, "risk", abs(entry - initial_sl))
+                opened_ms = int(val(pos, "opened_ms"))
+                duration = max(0, int((time.time() * 1000 - opened_ms) / 60000)) if opened_ms else 0
+                tp1_done = bool(pos.get("tp1_done"))
+                tp1_status = "DONE — SL LOCKED" if tp1_done else "WAITING"
+                open_positions.extend([
+                    f"{direction_icon} {symbol.split('/')[0]} {side_label} | Engine: {engine}",
+                    f"   Entry: {entry:.8g} | Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
+                    f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}",
+                    f"   Qty remaining: {amount:.8g} | Initial qty: {initial_amount:.8g} | Notional: ${notional:.2f}",
+                    f"   Margin: ${margin:.2f} | Leverage: x{leverage:g} | Risk/unit: {risk:.8g} | Open: {duration}m ago",
+                    f"   Trigger: {trigger} | Arbitration: {str(pos.get('arbitration') or '—')}",
+                    f"   TP1 management: {tp1_status} | Trimmed qty: {val(pos, 'tp1_trimmed'):.8g}",
+                ])
             if pending:
                 pending_orders.append(f"{symbol.split('/')[0]} {str(pending.get('side') or '?').upper()} "
                     f"SMC_ICT LIMIT @ {val(pending, 'entry'):.8g}")
