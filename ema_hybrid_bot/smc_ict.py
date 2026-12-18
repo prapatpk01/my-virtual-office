@@ -1,4 +1,4 @@
-"""SMC/ICT planner using only 1H context and 15M trigger/entry analysis."""
+"""SMC/ICT planner using 15M structure, POI, sweep and MSS analysis."""
 from __future__ import annotations
 from dataclasses import dataclass
 import pandas as pd
@@ -18,7 +18,7 @@ class SMCPlan:
 
 
 class SMCICTPlanner:
-    """1H swing structure + fresh 1H/15M POI + 15M sweep/MSS -> OTE LIMIT."""
+    """15M swing structure + fresh 15M POI + 15M sweep/MSS -> OTE LIMIT."""
     def __init__(self, swing=3, atr_len=14, ote_low=0.62, ote_high=0.79,
                  sl_buffer_atr=0.20, max_poi_age=80):
         self.swing = max(2, int(swing))
@@ -41,12 +41,13 @@ class SMCICTPlanner:
             if lo <= float(wl.min()) and int((wl == lo).sum()) == 1: lows.append((i,lo))
         return highs,lows
 
-    def _structure_bias(self, h1):
-        highs,lows=self._pivots(h1)
+    def _structure_bias(self, m15):
+        """Determine HH/HL or LH/LL structure exclusively from closed 15M candles."""
+        highs,lows=self._pivots(m15)
         if len(highs)<2 or len(lows)<2: return None
         h0,h1v=float(highs[-2][1]),float(highs[-1][1])
         l0,l1v=float(lows[-2][1]),float(lows[-1][1])
-        close=float(h1.close.iloc[-1])
+        close=float(m15.close.iloc[-1])
         if h1v>h0 and l1v>l0 and close>l1v: return "long"
         if h1v<h0 and l1v<l0 and close<h1v: return "short"
         return None
@@ -59,9 +60,10 @@ class SMCICTPlanner:
         v=tr.ewm(alpha=1/n,adjust=False,min_periods=n).mean().iloc[-1]
         return float(v) if pd.notna(v) else 0.0
 
-    def _poi(self,h1,m15,side,current,atr):
+    def _poi(self,m15,side,current,atr):
+        """Find fresh, unmitigated 15M order blocks and fair-value gaps only."""
         candidates=[]
-        for name,df in (("1H",h1),("15M",m15)):
+        for name,df in (("15M",m15),):
             start=max(2,len(df)-self.max_poi_age)
             for i in range(start,len(df)-1):
                 o,c=float(df.open.iloc[i]),float(df.close.iloc[i])
@@ -127,8 +129,8 @@ class SMCICTPlanner:
         return sweep_extreme,"BUYSIDE_SWEEP_THEN_15M_MSS_DISPLACEMENT"
 
     def build(self,h1,m15):
-        if not self._valid(h1,35) or not self._valid(m15,35): return None
-        bias=self._structure_bias(h1)
+        if not self._valid(m15,35): return None
+        bias=self._structure_bias(m15)
         current=float(m15.close.iloc[-1])
         atr=self._atr(m15,self.atr_len)
         if atr<=0: return None
@@ -139,7 +141,7 @@ class SMCICTPlanner:
             if found is not None: side,trigger=candidate,found; break
         if side is None: return None
         reversal=bias is not None and side!=bias
-        poi=self._poi(h1,m15,side,current,atr)
+        poi=self._poi(m15,side,current,atr)
         if poi is None: return None
         _,tf_name,poi_name,poi_low,poi_high=poi
         sweep_extreme,trigger_name=trigger
@@ -160,9 +162,9 @@ class SMCICTPlanner:
             f"SMC_ICT|LIMIT|{side.upper()}|{tf_name}_{poi_name}|OTE_62_79|{trigger_name}|TF=15M+1H")
 
     def status_text(self,h1,m15):
-        if not self._valid(h1,35) or not self._valid(m15,35):
-            return "WARMUP: requires 15M + 1H closed candles"
-        bias=self._structure_bias(h1)
+        if not self._valid(m15,35):
+            return "WARMUP: requires 35 closed 15M candles"
+        bias=self._structure_bias(m15)
         atr=self._atr(m15,self.atr_len)
         if atr<=0: return "BLOCK: 15M ATR invalid"
         found=None
@@ -173,8 +175,8 @@ class SMCICTPlanner:
         if not found:
             return f"15M_STRUCTURE={bias or 'MIXED'} | WAIT 15M SWEEP THEN MSS"
         side,trigger=found
-        poi=self._poi(h1,m15,side,float(m15.close.iloc[-1]),atr)
-        if not poi: return f"{side.upper()} | FRESH 1H/15M POI NOT FOUND"
+        poi=self._poi(m15,side,float(m15.close.iloc[-1]),atr)
+        if not poi: return f"{side.upper()} | FRESH 15M POI NOT FOUND"
         _,tf,name,lo,hi=poi
         reversal=bias is not None and side!=bias
         return f"{side.upper()} | 15M_STRUCTURE={bias or 'MIXED'} | {tf} {name} PASS | {trigger[1]} PASS | {'REVERSAL' if reversal else 'STRUCTURE'}"
