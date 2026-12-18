@@ -189,26 +189,36 @@ class MultiEngineRouter:
                 f"{smc_plan.reason}|POI={smc_plan.poi}|BIAS={smc_plan.bias}", m15)
         ma_sig = self._ma(m15, h1)
 
-        # Adaptive arbitration: same-direction confluence prefers the passive SMC limit;
-        # opposing simultaneous signals cancel each other; a lone valid engine may act.
-        if smc_sig and ma_sig:
-            smc_side = str(getattr(smc_sig.side, "value", smc_sig.side)).lower()
-            ma_side = str(getattr(ma_sig.side, "value", ma_sig.side)).lower()
-            if smc_side != ma_side:
-                self.last_arbitration = "CONFLICT_BLOCK"
-                self.strategy.last_engine_status = {"selected": None, "arbitration": self.last_arbitration,
-                    "blocked": f"SMC_ICT={smc_side} MA_CROSS={ma_side}"}
-                return None
-            selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
-            self.last_arbitration = "CONFLUENCE_SMC_LIMIT"
-        elif smc_sig:
-            selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
-            self.last_arbitration = "SMC_ONLY"
-        elif ma_sig:
-            selected, engine, order_type = ma_sig, "MA_CROSS", "MARKET"
-            self.last_arbitration = "MA_ONLY"
-        else:
+        # Strict two-engine consensus: neither engine may enter alone.
+        # Both engines must produce a valid signal in the same direction.
+        if not smc_sig and not ma_sig:
+            self.last_arbitration = "WAIT_BOTH_ENGINES"
+            self.strategy.last_engine_status = {"selected": None, "arbitration": self.last_arbitration, "smc": "NO_SIGNAL", "ma_cross": "NO_SIGNAL"}
             return None
+
+        if not smc_sig or not ma_sig:
+            self.last_arbitration = "WAIT_ENGINE_CONFIRMATION"
+            self.strategy.last_engine_status = {
+                "selected": None, "arbitration": self.last_arbitration,
+                "smc": str(getattr(smc_sig, "side", "NO_SIGNAL")) if smc_sig else "NO_SIGNAL",
+                "ma_cross": str(getattr(ma_sig, "side", "NO_SIGNAL")) if ma_sig else "NO_SIGNAL",
+                "blocked": "Both SMC_ICT and MA_CROSS must confirm before entry",
+            }
+            return None
+
+        smc_side = str(getattr(smc_sig.side, "value", smc_sig.side)).lower()
+        ma_side = str(getattr(ma_sig.side, "value", ma_sig.side)).lower()
+        if smc_side != ma_side:
+            self.last_arbitration = "CONFLICT_BLOCK"
+            self.strategy.last_engine_status = {
+                "selected": None, "arbitration": self.last_arbitration,
+                "smc": smc_side, "ma_cross": ma_side,
+                "blocked": f"Direction conflict: SMC_ICT={smc_side} MA_CROSS={ma_side}",
+            }
+            return None
+
+        selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
+        self.last_arbitration = "CONFLUENCE_SMC_LIMIT"
 
         self.last_selected = engine
         self.strategy.last_engine_status = {"selected": engine, "order_type": order_type,
