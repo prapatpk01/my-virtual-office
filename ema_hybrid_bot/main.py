@@ -87,7 +87,7 @@ def _v25_runtime_text(text: str) -> str:
     cleaned = []
     for line in text.splitlines():
         plain = line.replace("`", "").strip()
-        # Legacy inherited HMA line; V2.6 uses 1H bias, 5M entry and 15M quality context.
+        # Legacy inherited HMA line; V2.6 uses 1H bias, 15M entry and 1H context.
         if plain.startswith("4H ") and "1H Q" in plain:
             continue
         cleaned.append(line)
@@ -456,52 +456,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         st["pending"]=None; self._save_state()
         await self.tg.send_text(f"🟢 *{symbol.split('/')[0]} SMC_ICT LIMIT FILLED* `{fill:.8g}`\nSL `{pending['sl']:.8g}` | TP1 `{tp1:.8g}` | TP2 `{pending['tp']:.8g}`")
 
-    async def _entry_frames(self, symbol: str):
-        """Observe closed-candle strategy-library signals without affecting live entries."""
-        frames = await super()._entry_frames(symbol)
-        try:
-            from strategy_library import StrategyLibrary
-            import json
-            import os
-            df15, _df15_alias, df1h, _df1h_alias = frames
-            if not hasattr(self, "_strategy_library"):
-                self._strategy_library = StrategyLibrary()
-                self._strategy_library_last_bar = {}
-                self._strategy_library_pending = {}
-                self._strategy_library_path = os.path.join(self.cfg.state_dir, "strategy_library_paper.jsonl")
-            if df5 is None or len(df5) < 50:
-                return frames
-            bar_key = df5.index[-1].isoformat() if hasattr(df5.index[-1], "isoformat") else str(df5.index[-1])
-            if self._strategy_library_last_bar.get(symbol) == bar_key:
-                return frames
-            self._strategy_library_last_bar[symbol] = bar_key
-            price = float(df5.close.iloc[-1])
-            pending = self._strategy_library_pending.setdefault(symbol, [])
-            for item in list(pending):
-                item["_remaining"] = int(item.get("_remaining", 12)) - 1
-                if item["_remaining"] <= 0:
-                    direction = 1.0 if item["direction"] == "LONG" else -1.0
-                    item["forward_return_pct"] = direction * (price / item["price"] - 1.0) * 100.0
-                    item["forward_bars"] = 12
-                    item["outcome"] = "UP" if item["forward_return_pct"] > 0 else "DOWN" if item["forward_return_pct"] < 0 else "FLAT"
-                    item.pop("_remaining", None)
-                    os.makedirs(self.cfg.state_dir, exist_ok=True)
-                    with open(self._strategy_library_path, "a", encoding="utf-8") as f:
-                        f.write(json.dumps({"type": "outcome", **item}, separators=(",", ":")) + chr(10))
-                    pending.remove(item)
-            signals = self._strategy_library.evaluate(symbol, df5, df15, df1h)
-            for signal in signals:
-                row = signal.to_dict()
-                row["_remaining"] = 12
-                pending.append(row)
-                os.makedirs(self.cfg.state_dir, exist_ok=True)
-                with open(self._strategy_library_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"type": "signal", **signal.to_dict()}, separators=(",", ":")) + chr(10))
-                _LOG.info("[STRATEGY LIBRARY PAPER] %s %s %s confidence=%.1f data=%s",
-                          symbol, signal.strategy_id, signal.direction, signal.confidence, signal.data_quality)
-        except Exception as exc:
-            _LOG.warning("[%s] strategy library paper observer unavailable: %s", symbol, exc)
-        return frames
+    # Strategy-library shadow engine removed; only SMC_ICT and MA_CROSS are active.
 
     def _install_client_await_compat(self) -> None:
         """Wrap legacy sync helpers so awaited EMA lifecycle code is safe."""
