@@ -231,12 +231,16 @@ class MultiEngineRouter:
         if smc_direction == "NEUTRAL" or ma_direction == "NEUTRAL":
             directional = smc_direction if smc_direction != "NEUTRAL" else ma_direction
             anchor_engine = "SMC_ICT" if smc_direction != "NEUTRAL" else "MA_CROSS"
+            # Engine signals can be one-bar events. Preserve an existing pending
+            # direction even if its originating engine returns NEUTRAL next bar.
+            if directional == "NEUTRAL" and pending is not None:
+                directional = pending.get("direction", "NEUTRAL")
+                anchor_engine = pending.get("anchor_engine", "PENDING")
             if directional == "NEUTRAL":
-                self.pending_consensus.pop(symbol, None)
                 self.last_arbitration = "NEUTRAL_BOTH"
                 status.update({
                     "arbitration": self.last_arbitration,
-                    "blocked": "Both engines NEUTRAL; waiting for a fresh directional setup",
+                    "blocked": "Both engines NEUTRAL; no pending directional setup",
                     "confirmation_bars": 0,
                 })
                 self.strategy.last_engine_status = status
