@@ -191,44 +191,48 @@ class MultiEngineRouter:
         return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text} || ARBITRATION={self.last_arbitration}"
 
     def generate(self, h1, m15):
+        """MA_CROSS is the sole entry trigger; SMC_ICT is directional context only."""
         self.last_selected = None
         self.last_arbitration = "WAIT"
         self.strategy.last_engine_status = {"selected": None, "arbitration": "WAIT"}
+
         smc_plan = self.smc.build(h1, m15)
-        smc_sig = None
+        smc_direction = "NEUTRAL"
         smc_guard = None
-        if smc_plan:
-            poi_age_limit = max(1, int(os.getenv("SMC_MAX_POI_AGE_BARS", "24")))
-            entry_distance_limit = max(0.1, float(os.getenv("SMC_MAX_ENTRY_DISTANCE_ATR", "1.5")))
-            poi_age = int(smc_plan.poi_age_bars)
-            entry_distance_atr = abs(float(m15.close.iloc[-1]) - float(smc_plan.entry)) / float(smc_plan.atr)
-            if poi_age > poi_age_limit:
-                smc_guard = f"SMC_STALE_POI age={poi_age}>{poi_age_limit} bars"
-            elif entry_distance_atr > entry_distance_limit:
-                smc_guard = f"SMC_ENTRY_TOO_FAR distance={entry_distance_atr:.2f}>{entry_distance_limit:.2f} ATR"
-            else:
-                smc_sig = self._signal(smc_plan.side, smc_plan.entry, smc_plan.stop, smc_plan.target,
-                    "SMC_ICT", smc_plan.atr,
-                    f"{smc_plan.reason}|POI_AGE={poi_age}|ENTRY_DISTANCE={entry_distance_atr:.2f}ATR|POI={smc_plan.poi}|BIAS={smc_plan.bias}", m15)
+        if smc_plan is not None:
+            raw_smc_side = str(getattr(getattr(smc_plan, "side", None), "value",
+                                       getattr(smc_plan, "side", ""))).strip().lower()
+            if raw_smc_side in ("long", "buy") or raw_smc_side.endswith((".long", ".buy")):
+                smc_direction = "LONG"
+            elif raw_smc_side in ("short", "sell") or raw_smc_side.endswith((".short", ".sell")):
+                smc_direction = "SHORT"
+
+            # Keep SMC freshness diagnostics, but do not require an executable SMC LIMIT.
+            try:
+                poi_age_limit = max(1, int(os.getenv("SMC_MAX_POI_AGE_BARS", "24")))
+                entry_distance_limit = max(0.1, float(os.getenv("SMC_MAX_ENTRY_DISTANCE_ATR", "1.5")))
+                poi_age = int(smc_plan.poi_age_bars)
+                atr = float(smc_plan.atr)
+                entry_distance_atr = abs(float(m15.close.iloc[-1]) - float(smc_plan.entry)) / atr if atr > 0 else float("inf")
+                if poi_age > poi_age_limit:
+                    smc_guard = f"SMC_CONTEXT_STALE age={poi_age}>{poi_age_limit} bars"
+                elif entry_distance_atr > entry_distance_limit:
+                    smc_guard = f"SMC_CONTEXT_EXTENDED distance={entry_distance_atr:.2f}>{entry_distance_limit:.2f} ATR"
+            except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+                smc_guard = "SMC_CONTEXT_DIAGNOSTIC_UNAVAILABLE"
+
         ma_sig = self._ma(m15, h1)
+        ma_direction = "NEUTRAL"
+        if ma_sig is not None:
+            raw_ma_side = str(getattr(getattr(ma_sig, "side", None), "value",
+                                      getattr(ma_sig, "side", ""))).strip().lower()
+            if raw_ma_side in ("long", "buy") or raw_ma_side.endswith((".long", ".buy")):
+                ma_direction = "LONG"
+            elif raw_ma_side in ("short", "sell") or raw_ma_side.endswith((".short", ".sell")):
+                ma_direction = "SHORT"
 
-        # Three-state consensus with a 1-4 closed 15M-bar confirmation window.
-        def _direction(signal):
-            if signal is None:
-                return "NEUTRAL"
-            raw = str(getattr(getattr(signal, "side", None), "value", getattr(signal, "side", ""))).strip().lower()
-            if raw in ("long", "buy") or raw.endswith(".long") or raw.endswith(".buy"):
-                return "LONG"
-            if raw in ("short", "sell") or raw.endswith(".short") or raw.endswith(".sell"):
-                return "SHORT"
-            return "NEUTRAL"
-
-        smc_direction = _direction(smc_sig)
-        ma_direction = _direction(ma_sig)
         symbol = str(getattr(self.strategy, "symbol", getattr(self.strategy, "current_symbol", "DEFAULT")))
         bar_key = str(m15.index[-1]) if m15 is not None and len(m15) else "NO_BAR"
-        pending = self.pending_consensus.get(symbol)
-
         status = {
             "selected": None,
             "smc": smc_direction,
@@ -238,126 +242,37 @@ class MultiEngineRouter:
             "bar": bar_key,
         }
 
-        # Opposing fresh directions always cancel any pending confirmation.
-        if {smc_direction, ma_direction} == {"LONG", "SHORT"}:
-            self.pending_consensus.pop(symbol, None)
+        # A clear SMC direction opposite to the MA trigger remains a hard safety veto.
+        if smc_direction in ("LONG", "SHORT") and ma_direction in ("LONG", "SHORT") and smc_direction != ma_direction:
             self.last_arbitration = "CONFLICT_BLOCK"
             status.update({
                 "arbitration": self.last_arbitration,
-                "blocked": f"Direction conflict: SMC_ICT={smc_direction} MA_CROSS={ma_direction}",
+                "blocked": f"SMC context opposes MA trigger: SMC_ICT={smc_direction} MA_CROSS={ma_direction}",
             })
             self.strategy.last_engine_status = status
             return None
 
-        # If one engine is neutral, retain the directional engine as the anchor
-        # and wait for the neutral engine to confirm on a later closed 15M bar.
-        if smc_direction == "NEUTRAL" or ma_direction == "NEUTRAL":
-            directional = smc_direction if smc_direction != "NEUTRAL" else ma_direction
-            anchor_engine = "SMC_ICT" if smc_direction != "NEUTRAL" else "MA_CROSS"
-            # Engine signals can be one-bar events. Preserve an existing pending
-            # direction even if its originating engine returns NEUTRAL next bar.
-            if directional == "NEUTRAL" and pending is not None:
-                directional = pending.get("direction", "NEUTRAL")
-                anchor_engine = pending.get("anchor_engine", "PENDING")
-            if directional == "NEUTRAL":
-                self.last_arbitration = "NEUTRAL_BOTH"
-                status.update({
-                    "arbitration": self.last_arbitration,
-                    "blocked": "Both engines NEUTRAL; no pending directional setup",
-                    "confirmation_bars": 0,
-                })
-                self.strategy.last_engine_status = status
-                return None
-
-            if pending is None or pending.get("direction") != directional:
-                pending = {
-                    "direction": directional,
-                    "anchor_engine": anchor_engine,
-                    "start_bar": bar_key,
-                    "age": 0,
-                }
-                self.pending_consensus[symbol] = pending
-            elif bar_key != pending.get("last_bar", pending.get("start_bar")):
-                try:
-                    start_pos = m15.index.get_loc(pd.Timestamp(pending["start_bar"]))
-                    current_pos = len(m15.index) - 1
-                    pending["age"] = max(0, current_pos - int(start_pos))
-                except Exception:
-                    pending["age"] = int(pending.get("age", 0)) + 1
-            pending["last_bar"] = bar_key
-
-            max_wait = max(1, min(4, int(os.getenv("NEUTRAL_CONFIRM_BARS", "4"))))
-            age = int(pending.get("age", 0))
-            if age >= max_wait:
-                self.pending_consensus.pop(symbol, None)
-                self.last_arbitration = "NEUTRAL_TIMEOUT"
-                status.update({
-                    "arbitration": self.last_arbitration,
-                    "blocked": f"Neutral confirmation expired after {age} closed 15M bars",
-                    "confirmation_bars": age,
-                    "confirmation_window": max_wait,
-                })
-            else:
-                self.last_arbitration = "NEUTRAL_WAIT_CONFIRMATION"
-                status.update({
-                    "arbitration": self.last_arbitration,
-                    "blocked": f"Waiting for {pending.get('anchor_engine')} bias confirmation; {age}/{max_wait} bars elapsed",
-                    "pending_direction": directional,
-                    "pending_engine": pending.get("anchor_engine"),
-                    "confirmation_bars": age,
-                    "confirmation_window": max_wait,
-                })
-            self.strategy.last_engine_status = status
-            return None
-
-        # Both engines now have fresh, matching directions. If there was a
-        # pending setup, ensure it is still within the confirmation window.
-        if smc_direction == ma_direction:
-            if pending is not None:
-                try:
-                    start_pos = m15.index.get_loc(pd.Timestamp(pending["start_bar"]))
-                    age = max(0, len(m15.index) - 1 - int(start_pos))
-                except Exception:
-                    age = int(pending.get("age", 0))
-                max_wait = max(1, min(4, int(os.getenv("NEUTRAL_CONFIRM_BARS", "4"))))
-                if pending.get("direction") != smc_direction or age > max_wait:
-                    self.pending_consensus.pop(symbol, None)
-                    self.last_arbitration = "NEUTRAL_TIMEOUT"
-                    status.update({
-                        "arbitration": self.last_arbitration,
-                        "blocked": "Pending setup expired or direction changed before dual confirmation",
-                        "confirmation_bars": age,
-                        "confirmation_window": max_wait,
-                    })
-                    self.strategy.last_engine_status = status
-                    return None
-
-            # SMC_ICT must provide a current executable LIMIT setup; never submit
-            # a stale cached entry from the first neutral bar.
-            if smc_sig is None:
-                self.last_arbitration = "CONFIRMATION_NO_FRESH_SMC_LIMIT"
-                status.update({
-                    "arbitration": self.last_arbitration,
-                    "blocked": "Both engines agree, but no fresh SMC_ICT LIMIT setup is available",
-                })
-                self.strategy.last_engine_status = status
-                return None
-
-            self.pending_consensus.pop(symbol, None)
-            selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
-            self.last_arbitration = "CONFLUENCE_SMC_LIMIT"
+        # MA_CROSS creates the order. SMC confirms context when directional,
+        # but a neutral/missing SMC setup no longer forces a WAIT state.
+        if ma_sig is None:
+            self.last_arbitration = "SMC_CONTEXT_ONLY_WAIT_MA_TRIGGER" if smc_direction != "NEUTRAL" else "NO_ENTRY_SIGNAL"
             status.update({
-                "selected": engine,
-                "order_type": order_type,
                 "arbitration": self.last_arbitration,
-                "direction": smc_direction,
-                "confirmation_bars": age if pending is not None else 0,
+                "blocked": "SMC is context only; waiting for MA_CROSS entry trigger",
             })
             self.strategy.last_engine_status = status
-            self.last_selected = engine
-            return selected
+            return None
 
-        self.last_arbitration = "WAIT"
-        status["arbitration"] = self.last_arbitration
+        self.pending_consensus.pop(symbol, None)
+        self.last_selected = "MA_CROSS"
+        self.last_arbitration = "MA_TRIGGER_SMC_CONFIRMED" if smc_direction == ma_direction else "MA_TRIGGER_SMC_NEUTRAL"
+        status.update({
+            "selected": "MA_CROSS",
+            "order_type": "MARKET",
+            "arbitration": self.last_arbitration,
+            "direction": ma_direction,
+            "entry_source": "MA_CROSS",
+            "smc_context": smc_direction,
+        })
         self.strategy.last_engine_status = status
-        return None
+        return ma_sig
