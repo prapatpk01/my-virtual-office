@@ -385,7 +385,10 @@ class SignalState:
         for f in fired_r:
             s = f.get("strategy") or "unknown"
             if s not in data:
-                data[s] = {"signals": 0, "wins": 0, "losses": 0}
+                data[s] = {"signals": 0, "wins": 0, "losses": 0,
+                          "net_pnl": 0.0, "total_r": 0.0,
+                          "gross_win": 0.0, "gross_loss": 0.0,
+                          "win_r": [], "loss_r": []}
             data[s]["signals"] += 1
         for o in outcomes_r:
             s = o.get("strategy") or "unknown"
