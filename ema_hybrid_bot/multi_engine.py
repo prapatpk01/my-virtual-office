@@ -11,6 +11,7 @@ class MultiEngineRouter:
         self.last_cross = {}
         self.last_selected = None
         self.last_arbitration = "WAIT"
+        self.last_ma_diagnostic = {"state": "WARMUP", "reason": "Not evaluated"}
         self.pending_consensus = {}
         self.last_pending_bar = {}
         from smc_ict import SMCICTPlanner
@@ -83,6 +84,7 @@ class MultiEngineRouter:
     def _ma(self, m15, h1):
         """15M directional alignment (EMA/HMA/WMA); 1H RSI/RSI-SMA, ADX and CHOP quality gate."""
         if not self._valid(m15) or not self._valid(h1):
+            self.last_ma_diagnostic = {"state": "DATA_NOT_READY", "reason": "Insufficient or invalid 15M/1H candles"}
             return None
         c = m15.close.astype(float)
         e5, e9 = self._ema(c, 5), self._ema(c, 9)
@@ -95,25 +97,42 @@ class MultiEngineRouter:
 
         rsi = self._rsi(h1.close.astype(float), 14)
         rsi_sma = rsi.rolling(14, min_periods=14).mean()
-        adx, _, _, chop, _ = self._adx_chop(h1, 14)
-        quality_long = ((rsi > rsi_sma) & (adx > 20) & (chop < 58))
-        quality_short = ((rsi < rsi_sma) & (adx > 20) & (chop < 58))
-        ql = quality_long.reindex(m15.index, method="ffill").fillna(False)
-        qs = quality_short.reindex(m15.index, method="ffill").fillna(False)
-        long_ok, short_ok = long_stack & ql, short_stack & qs
-        side = "long" if bool(long_ok.iloc[-1]) else "short" if bool(short_ok.iloc[-1]) else None
-        if side is None:
+        adx, pdi, mdi, chop, _ = self._adx_chop(h1, 14)
+        vals = [e5.iloc[-1],e9.iloc[-1],h16.iloc[-1],h32.iloc[-1],w10.iloc[-1],w20.iloc[-1],
+                rsi.iloc[-1],rsi_sma.iloc[-1],adx.iloc[-1],pdi.iloc[-1],mdi.iloc[-1],chop.iloc[-1]]
+        if not all(pd.notna(v) for v in vals):
+            self.last_ma_diagnostic = {"state": "DATA_NOT_READY", "reason": "Indicator warmup or invalid 1H values"}
             return None
 
-        vals = [e5.iloc[-1],e9.iloc[-1],h16.iloc[-1],h32.iloc[-1],w10.iloc[-1],w20.iloc[-1],
-                rsi.iloc[-1],rsi_sma.iloc[-1],adx.iloc[-1],chop.iloc[-1]]
-        if not all(pd.notna(v) for v in vals):
+        long_aligned, short_aligned = bool(long_stack.iloc[-1]), bool(short_stack.iloc[-1])
+        if not long_aligned and not short_aligned:
+            self.last_ma_diagnostic = {"state": "ALIGNMENT_WAIT", "reason": "15M EMA/HMA/WMA are not aligned 3/3"}
             return None
+
+        rsi_now, rsi_avg = float(rsi.iloc[-1]), float(rsi_sma.iloc[-1])
+        adx_now, pdi_now, mdi_now, chop_now = float(adx.iloc[-1]), float(pdi.iloc[-1]), float(mdi.iloc[-1]), float(chop.iloc[-1])
+        side = "long" if long_aligned else "short"
+        if side == "long":
+            checks = {"RSI_ABOVE_SMA": rsi_now > rsi_avg, "ADX_ABOVE_20": adx_now > 20,
+                      "CHOP_BELOW_58": chop_now < 58, "+DI_ABOVE_-DI": pdi_now > mdi_now}
+        else:
+            checks = {"RSI_BELOW_SMA": rsi_now < rsi_avg, "ADX_ABOVE_20": adx_now > 20,
+                      "CHOP_BELOW_58": chop_now < 58, "-DI_ABOVE_+DI": mdi_now > pdi_now}
+        failed = [name for name, passed in checks.items() if not passed]
+        if failed:
+            self.last_ma_diagnostic = {"state": "QUALITY_FAIL", "direction": side.upper(),
+                "reason": "1H quality gate failed: " + ", ".join(failed), "rsi": rsi_now,
+                "rsi_sma": rsi_avg, "adx": adx_now, "pdi": pdi_now, "mdi": mdi_now, "chop": chop_now}
+            return None
+
+        self.last_ma_diagnostic = {"state": "PASS", "direction": side.upper(),
+            "reason": "15M alignment 3/3 + 1H quality gate passed", "rsi": rsi_now,
+            "rsi_sma": rsi_avg, "adx": adx_now, "pdi": pdi_now, "mdi": mdi_now, "chop": chop_now}
         reason = (
             f"MA_DIRECTIONAL_ALIGNMENT_15M|EMA5/9={e5.iloc[-1]:.6g}/{e9.iloc[-1]:.6g}|"
             f"HMA16/32={h16.iloc[-1]:.6g}/{h32.iloc[-1]:.6g}|WMA10/20={w10.iloc[-1]:.6g}/{w20.iloc[-1]:.6g}|"
-            f"ALIGNMENT=3/3|QUALITY_1H|RSI14/SMA14={rsi.iloc[-1]:.1f}/{rsi_sma.iloc[-1]:.1f}|"
-            f"ADX14={adx.iloc[-1]:.1f}>20|CHOP14={chop.iloc[-1]:.1f}<58|CLOSED"
+            f"ALIGNMENT=3/3|QUALITY_1H|RSI14/SMA14={rsi_now:.1f}/{rsi_avg:.1f}|"
+            f"ADX14={adx_now:.1f}>20|+DI/-DI={pdi_now:.1f}/{mdi_now:.1f}|CHOP14={chop_now:.1f}<58|CLOSED"
         )
         return self._structural_signal(m15, side, reason)
 
@@ -155,19 +174,18 @@ class MultiEngineRouter:
                 w10,w20 = self._wma(c,10),self._wma(c,20)
                 rsi = self._rsi(h1.close.astype(float),14)
                 rs = rsi.rolling(14,min_periods=14).mean()
-                adx,_,_,chop,_ = self._adx_chop(h1,14)
+                adx,pdi,mdi,chop,_ = self._adx_chop(h1,14)
                 long_stack = e5.iloc[-1]>e9.iloc[-1] and h16.iloc[-1]>h32.iloc[-1] and w10.iloc[-1]>w20.iloc[-1]
                 short_stack = e5.iloc[-1]<e9.iloc[-1] and h16.iloc[-1]<h32.iloc[-1] and w10.iloc[-1]<w20.iloc[-1]
-                good = pd.notna(rsi.iloc[-1]) and pd.notna(rs.iloc[-1]) and pd.notna(adx.iloc[-1]) and pd.notna(chop.iloc[-1])
-                long_quality = good and rsi.iloc[-1]>rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58
-                short_quality = good and rsi.iloc[-1]<rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58
-                state = "LONG ALIGNED 3/3" if long_stack and long_quality else (
-                    "SHORT ALIGNED 3/3" if short_stack and short_quality else "WAIT ALIGNMENT/QUALITY"
-                )
+                good = all(pd.notna(v) for v in [rsi.iloc[-1],rs.iloc[-1],adx.iloc[-1],pdi.iloc[-1],mdi.iloc[-1],chop.iloc[-1]])
+                lq = good and rsi.iloc[-1]>rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58 and pdi.iloc[-1]>mdi.iloc[-1]
+                sq = good and rsi.iloc[-1]<rs.iloc[-1] and adx.iloc[-1]>20 and chop.iloc[-1]<58 and mdi.iloc[-1]>pdi.iloc[-1]
+                state = "ALIGNMENT_WAIT" if not (long_stack or short_stack) else "LONG PASS (DI+)" if long_stack and lq else "SHORT PASS (DI-)" if short_stack and sq else "QUALITY_FAIL"
                 ma_text = (f"ENTRY=15M DIRECTIONAL ALIGNMENT | EMA5/9={e5.iloc[-1]:.6g}/{e9.iloc[-1]:.6g} "
                     f"HMA16/32={h16.iloc[-1]:.6g}/{h32.iloc[-1]:.6g} WMA10/20={w10.iloc[-1]:.6g}/{w20.iloc[-1]:.6g} | "
-                    f"ALIGN L/S={int(long_stack)}/{int(short_stack)} (3/3 required; no fresh cross needed) | "
-                    f"1H RSI/SMA={rsi.iloc[-1]:.1f}/{rs.iloc[-1]:.1f} ADX={adx.iloc[-1]:.1f} CHOP={chop.iloc[-1]:.1f} | {state}")
+                    f"ALIGN L/S={int(long_stack)}/{int(short_stack)} (3/3) | "
+                    f"1H RSI/SMA={rsi.iloc[-1]:.1f}/{rs.iloc[-1]:.1f} ADX={adx.iloc[-1]:.1f} "
+                    f"+DI/-DI={pdi.iloc[-1]:.1f}/{mdi.iloc[-1]:.1f} CHOP={chop.iloc[-1]:.1f} | {state}")
         except Exception as exc:
             ma_text = f"MA_CROSS DIAGNOSTIC ERROR ({str(exc)[:80]})"
         return f"[SMC_ICT] {smc_text} || [MA_CROSS] {ma_text} || ARBITRATION={self.last_arbitration}"
@@ -178,10 +196,20 @@ class MultiEngineRouter:
         self.strategy.last_engine_status = {"selected": None, "arbitration": "WAIT"}
         smc_plan = self.smc.build(h1, m15)
         smc_sig = None
+        smc_guard = None
         if smc_plan:
-            smc_sig = self._signal(smc_plan.side, smc_plan.entry, smc_plan.stop, smc_plan.target,
-                "SMC_ICT", smc_plan.atr,
-                f"{smc_plan.reason}|POI={smc_plan.poi}|BIAS={smc_plan.bias}", m15)
+            poi_age_limit = max(1, int(os.getenv("SMC_MAX_POI_AGE_BARS", "24")))
+            entry_distance_limit = max(0.1, float(os.getenv("SMC_MAX_ENTRY_DISTANCE_ATR", "1.5")))
+            poi_age = int(smc_plan.poi_age_bars)
+            entry_distance_atr = abs(float(m15.close.iloc[-1]) - float(smc_plan.entry)) / float(smc_plan.atr)
+            if poi_age > poi_age_limit:
+                smc_guard = f"SMC_STALE_POI age={poi_age}>{poi_age_limit} bars"
+            elif entry_distance_atr > entry_distance_limit:
+                smc_guard = f"SMC_ENTRY_TOO_FAR distance={entry_distance_atr:.2f}>{entry_distance_limit:.2f} ATR"
+            else:
+                smc_sig = self._signal(smc_plan.side, smc_plan.entry, smc_plan.stop, smc_plan.target,
+                    "SMC_ICT", smc_plan.atr,
+                    f"{smc_plan.reason}|POI_AGE={poi_age}|ENTRY_DISTANCE={entry_distance_atr:.2f}ATR|POI={smc_plan.poi}|BIAS={smc_plan.bias}", m15)
         ma_sig = self._ma(m15, h1)
 
         # Three-state consensus with a 1-4 closed 15M-bar confirmation window.
@@ -205,6 +233,8 @@ class MultiEngineRouter:
             "selected": None,
             "smc": smc_direction,
             "ma_cross": ma_direction,
+            "ma_diagnostic": dict(self.last_ma_diagnostic),
+            "smc_guard": smc_guard,
             "bar": bar_key,
         }
 
