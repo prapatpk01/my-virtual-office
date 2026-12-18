@@ -182,8 +182,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     def __init__(self):
         super().__init__()
-        # Keep the SMC_ICT + MA_CROSS router created by main_core.Bot.
-        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | SMC_ICT + MA_CROSS | ONLY SMC_ICT + MA_CROSS")
+        # Keep the MA_CROSS-entry / SMC_ICT-context router created by main_core.Bot.
+        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | MA_CROSS MARKET ENTRY + SMC_ICT CONTEXT")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }
@@ -713,7 +713,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | active=SMC_ICT,MA_CROSS | only=SMC_ICT,MA_CROSS")
+        _LOG.info("[EMA HYBRID ROUTER] startup | entry=MA_CROSS_MARKET | context=SMC_ICT")
         return await super().start()
 
 
