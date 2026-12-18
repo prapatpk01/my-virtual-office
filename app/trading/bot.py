@@ -1831,27 +1831,84 @@ class TradingBot:
             result = build_adaptive_stats(
                 okx_positions, list(getattr(self._sig, "_outcomes", [])),
                 open_positions_detail, balance, since)
-            # Keep exchange performance and the local $1,000 journal model
-            # explicitly separate: they use different accounting sources.
+            # LIVE account overview and realized PnL come only from OKX.
+            # Strategy attribution remains explicitly journal-derived.
             journal = self._sig.summary()
-            result["journal_model"] = {
-                "start_balance": journal.get("start_balance"),
-                "balance": journal.get("paper_balance"),
-                "net_pnl": journal.get("total_pnl_usd"),
-                "return_pct": journal.get("return_pct"),
-                "trades": journal.get("trades", 0),
-            }
+            result["mode"] = "LIVE"
+            result["open_positions"] = len(open_positions_detail)
+            result["unrealized_pnl"] = (
+                round(sum(float(p.get("unrealized_pnl", 0) or 0) for p in open_positions_detail), 2)
+                if open_positions_detail and all(p.get("unrealized_pnl") is not None for p in open_positions_detail)
+                else None)
+            result["net_pnl"] = result.get("net_pnl", 0.0)
+            result["return_pct"] = None
+            result["total_r"] = None
+            result["avg_r"] = None
+            result["avg_win_r"] = None
+            result["avg_loss_r"] = None
+            result["profit_factor"] = None
+            result["streak_label"] = "N/A"
+            result["signals_fired"] = len(getattr(self._sig, "_fired", []))
+            result["signals_per_day"] = self._sig.signals_per_day()
+            result["pending"] = len(getattr(self._sig, "_pending", []))
             result["strategy_breakdown_7d"] = self._sig.strategy_stats(days=7)
-            result["signals_7d"] = sum(
-                int(v.get("signals", 0) or 0)
-                for v in result["strategy_breakdown_7d"].values())
+            result["last5"] = result.get("last5", [])
             return result
 
-        # Fallback — internal record + real balance, tagged so the renderer knows.
+        # PAPER (or unavailable exchange history): use the local journal as
+        # the single source of truth for both balance and realized performance.
         s = self._sig.summary()
-        s["source"] = "internal"
-        s["balance"] = balance
-        s["open_positions"] = len(open_positions_detail) if open_positions_detail else len(self.risk.get_positions())
+        outcomes = list(getattr(self._sig, "_outcomes", []))
+        strategies_7d = self._sig.strategy_stats(days=7)
+        by_symbol = {}
+        for outcome in outcomes:
+            symbol = str(outcome.get("symbol", "UNKNOWN")).split("/")[0].split("-")[0].upper()
+            d = by_symbol.setdefault(symbol, {"trades": 0, "wins": 0, "net": 0.0, "total_r": 0.0})
+            pnl = float(outcome.get("pnl_usd", 0.0) or 0.0)
+            d["trades"] += 1
+            d["wins"] += int(pnl > 0)
+            d["net"] += pnl
+            d["total_r"] += float(outcome.get("pnl_r", 0.0) or 0.0)
+        for d in by_symbol.values():
+            d["win_rate"] = round(d["wins"] / d["trades"] * 100, 1) if d["trades"] else None
+            d["net"] = round(d["net"], 2)
+            d["total_r"] = round(d["total_r"], 2)
+
+        recent = []
+        for outcome in reversed(outcomes[-5:]):
+            recent.append({
+                "short": str(outcome.get("symbol", "")).split("/")[0].split("-")[0].upper(),
+                "side": outcome.get("side", ""),
+                "net": float(outcome.get("pnl_usd", 0.0) or 0.0),
+                "pnl_r": float(outcome.get("pnl_r", 0.0) or 0.0),
+                "age_s": max(0, int(time.time() - float(outcome.get("ts", 0) or 0) / 1000)),
+            })
+
+        trades = int(s.get("trades", 0) or 0)
+        wins = int(s.get("wins", 0) or 0)
+        losses = int(s.get("losses", 0) or 0)
+        r_total = float(s.get("total_r", 0.0) or 0.0)
+        s.update({
+            "source": "internal",
+            "mode": "PAPER" if self.connector.paper else "LIVE",
+            "balance": s.get("paper_balance") if self.connector.paper else balance,
+            "open_positions": len(self.risk.get_positions()),
+            "unrealized_pnl": None,
+            "net_pnl": float(s.get("total_pnl_usd", 0.0) or 0.0),
+            "avg_r": round(r_total / trades, 2) if trades else None,
+            "avg_win_r": (
+                round(sum(float(o.get("pnl_r", 0) or 0) for o in outcomes if float(o.get("pnl_usd", 0) or 0) > 0) / wins, 2)
+                if wins else None),
+            "avg_loss_r": (
+                round(sum(float(o.get("pnl_r", 0) or 0) for o in outcomes if float(o.get("pnl_usd", 0) or 0) <= 0) / losses, 2)
+                if losses else None),
+            "streak_label": (("W" + str(s.get("streak", 0))) if (s.get("streak", 0) or 0) > 0
+                             else ("L" + str(abs(s.get("streak", 0)))) if (s.get("streak", 0) or 0) < 0 else "—"),
+            "signals_fired": s.get("total_signals", 0),
+            "strategy_breakdown_7d": strategies_7d,
+            "per_symbol": by_symbol,
+            "last5": recent,
+        })
         return s
 
     def get_learning_insights(self, days: int = 30) -> dict:
