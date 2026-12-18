@@ -90,7 +90,7 @@ class Config:
     poll_interval_sec: int = 30
     # Diagnostic status/view log cadence; execution and position management
     # continue on the existing poll loop, independently of this interval.
-    status_log_interval_sec: int = field(default_factory=lambda: _env_int("STATUS_LOG_INTERVAL_SEC", 300))
+    status_log_interval_sec: int = field(default_factory=lambda: _env_int("STATUS_LOG_INTERVAL_SEC", 900))
     state_dir: str = field(default_factory=lambda: os.environ.get("STATE_DIR", "state"))
     stats_since_date: str = field(default_factory=lambda: os.environ.get("STATS_SINCE_DATE", "2026-07-30"))
 
