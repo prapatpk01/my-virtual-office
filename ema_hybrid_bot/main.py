@@ -256,7 +256,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         direction = str(engine_status.get("pending_direction") or "").upper()
         if direction not in {"LONG", "SHORT"}:
             if arbitration == "CONFLICT_BLOCK":
-                direction = "WATCH"
+                smc_side = str(engine_status.get("smc") or "").upper()
+                ma_side = str(engine_status.get("ma_cross") or "").upper()
+                direction = smc_side if smc_side in {"LONG", "SHORT"} else ma_side
+                if direction not in {"LONG", "SHORT"}:
+                    direction = "WATCH"
             else:
                 return
         bar_key = str(engine_status.get("bar") or (df15.index[-1] if len(df15) else ""))
