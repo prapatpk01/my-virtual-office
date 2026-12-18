@@ -229,6 +229,86 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid engine diagnostics error: {str(exc)[:140]}"
 
+    def _pretrade_watch_levels(self, df15, direction: str, price: float):
+        """Indicative chart levels only; these are not executable orders."""
+        try:
+            high = df15["high"].astype(float)
+            low = df15["low"].astype(float)
+            close = df15["close"].astype(float)
+            prev = close.shift(1)
+            tr = (high - low).combine((high - prev).abs(), max).combine((low - prev).abs(), max)
+            atr = float(tr.tail(14).mean())
+            if not (atr > 0 and price > 0):
+                return price, price, price, price
+            risk = atr * 1.5
+            sl = price - risk if direction == "long" else price + risk
+            tp1 = price + 1.22 * risk if direction == "long" else price - 1.22 * risk
+            tp2 = price + 1.68 * risk if direction == "long" else price - 1.68 * risk
+            return price, sl, tp1, tp2
+        except Exception:
+            return price, price, price, price
+
+    async def _send_pretrade_watch_alert(self, symbol: str, st: dict, df15, engine_status: dict):
+        """Send one chart-backed Telegram alert per closed 15M bar while consensus is pending."""
+        arbitration = str(engine_status.get("arbitration") or "")
+        if arbitration not in {"NEUTRAL_WAIT_CONFIRMATION", "CONFLICT_BLOCK"}:
+            return
+        direction = str(engine_status.get("pending_direction") or "").upper()
+        if direction not in {"LONG", "SHORT"}:
+            if arbitration == "CONFLICT_BLOCK":
+                direction = "WATCH"
+            else:
+                return
+        bar_key = str(engine_status.get("bar") or (df15.index[-1] if len(df15) else ""))
+        alert_key = f"{arbitration}|{direction}|{bar_key}"
+        if st.get("last_pretrade_alert_key") == alert_key:
+            return
+        st["last_pretrade_alert_key"] = alert_key
+        self._save_state()
+        ticker = await self.client.fetch_ticker(symbol)
+        market_px = float((ticker or {}).get("last") or (df15["close"].iloc[-1] if len(df15) else 0.0))
+        if market_px <= 0:
+            return
+        side = direction.lower() if direction in {"LONG", "SHORT"} else "long"
+        entry, sl, tp1, tp2 = self._pretrade_watch_levels(df15, side, market_px)
+        smc = str(engine_status.get("smc") or "NEUTRAL")
+        ma = str(engine_status.get("ma_cross") or "NEUTRAL")
+        elapsed = int(engine_status.get("confirmation_bars") or 0)
+        window = int(engine_status.get("confirmation_window") or 4)
+        remaining = max(0, window - elapsed)
+        if arbitration == "NEUTRAL_WAIT_CONFIRMATION":
+            state = "WAIT CONFIRMATION"
+            status_line = f"รอยืนยัน: {elapsed}/{window} แท่ง 15M | เหลือ {remaining} แท่ง"
+        else:
+            state = "WATCH"
+            status_line = "สัญญาณขัดแย้งกัน — เฝ้าดูเท่านั้น ยังไม่อนุญาตให้เข้าเทรด"
+        caption = (
+            f"👀 *EMA HYBRID — {state}*\n"
+            f"*{symbol.split('/')[0]} {direction}* | Price `{market_px:.8g}`\n"
+            f"Status: {status_line}\n"
+            f"SMC_ICT: `{smc}` | MA_CROSS: `{ma}`\n"
+            f"Timeframe: `15M Entry + 1H Context`\n"
+            f"Indicative levels (NOT an order): Entry `{entry:.8g}` | SL `{sl:.8g}`\n"
+            f"TP1 `{tp1:.8g}` (+1.22R) | TP2 `{tp2:.8g}` (+1.68R)\n"
+            f"Arbitration: `{arbitration}`\n"
+            f"เงื่อนไขยังไม่ครบ — ไม่มีการส่งคำสั่งซื้อขาย"
+        )
+        chart = None
+        try:
+            if core.ema_build_entry_chart is not None:
+                chart = core.ema_build_entry_chart(
+                    symbol, df15, side.upper(), entry, sl, tp1, tp2,
+                    ema_fast_len=5, ema_slow_len=9, tf_label="15M WATCH",
+                )
+        except Exception as exc:
+            _LOG.warning("[%s] pre-trade watch chart failed: %s", symbol, exc)
+        try:
+            if chart:
+                await self.tg._send_photo(chart, caption)
+            else:
+                await self.tg.send_text(caption + "\nChart unavailable")
+        except Exception as exc:
+            _LOG.warning("[%s] pre-trade Telegram alert failed: %s", symbol, exc)
     async def _scan_active_engines(self, symbol: str, st: dict):
         if st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
             self._view[symbol] = "SMC_ICT LIMIT PENDING" if st.get("pending") else f"POSITION LIMIT {self.cfg.max_positions}"
@@ -245,6 +325,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._save_state()
         sig = self.strat.generate_entry(df1h, df1h, df15, df15, has_open_position=False)
         if sig is None:
+            engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
+            await self._send_pretrade_watch_alert(symbol, st, df15, engine_status)
             return
         guard = getattr(self.strat, "correlation_guard", None)
         if callable(guard) and guard(symbol, sig.side):
