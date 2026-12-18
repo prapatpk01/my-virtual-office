@@ -189,36 +189,60 @@ class MultiEngineRouter:
                 f"{smc_plan.reason}|POI={smc_plan.poi}|BIAS={smc_plan.bias}", m15)
         ma_sig = self._ma(m15, h1)
 
-        # Strict two-engine consensus: neither engine may enter alone.
-        # Both engines must produce a valid signal in the same direction.
-        if not smc_sig and not ma_sig:
-            self.last_arbitration = "WAIT_BOTH_ENGINES"
-            self.strategy.last_engine_status = {"selected": None, "arbitration": self.last_arbitration, "smc": "NO_SIGNAL", "ma_cross": "NO_SIGNAL"}
-            return None
+        # Three-state consensus: LONG / SHORT / NEUTRAL.
+        def _direction(signal):
+            if signal is None:
+                return "NEUTRAL"
+            raw = str(getattr(getattr(signal, "side", None), "value", getattr(signal, "side", ""))).strip().lower()
+            if raw in ("long", "buy"):
+                return "LONG"
+            if raw in ("short", "sell"):
+                return "SHORT"
+            return "NEUTRAL"
 
-        if not smc_sig or not ma_sig:
-            self.last_arbitration = "WAIT_ENGINE_CONFIRMATION"
-            self.strategy.last_engine_status = {
-                "selected": None, "arbitration": self.last_arbitration,
-                "smc": str(getattr(smc_sig, "side", "NO_SIGNAL")) if smc_sig else "NO_SIGNAL",
-                "ma_cross": str(getattr(ma_sig, "side", "NO_SIGNAL")) if ma_sig else "NO_SIGNAL",
-                "blocked": "Both SMC_ICT and MA_CROSS must confirm before entry",
-            }
-            return None
+        smc_direction = _direction(smc_sig)
+        ma_direction = _direction(ma_sig)
 
-        smc_side = str(getattr(smc_sig.side, "value", smc_sig.side)).lower()
-        ma_side = str(getattr(ma_sig.side, "value", ma_sig.side)).lower()
-        if smc_side != ma_side:
+        status = {
+            "selected": None,
+            "arbitration": None,
+            "smc": smc_direction,
+            "ma_cross": ma_direction,
+        }
+
+        # Opposing directional signals are a genuine conflict.
+        if {smc_direction, ma_direction} == {"LONG", "SHORT"}:
             self.last_arbitration = "CONFLICT_BLOCK"
-            self.strategy.last_engine_status = {
-                "selected": None, "arbitration": self.last_arbitration,
-                "smc": smc_side, "ma_cross": ma_side,
-                "blocked": f"Direction conflict: SMC_ICT={smc_side} MA_CROSS={ma_side}",
-            }
+            status.update({
+                "arbitration": self.last_arbitration,
+                "blocked": f"Direction conflict: SMC_ICT={smc_direction} MA_CROSS={ma_direction}",
+            })
+            self.strategy.last_engine_status = status
             return None
 
+        # Neutral means wait; a single directional signal is not enough.
+        if smc_direction == "NEUTRAL" or ma_direction == "NEUTRAL":
+            if smc_direction == "NEUTRAL" and ma_direction == "NEUTRAL":
+                self.last_arbitration = "NEUTRAL_BOTH"
+            else:
+                self.last_arbitration = "NEUTRAL_WAIT_CONFIRMATION"
+            status.update({
+                "arbitration": self.last_arbitration,
+                "blocked": "NEUTRAL: wait until both engines confirm the same direction",
+            })
+            self.strategy.last_engine_status = status
+            return None
+
+        # Only matching LONG/LONG or SHORT/SHORT may proceed.
         selected, engine, order_type = smc_sig, "SMC_ICT", "LIMIT"
         self.last_arbitration = "CONFLUENCE_SMC_LIMIT"
+        status.update({
+            "selected": engine,
+            "order_type": order_type,
+            "arbitration": self.last_arbitration,
+            "direction": smc_direction,
+        })
+        self.strategy.last_engine_status = status
 
         self.last_selected = engine
         self.strategy.last_engine_status = {"selected": engine, "order_type": order_type,
