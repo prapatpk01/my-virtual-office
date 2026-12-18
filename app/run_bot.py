@@ -21,6 +21,8 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+
+from trading.command_center_telemetry import heartbeat_loop
 from datetime import datetime, timezone
 
 import ccxt
@@ -936,6 +938,10 @@ async def main() -> None:
             tf_bucket[key] = bucket
         return closed
 
+    telemetry_task = asyncio.create_task(heartbeat_loop(
+        lambda: {"openPositions": sum(1 for item in bots.values() if item.position_open)}
+    ))
+
     try:
         while not stop.is_set():
             await poll_commands()
@@ -1123,6 +1129,11 @@ async def main() -> None:
             except asyncio.TimeoutError:
                 pass
     finally:
+        telemetry_task.cancel()
+        try:
+            await telemetry_task
+        except asyncio.CancelledError:
+            pass
         if telegram_enabled:
             queue.put_nowait({"kind": "text", "text": "⏹ Adaptive SMC MTF V8 stopped"})
             try:
