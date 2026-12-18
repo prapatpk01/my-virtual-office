@@ -163,6 +163,7 @@ class Bot(base.Bot):
         self._ema_stats_reset_path = os.path.join(self.cfg.state_dir, "ema_hybrid_stats_reset.json")
         self.ema_journal = self._load_ema_journal()
         self._ema_stats_reset_ms = self._load_ema_stats_reset_ms()
+        self._initialize_stats_v2()
 
         previous_send_text = self.tg.send_text
         previous_send_photo = self.tg._send_photo
@@ -215,6 +216,28 @@ class Bot(base.Bot):
         os.replace(tmp_path, self._ema_stats_reset_path)
         self._ema_stats_reset_ms = reset_ms
         return reset_ms
+
+    def _initialize_stats_v2(self) -> None:
+        """One-time destructive migration: clear old stats journal, never touch live positions."""
+        version = 0
+        try:
+            with open(self._ema_stats_reset_path, encoding="utf-8") as f:
+                version = int((json.load(f) or {}).get("schema_version") or 0)
+        except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
+            version = 0
+        if version >= 2:
+            return
+        os.makedirs(self.cfg.state_dir, exist_ok=True)
+        tmp_path = self._ema_journal_path + ".v2-reset.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self._ema_journal_path)
+        deleted = len(self.ema_journal)
+        self.ema_journal = []
+        reset_ms = self._reset_ema_stats()
+        _LOG.warning("[RESTATS] automatic v2 migration cleared %d legacy records; positions and pending orders preserved; reset_ms=%d",
+                     deleted, reset_ms)
 
     def _load_ema_journal(self) -> list[dict]:
         rows: list[dict] = []
