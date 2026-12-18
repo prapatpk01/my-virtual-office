@@ -590,6 +590,42 @@ class Bot(base.Bot):
         existing_risk = float(pos.get("risk") or 0.0)
         existing_initial_sl = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
         existing_active_sl = float(pos.get("sl") or 0.0)
+
+        # Preserve valid active stops during timeframe migration; never replace
+        # a BE+R profit lock or an existing initial stop with a fresh ATR estimate.
+        active_stop_valid = existing_active_sl > 0 and (
+            (side_txt == "long" and existing_active_sl < entry)
+            or (side_txt == "short" and existing_active_sl > entry)
+            or (side_txt == "long" and existing_active_sl > entry)
+            or (side_txt == "short" and 0 < existing_active_sl < entry)
+        )
+        if active_stop_valid:
+            profit_locked = (
+                (side_txt == "long" and existing_active_sl > entry)
+                or (side_txt == "short" and 0 < existing_active_sl < entry)
+            )
+            if profit_locked:
+                risk = abs(existing_active_sl - entry) / max(self.TP1_LOCK_R, 1e-9)
+                pos["tp1_done"] = True
+                pos["initial_sl"] = entry - risk if side_txt == "long" else entry + risk
+                pos["risk"] = risk
+                pos["tp1_price"] = entry + self.TP1_R * risk if side_txt == "long" else entry - self.TP1_R * risk
+                expected_tp2 = entry + 1.68 * risk if side_txt == "long" else entry - 1.68 * risk
+                current_tp = float(pos.get("tp") or 0.0)
+                if not ((side_txt == "long" and current_tp > entry) or (side_txt == "short" and 0 < current_tp < entry)):
+                    pos["tp"] = expected_tp2
+            else:
+                risk = abs(entry - existing_active_sl)
+                pos["risk"] = float(pos.get("risk") or risk)
+                pos["initial_sl"] = float(pos.get("initial_sl") or existing_active_sl)
+                if not float(pos.get("tp") or 0.0):
+                    pos["tp"] = entry + 1.68 * risk if side_txt == "long" else entry - 1.68 * risk
+                if not float(pos.get("tp1_price") or 0.0):
+                    pos["tp1_price"] = entry + self.TP1_R * risk if side_txt == "long" else entry - self.TP1_R * risk
+            self._save_state()
+            _LOG.info("[%s] preserved existing valid stop/targets; no fresh ATR overwrite", symbol)
+            return True
+
         geometry_ok = (
             existing_risk > 0 and existing_initial_sl > 0
             and ((side_txt == "long" and existing_initial_sl < entry)
