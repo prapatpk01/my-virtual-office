@@ -533,9 +533,35 @@ class ExchangeClient:
             return avg, fee_cost, realized, filled_ct * ct_val
 
         avg, fee_cost, realized, filled_base = _extract(raw)
-        if avg > 0 and fee_cost > 0:
-            return avg, fee_cost, realized, filled_base
-        # settle: re-fetch the order once (market fills are near-instant)
+
+        # Prefer OKX's native fills ledger: one row per execution, including
+        # partial fills, exact fee currency and signed fee/rebate.
+        try:
+            market_id = self._exchange.market(symbol)["id"]
+            response = await self._exchange.privateGetTradeFills({
+                "instId": market_id, "ordId": str(order_id), "limit": "100"
+            })
+            fills = (response or {}).get("data") or []
+            if fills:
+                total_fee_signed = sum(float(x.get("fee") or 0.0) for x in fills)
+                fee_currencies = {str(x.get("feeCcy") or "") for x in fills}
+                if fee_currencies - {"USDT", ""}:
+                    logger.warning("[ORDER] %s %s fee currency is %s; fee_cost is not normalized to USDT",
+                                   symbol, order_id, sorted(fee_currencies))
+                fill_pnl = sum(float(x.get("fillPnl") or 0.0) for x in fills)
+                fill_contracts = sum(float(x.get("fillSz") or 0.0) for x in fills)
+                fill_notional = sum(float(x.get("fillPx") or 0.0) * float(x.get("fillSz") or 0.0)
+                                    for x in fills)
+                fill_avg = fill_notional / fill_contracts if fill_contracts > 0 else avg
+                # OKX fee is negative when charged and positive for rebates.
+                # Keep signed cost: a rebate reduces the total trading cost.
+                return (fill_avg or avg), (-total_fee_signed), fill_pnl, (fill_contracts * ct_val or filled_base)
+        except Exception as e:
+            logger.warning("[ORDER] native fills lookup failed for %s %s; fallback to order fee: %s",
+                           symbol, order_id, e)
+
+        # Fallback: settle and re-fetch the CCXT order when native fills are
+        # unavailable. This is explicitly marked as a fallback by the caller.
         try:
             o = await self._exchange.fetch_order(order_id, symbol)
             a2, f2, r2, b2 = _extract(o)
