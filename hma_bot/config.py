@@ -50,6 +50,11 @@ class Config:
     okx_api_key: str = field(default_factory=lambda: _env_first("OKX_API_KEY", "EXCHANGE_API_KEY"))
     okx_secret: str = field(default_factory=lambda: _env_first("OKX_SECRET", "EXCHANGE_API_SECRET"))
     okx_passphrase: str = field(default_factory=lambda: _env_first("OKX_PASSPHRASE", "EXCHANGE_PASSPHRASE"))
+    exchange_id: str = field(default_factory=lambda: os.environ.get("EXCHANGE_ID", "okx").strip().lower())
+    bitget_api_key: str = field(default_factory=lambda: os.environ.get("BITGET_API_KEY", ""))
+    bitget_secret: str = field(default_factory=lambda: os.environ.get("BITGET_API_SECRET", ""))
+    bitget_passphrase: str = field(default_factory=lambda: os.environ.get("BITGET_API_PASSPHRASE", ""))
+    bitget_product_type: str = field(default_factory=lambda: os.environ.get("BITGET_PRODUCT_TYPE", "USDT-FUTURES"))
     paper: bool = field(default_factory=lambda: _env_bool("PAPER_TRADING", False))
     telegram_token: str = field(default_factory=lambda: os.environ.get("TELEGRAM_BOT_TOKEN", ""))
     telegram_chat_id: str = field(default_factory=lambda: os.environ.get("TELEGRAM_CHAT_ID", ""))
@@ -65,7 +70,8 @@ class Config:
     max_positions: int = field(default_factory=lambda: _env_int("MAX_POSITIONS", 2))
 
     fee_rate: float = 0.0005
-    margin_mode: str = "isolated"
+    margin_mode: str = field(default_factory=lambda: os.environ.get(
+        "BITGET_MARGIN_MODE", "crossed") if os.environ.get("EXCHANGE_ID", "okx").strip().lower() == "bitget" else "isolated")
 
     trend_tf: str = "4h"
     quality_tf: str = "1h"
@@ -114,7 +120,11 @@ class Config:
 
     def validate_live(self) -> list:
         problems = []
-        if not self.paper:
+        if self.exchange_id not in {"okx", "bitget"}:
+            problems.append(f"Unsupported EXCHANGE_ID: {self.exchange_id}")
+        if self.exchange_id == "bitget" and not self.paper:
+            problems.append("Bitget connector is PAPER-only; set PAPER_TRADING=true")
+        if not self.paper and self.exchange_id == "okx":
             for k, v in (("OKX_API_KEY", self.okx_api_key),
                          ("OKX_SECRET", self.okx_secret),
                          ("OKX_PASSPHRASE", self.okx_passphrase)):
