@@ -752,6 +752,7 @@ async def main() -> None:
                         "📊 PERFORMANCE & STATUS",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
+                        "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก OKX เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
                         "/exitstats — แยกผลตามประเภทการออก: TP1 partial, TP2, SL, Runner Exit และ Exchange",
                         "/excursion — ค่าเฉลี่ย MAE/MFE (หน่วย R) จากข้อมูลราคาที่บันทึกระหว่างถือ Position",
