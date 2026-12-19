@@ -799,7 +799,7 @@ class Bot(base.Bot):
             net_win, net_loss = sum(wins), abs(sum(losses))
             gross_realized = sum(val(r, "gross_pnl", val(r, "net_pnl", val(r, "pnl"))) for r in block)
             net = sum(pnls)
-            pf = gross_win / gross_loss if gross_loss > 1e-12 else (float("inf") if gross_win > 0 else 0.0)
+            pf = net_win / net_loss if net_loss > 1e-12 else (float("inf") if net_win > 0 else 0.0)
             rs = [val(r, "realized_r", float("nan")) for r in block]
             rs = [x for x in rs if x == x]
             fees = sum(val(r, "total_fees") for r in block)
