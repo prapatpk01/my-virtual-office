@@ -139,17 +139,24 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
             "",
             f"Entry: {float(payload.get('entry',0)):,.4f}",
             f"SL: {float(payload.get('sl',0)):,.4f} ({float(payload.get('sl_pct',0)):.2f}%)",
-            f"TP1: {float(payload.get('tp1',0)):,.4f} ({TP1_R:g}R · close 50% · SL→BE+{BE_LOCK_R:g}R)",
-            f"TP2: {float(payload.get('tp2',0)):,.4f} ({TP2_R:g}R · close remaining)",
+            f"TP1: {float(payload.get('tp1',0)):,.4f} (Gross {TP1_R:g}R · close 50% · SL→BE+{BE_LOCK_R:g}R)",
+            f"TP2: {float(payload.get('tp2',0)):,.4f} (Gross {TP2_R:g}R · close remaining)",
             "Runner after TP1: M15/M5 invalidation can exit early",
             f"Size: {float(payload.get('size',0)):,.6g} | Risk: ${float(payload.get('risk_usdt',0)):.2f}",
         ])
 
     pnl = float(payload.get("pnl", 0.0))
+    gross_pnl = float(payload.get("gross_pnl", pnl))
+    fees = float(payload.get("fees_usdt", 0.0))
+    fee_complete = bool(payload.get("fee_data_complete", False))
+    r_line = ("Net R: {:+.3f}R".format(float(payload.get("net_r_multiple", payload.get("r_multiple", 0.0))))
+              if fee_complete else "Net R: N/A · OKX fee data incomplete/not available")
     return (
         f"{'✅' if pnl >= 0 else '❌'} [{mode}] {style} {payload.get('reason','CLOSE')} — {symbol} {direction}\n"
         f"Price: {float(payload.get('price',0)):,.4f}\n"
-        f"PnL: ${pnl:+.2f} ({float(payload.get('r_multiple',0)):+.2f}R)"
+        f"Gross PnL: ${gross_pnl:+.2f} · Fees: ${fees:.4f}\n"
+        f"Net PnL (fee status: {'complete' if fee_complete else 'incomplete'}): ${pnl:+.2f}\n"
+        f"Gross R: {float(payload.get('gross_r_multiple',0)):+.3f}R · {r_line}"
     )
 
 
@@ -244,7 +251,7 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
 
 
 def _trade_analytics(trades):
-    """Rebuild closed round trips from OPEN/PARTIAL/CLOSE ledger events."""
+    """Rebuild round trips and keep gross metrics separate from fee-complete net metrics."""
     groups, pending = {}, {}
     for event in sorted(trades, key=lambda item: float(item.get("timestamp", 0) or 0)):
         kind = str(event.get("event", "")).upper()
@@ -258,20 +265,52 @@ def _trade_analytics(trades):
             else:
                 position_id = next((candidate for candidate in reversed(pending.get(key, [])) if not groups.get(candidate, {}).get("close")), "")
                 if not position_id: position_id = "legacy-exit:{}:{}:{}:{}".format(symbol, direction, entry, int(float(event.get("timestamp", 0) or 0) * 1000))
-        row = groups.setdefault(position_id, {"position_id": position_id, "symbol": symbol, "direction": direction, "entry": entry, "pnl": 0.0, "r": 0.0, "partials": [], "close": None, "entry_health_score": int(event.get("entry_health_score", 0) or 0), "mae_price": None, "mfe_price": None, "mae_r": None, "mfe_r": None})
+        row = groups.setdefault(position_id, {"position_id": position_id, "symbol": symbol, "direction": direction, "entry": entry,
+            "pnl": 0.0, "gross_pnl": 0.0, "fees_usdt": 0.0, "r": 0.0, "gross_r": 0.0,
+            "fee_data_complete": bool(event.get("fee_data_complete", False)), "partials": [], "close": None,
+            "entry_health_score": int(event.get("entry_health_score", 0) or 0),
+            "mae_price": None, "mfe_price": None, "mae_r": None, "mfe_r": None})
         if event.get("entry_health_score"): row["entry_health_score"] = int(event.get("entry_health_score") or 0)
-        if kind == "PARTIAL": row["partials"].append(event); row["pnl"] += float(event.get("pnl", 0) or 0); row["r"] += float(event.get("r_multiple", 0) or 0)
+        if kind in {"PARTIAL", "CLOSE"}:
+            row["fee_data_complete"] = bool(row["fee_data_complete"] and event.get("fee_data_complete", False))
+            row["pnl"] += float(event.get("pnl", 0) or 0)
+            row["gross_pnl"] += float(event.get("gross_pnl", event.get("pnl", 0)) or 0)
+            row["fees_usdt"] += float(event.get("fees_usdt", 0) or 0)
+            row["r"] += float(event.get("net_r_multiple", event.get("r_multiple", 0)) or 0)
+            row["gross_r"] += float(event.get("gross_r_multiple", event.get("r_multiple", 0)) or 0)
+        if kind == "PARTIAL": row["partials"].append(event)
         elif kind == "CLOSE":
-            row["close"] = event; row["pnl"] += float(event.get("pnl", 0) or 0); row["r"] += float(event.get("r_multiple", 0) or 0)
+            row["close"] = event
             for field in ("mae_price", "mfe_price", "mae_r", "mfe_r"):
                 if event.get(field) is not None: row[field] = float(event.get(field) or 0)
             if event.get("entry_health_score"): row["entry_health_score"] = int(event.get("entry_health_score") or 0)
-    return [row for row in groups.values() if row.get("close")]
+    rows = [row for row in groups.values() if row.get("close")]
+    for row in rows:
+        row["net_pnl"] = row["pnl"] if row["fee_data_complete"] else None
+        row["net_r"] = row["r"] if row["fee_data_complete"] else None
+    return rows
+
 
 def _performance_metrics(rows):
-    pnls = [float(row.get("pnl", 0) or 0) for row in rows]; wins = [v for v in pnls if v > 0]; losses = [v for v in pnls if v < 0]
-    gross_profit, gross_loss = sum(wins), abs(sum(losses)); pf = gross_profit / gross_loss if gross_loss else (float("inf") if gross_profit else 0.0)
-    return {"trades": len(rows), "wins": len(wins), "losses": len(losses), "win_rate": 100.0 * len(wins) / len(rows) if rows else 0.0, "avg_win": sum(wins) / len(wins) if wins else 0.0, "avg_loss": sum(losses) / len(losses) if losses else 0.0, "profit_factor": pf, "expectancy_r": sum(float(row.get("r", 0) or 0) for row in rows) / len(rows) if rows else 0.0, "net_pnl": sum(pnls)}
+    pnls = [float(row.get("gross_pnl", row.get("pnl", 0)) or 0) for row in rows]
+    wins = [v for v in pnls if v > 0]; losses = [v for v in pnls if v < 0]
+    gross_profit, gross_loss = sum(wins), abs(sum(losses))
+    gross_pf = gross_profit / gross_loss if gross_loss else (float("inf") if gross_profit else 0.0)
+    net_rows = [row for row in rows if row.get("fee_data_complete") and row.get("net_pnl") is not None]
+    net_pnls = [float(row["net_pnl"]) for row in net_rows]
+    net_wins = [v for v in net_pnls if v > 0]; net_losses = [v for v in net_pnls if v < 0]
+    net_gp, net_gl = sum(net_wins), abs(sum(net_losses))
+    net_pf = net_gp / net_gl if net_gl else (float("inf") if net_gp else 0.0)
+    return {"trades": len(rows), "wins": len(wins), "losses": len(losses),
+        "win_rate": 100.0 * len(wins) / len(rows) if rows else 0.0,
+        "avg_win": sum(wins) / len(wins) if wins else 0.0,
+        "avg_loss": sum(losses) / len(losses) if losses else 0.0,
+        "profit_factor": gross_pf, "expectancy_r": sum(float(row.get("gross_r", 0) or 0) for row in rows) / len(rows) if rows else 0.0,
+        "gross_pnl": sum(pnls), "net_trades": len(net_rows),
+        "net_profit_factor": net_pf,
+        "net_expectancy_r": sum(float(row["net_r"]) for row in net_rows) / len(net_rows) if net_rows else None,
+        "net_pnl": sum(net_pnls) if net_rows else None}
+
 
 def _format_pf(value): return "∞" if value == float("inf") else "{:.2f}".format(value)
 def _exit_bucket(reason):
@@ -284,7 +323,13 @@ def _exit_bucket(reason):
     return reason or "OTHER"
 def _performance_report(rows, heading):
     m = _performance_metrics(rows)
-    return [heading, "Closed trades: {} · Win rate: {:.1f}%".format(m["trades"], m["win_rate"]), "Avg Win: $" + "{:+.2f}".format(m["avg_win"]) + " · Avg Loss: $" + "{:+.2f}".format(m["avg_loss"]), "Profit Factor: {} · Expectancy: {:+.3f}R".format(_format_pf(m["profit_factor"]), m["expectancy_r"]), "Net PnL: $" + "{:+.2f}".format(m["net_pnl"])]
+    net_line = ("Net PF: {} · Net Expectancy: {:+.3f}R · Net PnL: ${:+.2f} · Fee-complete: {}".format(
+        _format_pf(m["net_profit_factor"]), m["net_expectancy_r"], m["net_pnl"], m["net_trades"])
+        if m["net_trades"] else "Net metrics: N/A · no complete OKX entry/exit fee records")
+    return [heading, "Closed trades: {} · Gross win rate: {:.1f}%".format(m["trades"], m["win_rate"]),
+        "Gross Avg Win: $" + "{:+.2f}".format(m["avg_win"]) + " · Gross Avg Loss: $" + "{:+.2f}".format(m["avg_loss"]),
+        "Gross PF: {} · Gross Expectancy: {:+.3f}R · Gross PnL: ${:+.2f}".format(_format_pf(m["profit_factor"]), m["expectancy_r"], m["gross_pnl"]),
+        net_line]
 def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float) -> str:
     closed = [t for t in trades if t.get("event") == "CLOSE"]
     partials = [t for t in trades if t.get("event") == "PARTIAL"]
@@ -745,7 +790,7 @@ async def main() -> None:
                     avg_mfe = sum(row["mfe_r"] for row in excursions) / len(excursions) if excursions else 0.0
                     health_scores = [row["entry_health_score"] for row in rows if row.get("entry_health_score", 0) > 0]
                     avg_health = sum(health_scores) / len(health_scores) if health_scores else 0.0
-                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Avg Entry Health: {:.1f}/100 · Samples: {}".format(avg_health, len(health_scores)), "Excursion samples: {}".format(len(excursions)), "PnL includes TP1 partials + final close; Expectancy R sums realized R per round trip."]
+                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Avg Entry Health: {:.1f}/100 · Samples: {}".format(avg_health, len(health_scores)), "Excursion samples: {}".format(len(excursions)), "PnL includes TP1 partials + final close; Gross R is structural/performance before fees; Net R is shown only for round trips with complete OKX entry+exit fee data."]
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/symbolstats":
                     rows = _trade_analytics(trades)
