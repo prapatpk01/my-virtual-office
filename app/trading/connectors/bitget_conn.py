@@ -420,7 +420,7 @@ class BitgetConnector(BinanceConnector):
                 return default
 
         for row in records:
-            if str(row.get("status") or "").lower() != "filled":
+            if str(row.get("state") or row.get("status") or "").lower() != "filled":
                 continue
             trade_side = str(row.get("tradeSide") or "").lower()
             if trade_side != "open" and trade_side not in close_sides:
@@ -438,6 +438,11 @@ class BitgetConnector(BinanceConnector):
                 continue
             px = number(row.get("priceAvg") or row.get("price"))
             fee = abs(number(row.get("fee")))
+            if fee == 0:
+                fee = sum(
+                    abs(number(item.get("totalFee")))
+                    for item in (row.get("feeDetail") or [])
+                )
             pnl = number(row.get("totalProfits"))
             ts_open = int(number(row.get("cTime")))
             ts_close = int(number(row.get("uTime") or row.get("cTime")))
@@ -531,7 +536,7 @@ class BitgetConnector(BinanceConnector):
         }
         for row in rows:
             filled = float(row.get("baseVolume") or 0)
-            if filled <= 0 or str(row.get("status") or "").lower() != "filled":
+            if filled <= 0 or str(row.get("state") or row.get("status") or "").lower() != "filled":
                 continue
             trade_side = str(row.get("tradeSide") or "").lower()
             reduce_only = (
@@ -539,6 +544,11 @@ class BitgetConnector(BinanceConnector):
                 or str(row.get("reduceOnly") or "").upper() == "YES"
             )
             fee = abs(float(row.get("fee") or 0))
+            if fee == 0:
+                fee = sum(
+                    abs(float(item.get("totalFee") or 0))
+                    for item in (row.get("feeDetail") or [])
+                )
             pnl_raw = row.get("totalProfits")
             try:
                 pnl = float(pnl_raw) if pnl_raw not in (None, "") else None
