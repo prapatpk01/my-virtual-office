@@ -123,7 +123,7 @@ class BitgetConnector(BinanceConnector):
     async def create_order(
         self, symbol: str, side: str, amount: float,
         order_type: str = "market", price: Optional[float] = None,
-        pos_side: Optional[str] = None,
+        pos_side: Optional[str] = None, strategy_id: Optional[str] = None,
     ) -> OrderResult:
         if self.paper:
             return await self._paper_order(symbol, side, amount, order_type, price, pos_side)
@@ -135,6 +135,7 @@ class BitgetConnector(BinanceConnector):
             "productType": self.PRODUCT_TYPE,
             "marginMode": self._margin_mode,
             "marginCoin": self.MARGIN_COIN,
+            "clientOid": f"MSB-{self._strategy_token(strategy_id)}-ORD-{uuid.uuid4().hex[:8]}",
         }
         actual_side = side.lower()
         if self._hedge_mode:
