@@ -64,7 +64,16 @@ class Bot:
     def __init__(self):
         self.cfg = Config()
         self.strat = S.PrecisionTrendStructureV2(self.cfg.strategy_config())
-        self.client = ExchangeClient(api_key=self.cfg.okx_api_key, api_secret=self.cfg.okx_secret, passphrase=self.cfg.okx_passphrase, paper=self.cfg.paper, leverage=self.cfg.leverage, margin_mode=self.cfg.margin_mode, fee_rate=self.cfg.fee_rate)
+        exchange_api_key = self.cfg.bitget_api_key if self.cfg.exchange_id == "bitget" else self.cfg.okx_api_key
+        exchange_secret = self.cfg.bitget_secret if self.cfg.exchange_id == "bitget" else self.cfg.okx_secret
+        exchange_passphrase = self.cfg.bitget_passphrase if self.cfg.exchange_id == "bitget" else self.cfg.okx_passphrase
+        self.client = ExchangeClient(
+            api_key=exchange_api_key, api_secret=exchange_secret,
+            passphrase=exchange_passphrase, paper=self.cfg.paper,
+            leverage=self.cfg.leverage, margin_mode=self.cfg.margin_mode,
+            fee_rate=self.cfg.fee_rate, exchange_id=self.cfg.exchange_id,
+            product_type=self.cfg.bitget_product_type,
+        )
         self.tg = TelegramNotifier(self.cfg.telegram_token, self.cfg.telegram_chat_id)
         self._state_path = os.path.join(self.cfg.state_dir, "hma_state.json")
         self._journal_path = os.path.join(self.cfg.state_dir, "trade_journal.jsonl")
