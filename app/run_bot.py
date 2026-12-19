@@ -29,7 +29,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.0-2026-12-13"
+BUILD_ID = "adaptive-smc-v8.0-bitget-paper-2026-12-20"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -306,7 +306,12 @@ def chart(candles, payload: dict, path: str) -> bool:
 
 
 async def main() -> None:
-    paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
+    exchange_id = os.getenv("EXCHANGE", "bitget").strip().lower()
+    if exchange_id != "bitget":
+        raise RuntimeError(f"Adaptive Bitget branch requires EXCHANGE=bitget, got {exchange_id!r}")
+    paper = env_bool("PAPER_TRADING", True)
+    if not paper:
+        raise RuntimeError("LIVE EXECUTION LOCKED: this Bitget migration is paper-only; set PAPER_TRADING=true")
     symbols = [s.strip() for s in os.getenv(
         "SYMBOLS", "XAU/USDT:USDT,SOL/USDT:USDT,XAG/USDT:USDT,XRP/USDT:USDT,HYPE/USDT:USDT,BTC/USDT:USDT"
     ).split(",") if s.strip()]
@@ -387,22 +392,13 @@ async def main() -> None:
             finally:
                 queue.task_done()
 
-    # Public market-data connector. paper=True keeps this path read-only even in
-    # live mode; authenticated orders go exclusively through OKXAdapter below.
+    # Bitget public USDT-M perpetual market data. This connector is deliberately
+    # read-only in this migration; no authenticated exchange order path is enabled.
     connector = BinanceConnector(
         api_key="", api_secret="", paper=True,
-        exchange_id=os.getenv("EXCHANGE", "okx"), passphrase="", leverage=leverage,
+        exchange_id="bitget", passphrase="", leverage=leverage,
     )
-
-    live = None
-    if not paper:
-        from trading.connectors.okx_adapter import OKXAdapter
-        live = OKXAdapter(
-            api_key=os.getenv("EXCHANGE_API_KEY", ""),
-            api_secret=os.getenv("EXCHANGE_API_SECRET", ""),
-            api_passphrase=os.getenv("EXCHANGE_PASSPHRASE", ""),
-            paper=False, leverage=leverage,
-        )
+    live = None  # Live order execution is intentionally disabled in this branch.
 
     def execute(order_type: str, payload: dict):
         # SL amendments are operational updates, not user-facing trade events.
@@ -410,24 +406,13 @@ async def main() -> None:
             if paper:
                 logger.info("[PAPER] AMEND_SL %s", display_payload(payload))
                 return {"paper": True, "_amended": True}
-            if live is None:
-                raise RuntimeError("Live adapter unavailable")
-            return live.execute("AMEND_SL", payload)
+            raise RuntimeError("Bitget live execution is disabled in this paper-only branch")
 
         if paper:
             result = {"paper": True}
             logger.info("[PAPER] %s %s", order_type, display_payload(payload))
         else:
-            if live is None:
-                raise RuntimeError("Live adapter unavailable")
-            adapter_type = (
-                "CLOSE_FULL"
-                if order_type.startswith("CLOSE_") and order_type != "CLOSE_PARTIAL"
-                else order_type
-            )
-            result = live.execute(adapter_type, payload)
-            if adapter_type in {"CLOSE_FULL", "CLOSE_PARTIAL"} and result is None:
-                raise RuntimeError(f"Exchange close failed for {payload.get('symbol')}")
+            raise RuntimeError("Bitget live execution is disabled in this paper-only branch")
 
         # Notify only after paper acceptance / live exchange execution succeeds.
         if telegram_enabled:
