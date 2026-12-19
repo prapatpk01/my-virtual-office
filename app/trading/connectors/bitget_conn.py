@@ -439,6 +439,7 @@ class BitgetConnector(BinanceConnector):
                     "fees": 0.0, "gross_pnl": 0.0,
                     "open_ts": ts_open, "close_ts": 0,
                     "lever": number(row.get("leverage")) or None,
+                    "strategy_id": strategy_token,
                 }
                 active[key] = state
             state["close_size"] += qty
