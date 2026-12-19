@@ -315,6 +315,135 @@ class BitgetConnector(BinanceConnector):
             raise
         return True
 
+    async def fetch_positions_history(
+        self, since: Optional[int] = None, limit: int = 100,
+    ) -> list[dict]:
+        """Aggregate Bitget Classic order history into completed hedge positions.
+
+        Bitget exposes completed order/fill history rather than the same
+        round-trip position-history shape used by OKX. This groups open and
+        partial/final close orders by symbol + hedge side and emits a row only
+        when the accumulated close size reaches the opened size.
+        """
+        if self.paper:
+            return []
+        records = []
+        cursor = None
+        max_pages = min(12, max(1, (max(int(limit), 1) * 4 + 99) // 100))
+        for _ in range(max_pages):
+            params = {"productType": self.PRODUCT_TYPE, "limit": "100"}
+            if since:
+                params["startTime"] = str(int(since))
+            if cursor:
+                params["idLessThan"] = str(cursor)
+            response = await self._private(
+                "v2/mix/order/orders-history", method="GET", params=params,
+            )
+            data = (response or {}).get("data") or {}
+            rows = data.get("entrustedList") or []
+            if not rows:
+                break
+            records.extend(rows)
+            next_cursor = data.get("endId")
+            if not next_cursor or len(rows) < 100 or str(next_cursor) == str(cursor):
+                break
+            cursor = next_cursor
+        records.sort(key=lambda row: int(float(row.get("cTime") or 0)))
+
+        close_sides = {
+            "close", "reduce_close_long", "reduce_close_short",
+            "burst_close_long", "burst_close_short",
+            "offset_close_long", "offset_close_short",
+            "delivery_close_long", "delivery_close_short",
+            "dte_sys_adl_close_long", "dte_sys_adl_close_short",
+        }
+        active = {}
+        completed = []
+
+        def number(value, default=0.0):
+            try:
+                return float(value) if value not in (None, "") else default
+            except (TypeError, ValueError):
+                return default
+
+        for row in records:
+            if str(row.get("status") or "").lower() != "filled":
+                continue
+            trade_side = str(row.get("tradeSide") or "").lower()
+            if trade_side != "open" and trade_side not in close_sides:
+                continue
+            raw_symbol = str(row.get("symbol") or "").upper()
+            pos_side = str(row.get("posSide") or "").lower()
+            if not raw_symbol or pos_side not in ("long", "short"):
+                continue
+            try:
+                symbol = self._exchange.safe_symbol(raw_symbol, marketType="swap")
+            except Exception:
+                symbol = raw_symbol
+            qty = number(row.get("baseVolume"))
+            if qty <= 0:
+                continue
+            px = number(row.get("priceAvg") or row.get("price"))
+            fee = abs(number(row.get("fee")))
+            pnl = number(row.get("totalProfits"))
+            ts_open = int(number(row.get("cTime")))
+            ts_close = int(number(row.get("uTime") or row.get("cTime")))
+            key = (symbol, pos_side)
+            state = active.get(key)
+            if trade_side == "open":
+                if state is None:
+                    state = {
+                        "open_size": 0.0, "close_size": 0.0,
+                        "entry_notional": 0.0, "close_notional": 0.0,
+                        "fees": 0.0, "gross_pnl": 0.0,
+                        "open_ts": ts_open, "close_ts": 0,
+                        "lever": number(row.get("leverage")) or None,
+                    }
+                    active[key] = state
+                state["entry_notional"] += px * qty
+                state["open_size"] += qty
+                state["fees"] += fee
+                state["open_ts"] = min(state["open_ts"], ts_open) if state["open_ts"] else ts_open
+                state["lever"] = number(row.get("leverage")) or state["lever"]
+                continue
+
+            if state is None:
+                # History window may start after the opening order. Bitget's
+                # posAvg still gives a usable average entry for this close.
+                pos_avg = number(row.get("posAvg")) or px
+                state = {
+                    "open_size": qty, "close_size": 0.0,
+                    "entry_notional": pos_avg * qty, "close_notional": 0.0,
+                    "fees": 0.0, "gross_pnl": 0.0,
+                    "open_ts": ts_open, "close_ts": 0,
+                    "lever": number(row.get("leverage")) or None,
+                }
+                active[key] = state
+            state["close_size"] += qty
+            state["close_notional"] += px * qty
+            state["fees"] += fee
+            state["gross_pnl"] += pnl
+            state["close_ts"] = max(state["close_ts"], ts_close)
+            if state["close_size"] + 1e-10 >= state["open_size"]:
+                entry_px = (
+                    state["entry_notional"] / state["open_size"]
+                    if state["open_size"] else 0.0
+                )
+                close_px = (
+                    state["close_notional"] / state["close_size"]
+                    if state["close_size"] else 0.0
+                )
+                completed.append({
+                    "symbol": symbol, "side": pos_side,
+                    "realized_pnl": round(state["gross_pnl"] - state["fees"], 6),
+                    "open_ts": state["open_ts"], "close_ts": state["close_ts"],
+                    "entry_px": entry_px, "close_px": close_px,
+                    "size": round(state["close_size"], 8), "lever": state["lever"],
+                })
+                active.pop(key, None)
+        completed.sort(key=lambda item: item["close_ts"], reverse=True)
+        return completed[:max(int(limit), 1)]
+
     async def fetch_closed_orders_raw(
         self, symbol: str, since: Optional[int] = None, limit: int = 100,
     ) -> list[dict]:
