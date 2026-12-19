@@ -214,6 +214,21 @@ class TradingBot:
             "net_pnl": round(net, 6) if net is not None else None,
         }
 
+    async def _create_order(
+        self, symbol: str, side: str, amount: float,
+        order_type: str = "market", price=None, pos_side=None,
+        strategy_name: Optional[str] = None,
+    ):
+        if getattr(self.connector, "strict_exchange_protection", False):
+            return await self.connector.create_order(
+                symbol, side, amount, order_type=order_type, price=price,
+                pos_side=pos_side, strategy_id=strategy_name,
+            )
+        return await self.connector.create_order(
+            symbol, side, amount, order_type=order_type, price=price,
+            pos_side=pos_side,
+        )
+
     async def _set_position_tpsl(
         self, symbol: str, pos_side: str, amount: float,
         sl=None, tp=None, strategy_name: Optional[str] = None,
@@ -565,7 +580,11 @@ class TradingBot:
     async def manual_signal(self, symbol: str, side: str, amount: float, reason: str = "manual"):
         """Execute a manual trade bypassing strategy analysis."""
         try:
-            order = await self.connector.create_order(symbol, side, amount)
+            order = await self._create_order(
+                symbol, side, amount,
+                pos_side=("long" if side.lower() == "buy" else "short") if self._hedge_mode else None,
+                strategy_name="manual",
+            )
             trade = TradeRecord(
                 timestamp=int(time.time() * 1000),
                 symbol=symbol, side=side,
@@ -693,7 +712,10 @@ class TradingBot:
             if trigger:
                 side = "sell" if pos_info["side"] == "long" else "buy"
                 pos_side = pos_info["side"] if self._hedge_mode else None
-                close_order = await self.connector.create_order(sym, side, pos_info["amount"], pos_side=pos_side)
+                close_order = await self._create_order(
+                    sym, side, pos_info["amount"], pos_side=pos_side,
+                    strategy_name=strategy_name,
+                )
                 fill = self._close_fill_info(f"{sym}||{strategy_name}", close_order, price,
                                              pos_info["amount"], 1.0, final=True)
                 exit_px = fill["exit_avg_px"]
@@ -1033,7 +1055,10 @@ class TradingBot:
                 try:
                     close_side = "sell" if pos_info["side"] == "long" else "buy"
                     pos_side = pos_info["side"] if self._hedge_mode else None
-                    close_order = await self.connector.create_order(sym, close_side, close_amt, pos_side=pos_side)
+                    close_order = await self._create_order(
+                        sym, close_side, close_amt, pos_side=pos_side,
+                        strategy_name=strategy_name,
+                    )
                     pos_key = f"{sym}||{strategy_name}"
                     entry_fill = self._entry_fills.get(pos_key)
                     close_frac = (close_amt / entry_fill["size"]) if (entry_fill and entry_fill.get("size")) \
@@ -1117,7 +1142,10 @@ class TradingBot:
                     )
                 except Exception:
                     pass
-                close_order = await self.connector.create_order(sym, close_side, pos_info["amount"], pos_side=pos_side)
+                close_order = await self._create_order(
+                    sym, close_side, pos_info["amount"], pos_side=pos_side,
+                    strategy_name=strategy_name,
+                )
                 fill = self._close_fill_info(f"{sym}||{strategy_name}", close_order, price,
                                              pos_info["amount"], 1.0, final=True)
                 exit_px = fill["exit_avg_px"]
@@ -1187,8 +1215,9 @@ class TradingBot:
         last_error = None
         for attempt in range(2):
             try:
-                close_order = await self.connector.create_order(
+                close_order = await self._create_order(
                     symbol, close_side, amount, pos_side=side,
+                    strategy_name=strategy_name,
                 )
                 break
             except Exception as exc:
@@ -1383,7 +1412,11 @@ class TradingBot:
                 for pos in list(wt_longs):
                     slot_name = pos["strategy"]
                     try:
-                        close_order = await self.connector.create_order(sym, "sell", pos["amount"])
+                        close_order = await self._create_order(
+                            sym, "sell", pos["amount"],
+                            pos_side="long" if self._hedge_mode else None,
+                            strategy_name=slot_name,
+                        )
                         fill = self._close_fill_info(f"{sym}||{slot_name}", close_order, exit_price,
                                                      pos["amount"], 1.0, final=True)
                         _outcome = self._sig.record_outcome(
@@ -1455,7 +1488,11 @@ class TradingBot:
                         try:
                             ticker     = await self.connector.fetch_ticker(sym)
                             exit_price = ticker["last"]
-                            close_order = await self.connector.create_order(sym, "sell", existing["amount"])
+                            close_order = await self._create_order(
+                                sym, "sell", existing["amount"],
+                                pos_side="long" if self._hedge_mode else None,
+                                strategy_name=strategy_name,
+                            )
                             fill = self._close_fill_info(f"{sym}||{strategy_name}", close_order, exit_price,
                                                          existing["amount"], 1.0, final=True)
                             _outcome = self._sig.record_outcome(
@@ -1724,8 +1761,9 @@ class TradingBot:
             return
 
         try:
-            order = await self.connector.create_order(
-                sym, order_side, amount, pos_side=pos_side
+            order = await self._create_order(
+                sym, order_side, amount, pos_side=pos_side,
+                strategy_name=strategy_name,
             )
             # From here on, sizes/prices come from the exchange's post-fill
             # numbers (avgPx / fillSz / fee), not our request.
