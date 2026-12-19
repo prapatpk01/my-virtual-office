@@ -903,7 +903,7 @@ class OKXAdapter(BaseConnector):
                 price  = float(o.get("average") or o.get("price") or 0)
                 if status == "closed" or filled > 0:
                     fields = self._extract_fill_fields(o)
-                    if not fields.get("fee_ccy") or fields.get("realized_pnl") is None:
+                    if not fields.get("fee_ccy") or fields.get("realized_pnl") is None or fields.get("realized_pnl") == 0.0:
                         fallback_fee = self._fetch_order_fill_fee(symbol, order_id, int(o.get("timestamp") or 0))
                         if fallback_fee:
                             if not fields.get("fee_ccy") and fallback_fee.get("fee_ccy"):
