@@ -489,6 +489,8 @@ def chart(candles, payload: dict, path: str) -> bool:
 
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
+    if not paper and not env_bool("BITGET_LIVE_ARMED", False):
+        raise RuntimeError("LIVE EXECUTION LOCKED: set BITGET_LIVE_ARMED=true only after verifying the Bitget account and API key")
     symbols = [s.strip() for s in os.getenv(
         "SYMBOLS", "XAU/USDT:USDT,SOL/USDT:USDT,XAG/USDT:USDT,XRP/USDT:USDT,HYPE/USDT:USDT,BTC/USDT:USDT"
     ).split(",") if s.strip()]
@@ -597,7 +599,7 @@ async def main() -> None:
                 api_secret=os.getenv("BITGET_API_SECRET", ""),
                 api_passphrase=os.getenv("BITGET_API_PASSPHRASE", ""),
                 paper=False, leverage=leverage,
-                margin_mode=os.getenv("BITGET_MARGIN_MODE", "isolated"),
+                margin_mode=os.getenv("BITGET_MARGIN_MODE", "crossed"),
                 demo=os.getenv("BITGET_DEMO", "false").lower() in {"1", "true", "yes", "on"},
             )
         elif exchange_id == "okx":
@@ -867,10 +869,12 @@ async def main() -> None:
         if paper or live is None:
             return False
         try:
-            pos = await asyncio.to_thread(live.fetch_open_position, symbol)
+            expected_direction = bot.position.direction if bot.position else None
+            pos = await asyncio.to_thread(live.fetch_open_position, symbol, expected_direction)
         except Exception as error:
-            logger.warning("[%s] live reconcile failed: %s", symbol, error)
-            return False
+            logger.error("[%s] live reconcile failed; blocking entries until exchange state is verified: %s", symbol, error)
+            blocked_external.add(symbol)
+            return True
 
         if bot.position_open:
             if pos is None:
