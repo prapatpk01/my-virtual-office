@@ -279,7 +279,7 @@ class TradingBot:
             fill = None
             try:
                 # Pull the real close (avgPx/fee/realized pnl) from OKX history.
-                fill = await self._okx_last_close_fill(sym, side, strategy_name)
+                fill = await self._exchange_last_close_fill(sym, side, strategy_name)
                 if fill:
                     exit_px = fill.get("exit_avg_px", exit_px)
                     reason = fill.get("reason", reason)
@@ -303,9 +303,9 @@ class TradingBot:
             if self.telegram:
                 self.telegram.notify_trade_closed(sym, _outcome, self._sig.summary())
 
-    async def _okx_last_close_fill(self, symbol: str, side: str, strategy_name: Optional[str] = None) -> Optional[dict]:
+    async def _exchange_last_close_fill(self, symbol: str, side: str, strategy_name: Optional[str] = None) -> Optional[dict]:
         """Best-effort: fetch the most recent reduce-only (close) fill for a
-        symbol from OKX order history and shape it like _close_fill_info so the
+        symbol from exchange order history and shape it like _close_fill_info so the
         outcome/notification carry real avgPx/fee/realized-PnL. Returns None if
         unavailable."""
         if not hasattr(self.connector, "fetch_recent_closes"):
