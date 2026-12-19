@@ -224,7 +224,8 @@ class TradingBot:
         p=self.position; assert p
         self._update_excursions(price)
         actual_qty=p.size; actual_price=float(price)
-        gross_pnl=(actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty
+        accounting_entry=p.actual_entry_price or p.entry
+        gross_pnl=(actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty
         exit_fee=0.0; exit_fee_known=self.paper
         result=self.execution_callback("CLOSE_"+p.direction,{"symbol":self.symbol,"direction":p.direction,"price":price,
             "entry":p.entry,"size":p.size,"reason":reason}) if self.execution_callback else None
@@ -239,7 +240,7 @@ class TradingBot:
                 if filled>0: actual_qty=min(p.size,filled)
                 if fill_px>0: actual_price=fill_px
                 if result.get("_realized_pnl") is not None: gross_pnl=float(result.get("_realized_pnl") or 0.0)
-                else: gross_pnl=(actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty
+                else: gross_pnl=(actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty
                 exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper()
                 if "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
                     exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
@@ -283,11 +284,11 @@ class TradingBot:
         result=self.execution_callback("CLOSE_PARTIAL",{"symbol":self.symbol,"direction":p.direction,"price":requested_price,
             "entry":p.entry,"size":requested_qty,"reason":reason}) if self.execution_callback else None
         actual_qty=requested_qty; actual_price=requested_price
-        gross_pnl=((actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty)
+        gross_pnl=((actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty)
         if isinstance(result,dict):
             if result.get("_already_flat"):
                 actual_qty=p.size
-                gross_pnl=((actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty)
+                gross_pnl=((actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty)
             else:
                 filled=float(result.get("_exit_fill_sz") or 0.0); fill_px=float(result.get("_exit_avg_px") or 0.0)
                 if filled>0: actual_qty=min(p.size,filled)
@@ -355,7 +356,8 @@ class TradingBot:
     def reconcile_exchange_closed(self,price:float,reason:str="EXCHANGE_CLOSED"):
         p=self.position
         if not p:return None
-        px=float(price or p.entry); pnl=(px-p.entry)*p.size if p.direction=="LONG" else (p.entry-px)*p.size
+        px=float(price or p.entry); accounting_entry=p.actual_entry_price or p.entry
+        pnl=(px-accounting_entry)*p.size if p.direction=="LONG" else (accounting_entry-px)*p.size
         ir=p.initial_risk_usdt or (abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12)); rr=pnl/ir if ir else 0.0
         payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":px,"entry":p.entry,"sl":p.sl,
                  "tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":p.size,"strategy":p.strategy,"trigger":p.trigger,
