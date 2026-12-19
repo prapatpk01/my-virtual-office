@@ -67,12 +67,23 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 def build_config() -> dict:
+    exchange = os.environ.get("EXCHANGE", "okx").strip().lower()
+    # Keep the legacy EXCHANGE_API_* values intact for OKX rollback. Bitget
+    # credentials are intentionally isolated under BITGET_API_* variables.
+    if exchange == "bitget":
+        api_key = os.environ.get("BITGET_API_KEY", "")
+        api_secret = os.environ.get("BITGET_API_SECRET", "")
+        api_passphrase = os.environ.get("BITGET_API_PASSPHRASE", "")
+    else:
+        api_key = os.environ.get("EXCHANGE_API_KEY", "")
+        api_secret = os.environ.get("EXCHANGE_API_SECRET", "")
+        api_passphrase = os.environ.get("EXCHANGE_PASSPHRASE", "")
     return {
         # ── Exchange ──────────────────────────────────────────────────────
-        "exchange":         os.environ.get("EXCHANGE",          "okx"),
-        "api_key":          os.environ.get("EXCHANGE_API_KEY",  ""),
-        "api_secret":       os.environ.get("EXCHANGE_API_SECRET", ""),
-        "api_passphrase":   os.environ.get("EXCHANGE_PASSPHRASE", ""),
+        "exchange":         exchange,
+        "api_key":          api_key,
+        "api_secret":       api_secret,
+        "api_passphrase":   api_passphrase,
         "margin_mode":      os.environ.get("MARGIN_MODE", "cross").strip().lower(),
         "bitget_demo":      _env_bool("BITGET_DEMO_TRADING", False),
         "paper":            _env_bool("PAPER_TRADING", False),
