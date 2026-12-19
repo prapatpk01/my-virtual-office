@@ -170,7 +170,7 @@ class BitgetConnector(BinanceConnector):
                 elif fetched.get("fees"):
                     fee_cost = sum(abs(float(x.get("cost") or 0)) for x in fetched["fees"])
                 info = fetched.get("info") or {}
-                for key in ("profit", "pnl", "realizedPnl"):
+                for key in ("totalProfits", "profit", "pnl", "realizedPnl"):
                     if info.get(key) not in (None, ""):
                         try:
                             realized_pnl = float(info[key])
@@ -314,6 +314,73 @@ class BitgetConnector(BinanceConnector):
                     )
             raise
         return True
+
+    async def fetch_closed_orders_raw(
+        self, symbol: str, since: Optional[int] = None, limit: int = 100,
+    ) -> list[dict]:
+        """Normalize Bitget Classic V2 order history for close-fill accounting."""
+        if self.paper:
+            return []
+        response = await self._private(
+            "v2/mix/order/orders-history", method="GET",
+            params={
+                "productType": self.PRODUCT_TYPE,
+                "symbol": self._raw_symbol(symbol),
+                "limit": str(min(max(int(limit), 1), 100)),
+            },
+        )
+        rows = ((response or {}).get("data") or {}).get("entrustedList") or []
+        out = []
+        close_sides = {
+            "close", "reduce_close_long", "reduce_close_short",
+            "burst_close_long", "burst_close_short",
+            "offset_close_long", "offset_close_short",
+            "delivery_close_long", "delivery_close_short",
+            "dte_sys_adl_close_long", "dte_sys_adl_close_short",
+        }
+        for row in rows:
+            filled = float(row.get("baseVolume") or 0)
+            if filled <= 0 or str(row.get("status") or "").lower() != "filled":
+                continue
+            trade_side = str(row.get("tradeSide") or "").lower()
+            reduce_only = (
+                trade_side in close_sides
+                or str(row.get("reduceOnly") or "").upper() == "YES"
+            )
+            fee = abs(float(row.get("fee") or 0))
+            pnl_raw = row.get("totalProfits")
+            try:
+                pnl = float(pnl_raw) if pnl_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                pnl = None
+            ts_raw = row.get("uTime") or row.get("cTime") or 0
+            try:
+                ts = int(float(ts_raw))
+            except (TypeError, ValueError):
+                ts = 0
+            out.append({
+                "symbol": symbol,
+                "side": str(row.get("side") or "").lower(),
+                "pos_side": str(row.get("posSide") or "").lower(),
+                "price": float(row.get("priceAvg") or row.get("price") or 0),
+                "amount": filled,
+                "fee": fee,
+                "pnl": pnl,
+                "reduce_only": reduce_only,
+                "ts": ts,
+                "ord_id": str(row.get("orderId") or ""),
+                "trade_side": trade_side,
+                "leverage": float(row.get("leverage") or 0) if row.get("leverage") else None,
+            })
+        out.sort(key=lambda item: item["ts"])
+        return out
+
+    async def fetch_recent_closes(self, symbol: str, limit: int = 5) -> list[dict]:
+        orders = await self.fetch_closed_orders_raw(
+            symbol, limit=max(int(limit) * 8, 50),
+        )
+        closes = [item for item in orders if item.get("reduce_only")]
+        return list(reversed(closes))[:limit]
 
     async def fetch_position_tpsl(
         self, symbol: str, pos_side: str, entry_price: Optional[float] = None,
