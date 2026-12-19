@@ -220,14 +220,9 @@ class BitgetConnector(BinanceConnector):
                 out.append(row)
         return out
 
-    async def _cancel_bot_plan_orders(
-        self, symbol: str, pos_side: str, strategy_id: Optional[str] = None,
+    async def _cancel_plan_ids(
+        self, symbol: str, plan_type: str, order_ids: list[dict],
     ) -> None:
-        rows = await self._fetch_bot_plan_orders(symbol, pos_side, strategy_id)
-        order_ids = [
-            {"orderId": str(row["orderId"])}
-            for row in rows if row.get("orderId")
-        ]
         if not order_ids:
             return
         await self._private(
@@ -236,9 +231,27 @@ class BitgetConnector(BinanceConnector):
                 "productType": self.PRODUCT_TYPE,
                 "symbol": self._raw_symbol(symbol),
                 "marginCoin": self.MARGIN_COIN,
+                "planType": plan_type,
                 "orderIdList": order_ids,
             },
         )
+
+    async def _cancel_bot_plan_orders(
+        self, symbol: str, pos_side: str, strategy_id: Optional[str] = None,
+    ) -> None:
+        rows = await self._fetch_bot_plan_orders(symbol, pos_side, strategy_id)
+        grouped = {"loss_plan": [], "profit_plan": []}
+        for row in rows:
+            client_oid = str(row.get("clientOid") or "")
+            plan_type = (
+                "loss_plan" if "-SL-" in client_oid
+                else "profit_plan" if "-TP-" in client_oid
+                else None
+            )
+            if plan_type and row.get("orderId"):
+                grouped[plan_type].append({"orderId": str(row["orderId"])})
+        for plan_type, order_ids in grouped.items():
+            await self._cancel_plan_ids(symbol, plan_type, order_ids)
 
     async def set_position_tpsl(
         self, symbol: str, pos_side: str, amount: float,
@@ -262,7 +275,7 @@ class BitgetConnector(BinanceConnector):
         raw_symbol = self._raw_symbol(symbol)
         old_rows = await self._fetch_bot_plan_orders(symbol, pos_side, strategy_id)
         strategy_token = self._strategy_token(strategy_id)
-        new_order_ids = []
+        new_order_ids = {"loss_plan": [], "profit_plan": []}
         try:
             # Place replacement protection first. If placement fails, the old
             # bot-owned plans remain live; no unprotected gap is introduced.
@@ -290,44 +303,36 @@ class BitgetConnector(BinanceConnector):
                 )
                 order_id = ((placed or {}).get("data") or {}).get("orderId")
                 if order_id:
-                    new_order_ids.append({"orderId": str(order_id)})
+                    new_order_ids[plan_type].append({"orderId": str(order_id)})
                 logger.info(
                     "[Bitget TPSL] %s %s %s @ %s size=%s",
                     symbol, pos_side, plan_type, payload["triggerPrice"], payload["size"],
                 )
-            old_ids = [
-                {"orderId": str(row["orderId"])}
-                for row in old_rows if row.get("orderId")
-            ]
-            if old_ids:
-                await self._private(
-                    "v2/mix/order/cancel-plan-order",
-                    params={
-                        "productType": self.PRODUCT_TYPE,
-                        "symbol": raw_symbol,
-                        "marginCoin": self.MARGIN_COIN,
-                        "orderIdList": old_ids,
-                    },
+            old_grouped = {"loss_plan": [], "profit_plan": []}
+            for row in old_rows:
+                client_oid = str(row.get("clientOid") or "")
+                plan_type = (
+                    "loss_plan" if "-SL-" in client_oid
+                    else "profit_plan" if "-TP-" in client_oid
+                    else None
                 )
+                if plan_type and row.get("orderId"):
+                    old_grouped[plan_type].append({"orderId": str(row["orderId"])})
+            for plan_type, order_ids in old_grouped.items():
+                await self._cancel_plan_ids(symbol, plan_type, order_ids)
         except Exception:
             # If a replacement is only partially placed, remove those new
             # orders and preserve the previous protection. The bot's strict
             # protection handler will flatten the position if this update fails.
-            if new_order_ids:
+            for plan_type, order_ids in new_order_ids.items():
+                if not order_ids:
+                    continue
                 try:
-                    await self._private(
-                        "v2/mix/order/cancel-plan-order",
-                        params={
-                            "productType": self.PRODUCT_TYPE,
-                            "symbol": raw_symbol,
-                            "marginCoin": self.MARGIN_COIN,
-                            "orderIdList": new_order_ids,
-                        },
-                    )
+                    await self._cancel_plan_ids(symbol, plan_type, order_ids)
                 except Exception as cancel_exc:
                     logger.critical(
-                        "[Bitget TPSL] failed to cancel partial replacement orders %s: %s",
-                        symbol, cancel_exc,
+                        "[Bitget TPSL] failed to cancel partial replacement orders %s (%s): %s",
+                        symbol, plan_type, cancel_exc,
                     )
             raise
         return True
