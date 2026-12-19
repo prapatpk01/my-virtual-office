@@ -600,7 +600,7 @@ async def main() -> None:
                 api_passphrase=os.getenv("BITGET_API_PASSPHRASE", ""),
                 paper=False, leverage=leverage,
                 margin_mode=os.getenv("BITGET_MARGIN_MODE", "crossed"),
-                demo=os.getenv("BITGET_DEMO", "false").lower() in {"1", "true", "yes", "on"},
+                demo=os.getenv("BITGET_DEMO", "true").lower() in {"1", "true", "yes", "on"},
             )
         elif exchange_id == "okx":
             from trading.connectors.okx_adapter import OKXAdapter
