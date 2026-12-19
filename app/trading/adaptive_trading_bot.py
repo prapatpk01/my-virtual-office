@@ -284,6 +284,7 @@ class TradingBot:
         result=self.execution_callback("CLOSE_PARTIAL",{"symbol":self.symbol,"direction":p.direction,"price":requested_price,
             "entry":p.entry,"size":requested_qty,"reason":reason}) if self.execution_callback else None
         actual_qty=requested_qty; actual_price=requested_price
+        accounting_entry=p.actual_entry_price or p.entry
         gross_pnl=((actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty)
         if isinstance(result,dict):
             if result.get("_already_flat"):
@@ -294,14 +295,14 @@ class TradingBot:
                 if filled>0: actual_qty=min(p.size,filled)
                 if fill_px>0: actual_price=fill_px
                 if result.get("_realized_pnl") is not None: gross_pnl=float(result.get("_realized_pnl") or 0.0)
-                else: gross_pnl=((actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty)
+                else: gross_pnl=((actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty)
         exit_fee=0.0; exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper() if isinstance(result,dict) else ""
         exit_fee_known=self.paper
         if isinstance(result,dict) and "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
             exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
         entry_fee_alloc=min(p.entry_fee_remaining_usdt,p.entry_fee_usdt*actual_qty/max(p.initial_size,1e-12))
         total_fees=entry_fee_alloc+exit_fee; net_pnl=gross_pnl-total_fees
-        initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12)
+        initial_risk=p.initial_risk_usdt or (abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12))
         gross_r=gross_pnl/initial_risk if initial_risk else r_multiple
         net_r=net_pnl/initial_risk if initial_risk else r_multiple
         p.entry_fee_remaining_usdt=max(0.0,p.entry_fee_remaining_usdt-entry_fee_alloc)
