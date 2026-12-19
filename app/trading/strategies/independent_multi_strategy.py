@@ -689,7 +689,8 @@ class Arbiter:
             weight_sum = sum(weight for _, weight in weighted)
             support = sum(_f(c["confidence"]) * weight for c, weight in weighted)
             quality = support / weight_sum if weight_sum else 0.0
-            # Confluence is deliberately capped: modules share price data and are not independent votes.\n            bonus = min(0.03, self.confluence_bonus * max(0, len(group) - 1))
+            # Confluence is deliberately capped: modules share price data and are not independent votes.
+            bonus = min(0.03, self.confluence_bonus * max(0, len(group) - 1))
             side[direction] = {
                 "quality": quality,
                 "support": support,
