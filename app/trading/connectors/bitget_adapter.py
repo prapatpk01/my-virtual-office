@@ -17,7 +17,7 @@ import ccxt.async_support as ccxt_async
 from .base import OHLCV, Balance, BaseConnector, OrderResult
 
 log = logging.getLogger("bitget_adapter")
-PRODUCT_TYPE = "USDT-FUTURES"
+PRODUCT_TYPE = os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").upper()
 MARGIN_COIN = "USDT"
 
 
