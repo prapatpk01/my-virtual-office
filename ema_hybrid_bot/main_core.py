@@ -299,8 +299,20 @@ class Bot(base.Bot):
         final_fee = float(getattr(final_order, "fee_cost", 0.0) or 0.0)
         tp1_gross = float(pos.get("tp1_gross_pnl", tp1_net) or 0.0)
         tp1_fees = float(pos.get("tp1_fees") or 0.0)
-        open_fee = initial_amount * entry * float(getattr(self.cfg, "fee_rate", 0.0) or 0.0)
+        # Entry fee is captured from the actual OKX fill (or PAPER simulator)
+        # and persisted with the position. Only legacy positions fall back to
+        # the configured rate; keep that estimate explicitly labelled.
+        stored_open_fee = pos.get("open_fee")
+        open_fee = (
+            float(stored_open_fee)
+            if stored_open_fee is not None
+            else initial_amount * entry * float(getattr(self.cfg, "fee_rate", 0.0) or 0.0)
+        )
+        open_fee_source = str(pos.get("open_fee_source") or (
+            "CONFIG_ESTIMATE_LEGACY" if stored_open_fee is None else "RECORDED_FILL"
+        ))
         gross = tp1_gross + final_gross
+        # fee_cost is signed: positive = charged, negative = rebate.
         fees = tp1_fees + final_fee + open_fee
         net = gross - fees
         risk = float(pos.get("risk") or abs(entry - float(pos.get("initial_sl") or pos.get("sl") or 0.0)))
@@ -344,10 +356,14 @@ class Bot(base.Bot):
             "final_gross_pnl": round(final_gross, 8),
             "final_fee": round(final_fee, 8),
             "open_fee": round(open_fee, 8),
+            "open_fee_source": open_fee_source,
+            "funding_fee": 0.0,
             "gross_pnl": round(gross, 8),
             "total_fees": round(fees, 8),
             "net_pnl": round(net, 8),
             "pnl": round(net, 8),
+            "gross_r": round(gross / risk_usd, 6) if risk_usd > 0 else None,
+            "net_r": round(net / risk_usd, 6) if risk_usd > 0 else None,
             "realized_r": round(net / risk_usd, 6) if risk_usd > 0 else None,
             "exit_type": str(exit_reason).upper(),
             "risk_source": str(pos.get("risk_source") or "UNKNOWN"),
