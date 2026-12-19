@@ -65,6 +65,10 @@ class Position:
     entry_health_score: int = 0
     mae_price: float = 0.0
     mfe_price: float = 0.0
+    entry_fee_usdt: float = 0.0
+    entry_fee_remaining_usdt: float = 0.0
+    fees_paid_usdt: float = 0.0
+    fee_data_complete: bool = False
 
 
 class TradingBot:
@@ -217,50 +221,95 @@ class TradingBot:
     def _close(self, price: float, reason: str):
         p=self.position; assert p
         self._update_excursions(price)
-        pnl=(price-p.entry)*p.size if p.direction=="LONG" else (p.entry-price)*p.size
-        initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12); r=pnl/initial_risk if initial_risk else 0.0
+        actual_qty=p.size; actual_price=float(price)
+        gross_pnl=(actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty
+        exit_fee=0.0; exit_fee_known=self.paper
+        result=self.execution_callback("CLOSE_"+p.direction,{"symbol":self.symbol,"direction":p.direction,"price":price,
+            "entry":p.entry,"size":p.size,"reason":reason}) if self.execution_callback else None
+        if isinstance(result,dict):
+            if result.get("_already_flat"):
+                actual_qty=0.0
+            else:
+                filled=float(result.get("_exit_fill_sz") or 0.0)
+                fill_px=float(result.get("_exit_avg_px") or 0.0)
+                if filled>0: actual_qty=min(p.size,filled)
+                if fill_px>0: actual_price=fill_px
+                if "_realized_pnl" in result: gross_pnl=float(result.get("_realized_pnl") or 0.0)
+                else: gross_pnl=(actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty
+                exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper()
+                if "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
+                    exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
+                elif self.paper:
+                    exit_fee_known=True
+        elif self.paper:
+            exit_fee_known=True
+        entry_fee_alloc=(p.entry_fee_remaining_usdt if actual_qty>=p.size-1e-12 else
+                         p.entry_fee_usdt*actual_qty/max(p.initial_size,1e-12))
+        entry_fee_alloc=min(p.entry_fee_remaining_usdt,entry_fee_alloc)
+        total_fees=entry_fee_alloc+exit_fee
+        net_pnl=gross_pnl-total_fees
+        initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12)
+        gross_r=gross_pnl/initial_risk if initial_risk else 0.0
+        net_r=net_pnl/initial_risk if initial_risk else 0.0
+        p.entry_fee_remaining_usdt=max(0.0,p.entry_fee_remaining_usdt-entry_fee_alloc)
+        p.fees_paid_usdt+=exit_fee
+        p.fee_data_complete=bool(p.fee_data_complete and exit_fee_known)
         risk_distance=abs(p.entry-p.initial_sl)
-        payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":price,"entry":p.entry,
-                 "sl":p.sl,"initial_sl":p.initial_sl,"tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":p.size,"initial_size":p.initial_size,"strategy":p.strategy,
-                 "trigger":p.trigger,"reason":reason,"pnl":pnl,"r_multiple":r,"amd_cycle_id":p.amd_cycle_id,
+        payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":actual_price,"entry":p.entry,
+                 "sl":p.sl,"initial_sl":p.initial_sl,"tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":actual_qty,"initial_size":p.initial_size,"strategy":p.strategy,
+                 "trigger":p.trigger,"reason":reason,"pnl":net_pnl,"gross_pnl":gross_pnl,"fees_usdt":total_fees,
+                 "entry_fee_usdt":entry_fee_alloc,"exit_fee_usdt":exit_fee,"fee_data_complete":p.fee_data_complete,
+                 "r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,"amd_cycle_id":p.amd_cycle_id,
                  "quality_score":p.quality_score,"position_id":self._position_id(p),
                  "entry_health_score":int(p.entry_health_score),"mae_price":float(p.mae_price),
                  "mfe_price":float(p.mfe_price),"mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
                  "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
-        if self.execution_callback:self.execution_callback("CLOSE_"+p.direction,payload)
-        total_trade_pnl=p.realized_pnl+pnl
+        total_trade_pnl=p.realized_pnl+net_pnl
         self._record_outcome(total_trade_pnl)
         if reason in {"SL","LOCKED_SL"}:
             self.cooldown_remaining=COOLDOWN_BARS
             if p.amd_cycle_id:self.blocked_amd_cycle_id=p.amd_cycle_id
-        self.position=None; self.save_state(); self.last_signal=f"CLOSE {reason} pnl=${pnl:+.2f} trade=${total_trade_pnl:+.2f}"
+        self.position=None; self.save_state(); self.last_signal="CLOSE {} net={:+.2f} ({:+.2f}R) fees={:.4f}".format(reason,net_pnl,net_r,total_fees)
         return {"event":"CLOSE",**payload}
 
     def _partial(self, price: float, qty: float, reason: str, r_multiple: float):
         p=self.position; assert p
         self._update_excursions(float(price))
         requested_qty=min(max(float(qty),0.0),p.size); requested_price=float(price)
-        estimated_pnl=((requested_price-p.entry)*requested_qty if p.direction=="LONG" else (p.entry-requested_price)*requested_qty)
-        initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12); estimated_r=estimated_pnl/initial_risk if initial_risk else r_multiple
+        result=self.execution_callback("CLOSE_PARTIAL",{"symbol":self.symbol,"direction":p.direction,"price":requested_price,
+            "entry":p.entry,"size":requested_qty,"reason":reason}) if self.execution_callback else None
+        actual_qty=requested_qty; actual_price=requested_price
+        gross_pnl=((actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty)
+        if isinstance(result,dict):
+            if result.get("_already_flat"): actual_qty=p.size
+            else:
+                filled=float(result.get("_exit_fill_sz") or 0.0); fill_px=float(result.get("_exit_avg_px") or 0.0)
+                if filled>0: actual_qty=min(p.size,filled)
+                if fill_px>0: actual_price=fill_px
+                if "_realized_pnl" in result: gross_pnl=float(result.get("_realized_pnl") or 0.0)
+                else: gross_pnl=((actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty)
+        exit_fee=0.0; exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper() if isinstance(result,dict) else ""
+        exit_fee_known=self.paper
+        if isinstance(result,dict) and "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
+            exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
+        entry_fee_alloc=min(p.entry_fee_remaining_usdt,p.entry_fee_usdt*actual_qty/max(p.initial_size,1e-12))
+        total_fees=entry_fee_alloc+exit_fee; net_pnl=gross_pnl-total_fees
+        initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12)
+        gross_r=gross_pnl/initial_risk if initial_risk else r_multiple
+        net_r=net_pnl/initial_risk if initial_risk else r_multiple
+        p.entry_fee_remaining_usdt=max(0.0,p.entry_fee_remaining_usdt-entry_fee_alloc)
+        p.fees_paid_usdt+=exit_fee; p.fee_data_complete=bool(p.fee_data_complete and exit_fee_known)
+        p.realized_pnl += net_pnl
         risk_distance=abs(p.entry-p.initial_sl)
-        payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":requested_price,"entry":p.entry,
-                 "size":requested_qty,"initial_size":p.initial_size,"trigger":p.trigger,"reason":reason,"pnl":estimated_pnl,"r_multiple":estimated_r,
+        payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":actual_price,"entry":p.entry,
+                 "size":actual_qty,"initial_size":p.initial_size,"trigger":p.trigger,"reason":reason,"pnl":net_pnl,
+                 "gross_pnl":gross_pnl,"fees_usdt":total_fees,"entry_fee_usdt":entry_fee_alloc,"exit_fee_usdt":exit_fee,
+                 "fee_data_complete":p.fee_data_complete,"r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,
                  "position_id":self._position_id(p),"entry_health_score":int(p.entry_health_score),
                  "mae_price":float(p.mae_price),"mfe_price":float(p.mfe_price),
                  "mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
                  "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
-        result=self.execution_callback("CLOSE_PARTIAL",payload) if self.execution_callback else None
-        actual_qty=requested_qty; actual_price=requested_price; actual_pnl=None; already_flat=False
-        if isinstance(result,dict):
-            already_flat=bool(result.get("_already_flat")); filled=float(result.get("_exit_fill_sz") or 0); fill_px=float(result.get("_exit_avg_px") or 0)
-            if already_flat:actual_qty=p.size
-            elif filled>0:actual_qty=min(p.size,filled)
-            if fill_px>0:actual_price=fill_px
-            if "_realized_pnl" in result:actual_pnl=float(result.get("_realized_pnl") or 0)
-        pnl=actual_pnl if actual_pnl is not None else ((actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty)
-        rr=pnl/initial_risk if initial_risk else r_multiple
-        p.realized_pnl += pnl
-        return {"event":"PARTIAL",**payload,"price":actual_price,"size":actual_qty,"pnl":pnl,"r_multiple":rr,"already_flat":already_flat}
+        return {"event":"PARTIAL",**payload,"already_flat":bool(isinstance(result,dict) and result.get("_already_flat"))}
 
     def _amend_exchange_sl(self,new_sl:float)->None:
         p=self.position
@@ -375,11 +424,19 @@ class TradingBot:
         payload["symbol"]=self.symbol; result=self.execution_callback("OPEN_"+direction,payload) if self.execution_callback else None
         actual_size=payload["size"]
         if isinstance(result,dict):actual_size=float(result.get("_filled_coins") or actual_size)
+        entry_fee_ccy=str(result.get("_entry_fee_ccy","") or "").upper() if isinstance(result,dict) else ""
+        entry_fee_raw=float(result.get("_entry_fee",0.0) or 0.0) if isinstance(result,dict) else 0.0
+        entry_fee_usdt=entry_fee_raw if entry_fee_ccy in {"USDT","USDC"} else 0.0
+        fee_data_complete=bool(not self.paper and isinstance(result,dict) and entry_fee_ccy in {"USDT","USDC"})
         self.position=Position(direction=direction,entry=payload["entry"],sl=payload["sl"],initial_sl=payload["sl"],tp=payload["tp2"],
                                tp1=payload["tp1"],tp2=payload["tp2"],size=actual_size,initial_size=actual_size,strategy=payload["strategy"],
                                trigger=payload["trigger"],opened_at=time.time(),style="SMC_MTF_V2",tss_bias=payload["tss_bias"],
                                structure=payload["structure"],amd_phase=payload["amd_phase"],ifvg_low=payload["ifvg_low"],ifvg_high=payload["ifvg_high"],
                                manipulation_low=payload["manipulation_low"],manipulation_high=payload["manipulation_high"],amd_cycle_id=payload["amd_cycle_id"],
-                               quality_score=payload["quality_score"],sl_algo_id=(str(result.get("_sl_algo_id") or "") if isinstance(result,dict) else ""))
+                               quality_score=payload["quality_score"],sl_algo_id=(str(result.get("_sl_algo_id") or "") if isinstance(result,dict) else ""),
+                               entry_fee_usdt=entry_fee_usdt,entry_fee_remaining_usdt=entry_fee_usdt,
+                               fees_paid_usdt=entry_fee_usdt,fee_data_complete=fee_data_complete)
         self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"
-        return {"event":"OPEN",**payload,"position_id":self._position_id(self.position)}
+        return {"event":"OPEN",**payload,"position_id":self._position_id(self.position),
+                "entry_fee_usdt":entry_fee_usdt,"fee_data_complete":fee_data_complete,
+                "gross_rr_tp1":TP1_R,"gross_rr_tp2":TP2_R}
