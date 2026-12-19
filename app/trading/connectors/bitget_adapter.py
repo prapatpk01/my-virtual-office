@@ -1,0 +1,454 @@
+"""Bitget USDT-M perpetual connector for Adaptive SMC.
+
+Uses Bitget Classic Futures API through CCXT (V2). Live orders are hedge-mode,
+isolated-margin, USDT-settled. Demo API keys require BITGET_DEMO=true.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import ccxt
+import ccxt.async_support as ccxt_async
+
+from .base import OHLCV, Balance, BaseConnector, OrderResult
+
+log = logging.getLogger("bitget_adapter")
+PRODUCT_TYPE = "USDT-FUTURES"
+MARGIN_COIN = "USDT"
+
+
+class BitgetAdapter(BaseConnector):
+    FILL_POLL_INTERVAL = 0.5
+    FILL_POLL_TIMEOUT = 15.0
+
+    def __init__(self, api_key: str = "", api_secret: str = "",
+                 api_passphrase: str = "", paper: bool = False,
+                 leverage: int = 20, margin_mode: str = "isolated",
+                 demo: Optional[bool] = None):
+        super().__init__(
+            api_key=api_key or os.getenv("BITGET_API_KEY", ""),
+            api_secret=api_secret or os.getenv("BITGET_API_SECRET", ""),
+            paper=paper,
+        )
+        self.passphrase = api_passphrase or os.getenv("BITGET_API_PASSPHRASE", "")
+        self.leverage = max(1, int(leverage))
+        self.margin_mode = (os.getenv("BITGET_MARGIN_MODE", margin_mode) or margin_mode).lower()
+        self.demo = (os.getenv("BITGET_DEMO", "false").lower() in {"1", "true", "yes", "on"}) if demo is None else bool(demo)
+        if self.margin_mode not in {"isolated", "crossed"}:
+            raise ValueError("BITGET_MARGIN_MODE must be isolated or crossed")
+        cfg = {
+            "apiKey": self.api_key,
+            "secret": self.api_secret,
+            "password": self.passphrase,
+            "enableRateLimit": True,
+            "timeout": 30000,
+            "options": {"defaultType": "swap", "defaultSubType": "linear"},
+        }
+        # Bitget Demo Trading requires a Demo API key and paptrading header.
+        if self.demo:
+            cfg["headers"] = {"paptrading": "1"}
+        self._ex = ccxt.bitget(cfg)
+        self._aex = ccxt_async.bitget(cfg)
+        self._ready: set[str] = set()
+        self._sl_ids: Dict[Tuple[str, str], str] = {}
+        self._tp_ids: Dict[Tuple[str, str], str] = {}
+        if self.demo and not self.paper:
+            log.warning("[Bitget] Demo API mode enabled; use a Bitget Demo API key")
+
+    def _call(self, fn, *args, **kwargs):
+        last = None
+        for attempt in range(5):
+            try:
+                return fn(*args, **kwargs)
+            except (ccxt.NetworkError, ccxt.ExchangeNotAvailable, ccxt.RateLimitExceeded) as exc:
+                last = exc
+                if attempt == 4:
+                    raise
+                time.sleep(min(1.5 * (2 ** attempt), 8))
+        raise last
+
+    async def _acall(self, fn, *args, **kwargs):
+        last = None
+        for attempt in range(4):
+            try:
+                return await fn(*args, **kwargs)
+            except (ccxt_async.NetworkError, ccxt_async.ExchangeNotAvailable,
+                    ccxt_async.RateLimitExceeded) as exc:
+                last = exc
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(min(1.5 * (2 ** attempt), 8))
+        raise last
+
+    def _market(self, symbol: str) -> dict:
+        if not self._ex.markets:
+            self._call(self._ex.load_markets)
+        market = self._ex.market(symbol)
+        if not market.get("swap") or market.get("quote") != "USDT":
+            raise ValueError(f"{symbol} is not a Bitget USDT-margined perpetual contract")
+        return market
+
+    def _market_id(self, symbol: str) -> str:
+        return str(self._market(symbol)["id"]).upper()
+
+    def _contract_size(self, symbol: str) -> float:
+        value = float(self._market(symbol).get("contractSize") or 1.0)
+        return value if value > 0 else 1.0
+
+    def _ensure_ready(self, symbol: str) -> None:
+        if symbol in self._ready:
+            return
+        self._market(symbol)
+        try:
+            self._call(self._ex.set_position_mode, True, symbol,
+                       {"productType": PRODUCT_TYPE})
+        except Exception as exc:
+            # Bitget rejects a mode change while any order/position is open.
+            # Continue only if the account is already in hedge mode.
+            log.warning("[Bitget] set hedge mode for %s: %s", symbol, exc)
+        try:
+            self._call(self._ex.set_margin_mode, self.margin_mode, symbol,
+                       {"productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN})
+        except Exception as exc:
+            log.info("[Bitget] margin mode unchanged for %s: %s", symbol, exc)
+        for hold_side in ("long", "short"):
+            self._call(self._ex.set_leverage, self.leverage, symbol, {
+                "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
+                "holdSide": hold_side,
+            })
+        self._ready.add(symbol)
+        log.info("[Bitget] %s ready: hedge / %s / %dx", symbol, self.margin_mode, self.leverage)
+
+    def _extract_fee(self, order: dict) -> dict:
+        info = order.get("info") or {}
+        fee_info = order.get("fee") or {}
+        fee = abs(float(fee_info.get("cost") or info.get("fee") or info.get("fillFee") or 0))
+        currency = str(fee_info.get("currency") or info.get("feeCoin") or info.get("feeCurrency") or "").upper()
+        pnl = info.get("profit")
+        if pnl is None:
+            pnl = info.get("realizedPnl")
+        return {"avg_px": float(order.get("average") or order.get("price") or 0),
+                "fill_sz": float(order.get("filled") or 0),
+                "fee": fee, "fee_ccy": currency,
+                "realized_pnl": float(pnl) if pnl not in (None, "") else None}
+
+    def _fetch_fill_fees(self, symbol: str, order_id: str, since_ms: int = 0) -> dict:
+        try:
+            trades = self._call(self._ex.fetch_my_trades, symbol,
+                                max(0, since_ms - 5000) if since_ms else None,
+                                100, {"orderId": str(order_id)})
+            matched = [t for t in (trades or [])
+                       if str(t.get("order") or (t.get("info") or {}).get("orderId") or "") == str(order_id)]
+            if not matched:
+                return {}
+            currencies = {str((t.get("fee") or {}).get("currency") or "").upper()
+                          for t in matched if (t.get("fee") or {}).get("currency")}
+            fee_known = bool(currencies) and len(currencies) == 1
+            return {
+                "fee": sum(abs(float((t.get("fee") or {}).get("cost") or 0)) for t in matched),
+                "fee_ccy": next(iter(currencies)) if fee_known else "",
+                "realized_pnl": None,
+            }
+        except Exception as exc:
+            log.warning("[Bitget] fill fee lookup failed %s: %s", order_id, exc)
+            return {}
+
+    def _await_fill_sync(self, symbol: str, order_id: str):
+        if not order_id:
+            return 0.0, 0.0, {}
+        deadline = time.monotonic() + self.FILL_POLL_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                order = self._call(self._ex.fetch_order, order_id, symbol)
+                filled = float(order.get("filled") or 0)
+                status = str(order.get("status") or "")
+                if filled > 0 or status == "closed":
+                    fields = self._extract_fee(order)
+                    if not fields.get("fee_ccy"):
+                        fallback = self._fetch_fill_fees(symbol, order_id, int(order.get("timestamp") or 0))
+                        if fallback.get("fee_ccy"):
+                            fields.update(fallback)
+                    return filled, fields.get("avg_px", 0.0), fields
+                if status in {"canceled", "rejected", "expired"}:
+                    return 0.0, 0.0, {}
+            except Exception as exc:
+                log.debug("[Bitget] fill poll %s: %s", order_id, exc)
+            time.sleep(self.FILL_POLL_INTERVAL)
+        log.warning("[Bitget] fill confirmation timeout: %s", order_id)
+        return 0.0, 0.0, {}
+
+    def _plan_rows(self, symbol: str, side: str) -> list:
+        try:
+            response = self._call(
+                self._ex.privateMixGetV2MixOrderOrdersPlanPending,
+                {"planType": "profit_loss", "productType": PRODUCT_TYPE,
+                 "symbol": self._market_id(symbol)},
+            )
+            data = response.get("data") or {}
+            rows = data.get("entrustedList") or data.get("list") or []
+            return [r for r in rows if str(r.get("posSide") or r.get("holdSide") or "").lower() == side]
+        except Exception as exc:
+            log.warning("[Bitget] unable to read attached TPSL %s %s: %s", symbol, side, exc)
+            return []
+
+    def fetch_attached_sl_tp(self, symbol: str, side: str) -> Optional[Dict[str, Any]]:
+        rows = self._plan_rows(symbol, side)
+        if not rows:
+            return None
+        row = next((r for r in rows if r.get("stopLossTriggerPrice")), rows[0])
+        sl = float(row.get("stopLossTriggerPrice") or row.get("triggerPrice") or 0)
+        tp = float(row.get("stopSurplusTriggerPrice") or 0)
+        order_id = str(row.get("orderId") or "")
+        if order_id:
+            self._sl_ids[(symbol, side)] = order_id
+        return {"sl": sl or None, "tp": tp or None, "algo_id": order_id}
+
+    def _sync_open(self, order_type: str, trade_info: dict) -> dict:
+        symbol = self.symbol if hasattr(self, "symbol") and self.symbol else trade_info.get("symbol", "")
+        direction = "LONG" if order_type == "OPEN_LONG" else "SHORT"
+        side = "buy" if direction == "LONG" else "sell"
+        hold_side = direction.lower()
+        self._ensure_ready(symbol)
+        market = self._market(symbol)
+        contract_size = self._contract_size(symbol)
+        requested = float(trade_info["size"]) / contract_size
+        amount = float(self._ex.amount_to_precision(symbol, requested))
+        if amount <= 0:
+            raise ValueError(f"Bitget order amount rounded to zero for {symbol}")
+        params = {
+            "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
+            "marginCoin": MARGIN_COIN, "tradeSide": "open",
+        }
+        sl = trade_info.get("sl")
+        tp2 = trade_info.get("tp2")
+        if sl is not None:
+            params["presetStopLossPrice"] = self._ex.price_to_precision(symbol, sl)
+        if tp2 is not None:
+            params["presetStopSurplusPrice"] = self._ex.price_to_precision(symbol, tp2)
+        raw = self._call(self._ex.create_order, symbol, "market", side, amount, None, params)
+        order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
+        filled, fill_price, fields = self._await_fill_sync(symbol, order_id)
+        if filled <= 0:
+            raise RuntimeError(f"Bitget entry not confirmed filled: {symbol} order={order_id}")
+        fee = abs(float(fields.get("fee") or 0))
+        fee_ccy = str(fields.get("fee_ccy") or "").upper()
+        filled_coins = filled * contract_size
+        log.info("[Bitget] OPEN %s %s contracts=%s filled=%s price=%s order=%s",
+                 direction, symbol, amount, filled, fill_price, order_id)
+        # Bitget creates position TPSL records asynchronously after the entry fill.
+        sl_algo_id = ""
+        if sl is not None:
+            for _ in range(8):
+                attached = self.fetch_attached_sl_tp(symbol, hold_side)
+                if attached and attached.get("algo_id"):
+                    sl_algo_id = str(attached["algo_id"])
+                    break
+                time.sleep(0.25)
+            if not sl_algo_id:
+                log.error("[Bitget] attached SL id not recovered for %s; verify exchange TPSL immediately", symbol)
+        return {
+            **raw, "_filled": filled, "_filled_coins": filled_coins,
+            "_fill_price": fill_price, "_entry_avg_px": fill_price,
+            "_entry_fee": fee, "_entry_fee_ccy": fee_ccy,
+            "_entry_order_value": filled_coins * fill_price,
+            "_entry_margin": filled_coins * fill_price / max(self.leverage, 1),
+            "_sl_algo_id": sl_algo_id,
+        }
+
+    def _sync_close(self, order_type: str, trade_info: dict) -> dict:
+        symbol = self.symbol if hasattr(self, "symbol") and self.symbol else trade_info.get("symbol", "")
+        direction = str(trade_info.get("direction") or "LONG").upper()
+        hold_side = direction.lower()
+        # Bitget hedge-mode close uses the SAME side as the position's opening side.
+        side = "buy" if direction == "LONG" else "sell"
+        self._ensure_ready(symbol)
+        contract_size = self._contract_size(symbol)
+        requested_contracts = float(trade_info["size"]) / contract_size
+        live = self.fetch_open_position(symbol) if order_type == "CLOSE_FULL" else None
+        if order_type == "CLOSE_FULL":
+            if live is None:
+                return {"id": "", "_filled": 0.0, "_fill_price": 0.0, "_already_flat": True}
+            contracts = abs(float(live.get("contracts") or 0))
+        else:
+            contracts = max(1, round(requested_contracts))
+        amount = float(self._ex.amount_to_precision(symbol, contracts))
+        params = {
+            "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
+            "marginCoin": MARGIN_COIN, "tradeSide": "close",
+        }
+        raw = self._call(self._ex.create_order, symbol, "market", side, amount, None, params)
+        order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
+        filled, fill_price, fields = self._await_fill_sync(symbol, order_id)
+        if filled <= 0:
+            raise RuntimeError(f"Bitget close not confirmed filled: {symbol} order={order_id}")
+        fee = abs(float(fields.get("fee") or 0))
+        fee_ccy = str(fields.get("fee_ccy") or "").upper()
+        filled_coins = filled * contract_size
+        log.info("[Bitget] CLOSE %s %s filled=%s price=%s order=%s",
+                 direction, symbol, filled, fill_price, order_id)
+        return {
+            **raw, "_filled": filled, "_exit_fill_sz": filled_coins,
+            "_exit_avg_px": fill_price, "_exit_fee": fee,
+            "_exit_fee_ccy": fee_ccy,
+            "_realized_pnl": fields.get("realized_pnl"),
+        }
+
+    def _sync_amend_sl(self, trade_info: dict) -> dict:
+        symbol = self.symbol if hasattr(self, "symbol") and self.symbol else trade_info.get("symbol", "")
+        direction = str(trade_info.get("direction") or "LONG").upper()
+        side = direction.lower()
+        order_id = str(trade_info.get("sl_algo_id") or self._sl_ids.get((symbol, side)) or "")
+        new_sl = trade_info.get("new_sl")
+        if not order_id or new_sl is None:
+            attached = self.fetch_attached_sl_tp(symbol, side)
+            order_id = str((attached or {}).get("algo_id") or "")
+        if not order_id:
+            raise RuntimeError(f"Bitget SL amend blocked: no attached SL order id for {symbol} {side}")
+        result = self._call(
+            self._ex.privateMixPostV2MixOrderModifyTpslOrder,
+            {"marginCoin": MARGIN_COIN, "productType": PRODUCT_TYPE,
+             "symbol": self._market_id(symbol),
+             "triggerPrice": self._ex.price_to_precision(symbol, float(new_sl)),
+             "size": "", "orderId": order_id},
+        )
+        log.info("[Bitget] AMEND_SL %s %s order=%s newSL=%s",
+                 symbol, side, order_id, new_sl)
+        return {"_amended": True, "_response": result}
+
+    def execute(self, order_type: str, trade_info: Dict[str, Any]) -> Optional[Dict]:
+        if order_type in {"OPEN_LONG", "OPEN_SHORT"}:
+            return self._sync_open(order_type, trade_info)
+        if order_type in {"CLOSE_PARTIAL", "CLOSE_FULL"}:
+            return self._sync_close(order_type, trade_info)
+        if order_type == "AMEND_SL":
+            return self._sync_amend_sl(trade_info)
+        raise ValueError(f"Unsupported Bitget action: {order_type}")
+
+    def fetch_open_position(self, symbol: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if not symbol:
+            return None
+        self._market(symbol)
+        rows = self._call(self._ex.fetch_positions, [symbol], {
+            "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
+        })
+        for row in rows or []:
+            contracts = abs(float(row.get("contracts") or 0))
+            if contracts <= 0:
+                continue
+            info = row.get("info") or {}
+            side = str(row.get("side") or info.get("holdSide") or "").lower()
+            return {
+                **row, "side": side, "contracts": contracts,
+                "contractSize": float(row.get("contractSize") or self._contract_size(symbol)),
+                "entryPrice": float(row.get("entryPrice") or info.get("openPriceAvg") or 0),
+            }
+        return None
+
+    def fetch_balance_usdt(self) -> float:
+        raw = self._call(self._ex.fetch_balance, {"productType": PRODUCT_TYPE})
+        return float((raw.get("USDT") or {}).get("free") or
+                     (raw.get("USDT") or {}).get("total") or 0)
+
+    def fetch_closed_positions_history(self, since_ms: Optional[int] = None,
+                                        symbols: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        out = []
+        for symbol in symbols or []:
+            try:
+                rows = self._call(self._ex.fetch_my_trades, symbol, since_ms, 100)
+                for trade in rows or []:
+                    info = trade.get("info") or {}
+                    pnl = info.get("profit")
+                    if pnl is not None:
+                        out.append({
+                            "symbol": symbol, "side": trade.get("side"),
+                            "pnl": float(pnl), "entry_price": 0.0,
+                            "close_price": float(trade.get("price") or 0),
+                            "open_ts": int(trade.get("timestamp") or 0),
+                            "close_ts": int(trade.get("timestamp") or 0),
+                        })
+            except Exception as exc:
+                log.warning("[Bitget] trade history %s unavailable: %s", symbol, exc)
+        return sorted(out, key=lambda item: item["close_ts"])
+
+    def fetch_best_close_price(self, symbol: str, since_ms: int,
+                               until_ms: Optional[int], direction: str) -> Optional[float]:
+        close_side = "buy" if direction.upper() == "LONG" else "sell"
+        try:
+            rows = self._call(self._ex.fetch_my_trades, symbol, since_ms, 100)
+            hi = until_ms + 5000 if until_ms else None
+            prices = [float(t["price"]) for t in rows or []
+                      if t.get("side") == close_side and t.get("price")
+                      and (hi is None or int(t.get("timestamp") or 0) <= hi)]
+            if not prices:
+                return None
+            return max(prices) if direction.upper() == "LONG" else min(prices)
+        except Exception as exc:
+            log.warning("[Bitget] best close price %s: %s", symbol, exc)
+            return None
+
+    def cancel_all_open_orders_sync(self, symbol: Optional[str] = None) -> None:
+        try:
+            self._call(self._ex.cancel_all_orders, symbol)
+        except Exception as exc:
+            log.warning("[Bitget] cancel open orders %s: %s", symbol, exc)
+
+    async def fetch_ohlcv(self, symbol: str, timeframe: str = "1h",
+                          limit: int = 200) -> List[OHLCV]:
+        rows = await self._acall(self._aex.fetch_ohlcv, symbol, timeframe, None, limit)
+        return [OHLCV(int(x[0]), float(x[1]), float(x[2]), float(x[3]),
+                      float(x[4]), float(x[5])) for x in rows or []]
+
+    async def fetch_ticker(self, symbol: str) -> Dict[str, Any]:
+        return await self._acall(self._aex.fetch_ticker, symbol)
+
+    async def create_order(self, symbol: str, side: str, amount: float,
+                           order_type: str = "market", price: Optional[float] = None,
+                           tp: Optional[float] = None, sl: Optional[float] = None,
+                           position_side: str = "LONG") -> OrderResult:
+        if self.paper:
+            return OrderResult("paper", symbol, side, amount, price or 0, amount, "closed")
+        self._market(symbol)
+        self._ensure_ready(symbol)
+        params = {"productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
+                  "marginCoin": MARGIN_COIN, "tradeSide": "open"}
+        if sl is not None:
+            params["presetStopLossPrice"] = str(sl)
+        if tp is not None:
+            params["presetStopSurplusPrice"] = str(tp)
+        raw = await self._acall(self._aex.create_order, symbol, order_type, side,
+                                amount, price, params)
+        return OrderResult(str(raw.get("id") or ""), symbol, side, amount,
+                           float(raw.get("average") or price or 0),
+                           float(raw.get("filled") or 0), str(raw.get("status") or "open"))
+
+    async def cancel_order(self, order_id: str, symbol: str) -> bool:
+        await self._acall(self._aex.cancel_order, order_id, symbol)
+        return True
+
+    async def fetch_open_orders(self, symbol: Optional[str] = None) -> List[OrderResult]:
+        rows = await self._acall(self._aex.fetch_open_orders, symbol)
+        return [OrderResult(str(x.get("id") or ""), str(x.get("symbol") or ""),
+                            str(x.get("side") or ""), float(x.get("amount") or 0),
+                            float(x.get("price") or 0), float(x.get("filled") or 0),
+                            str(x.get("status") or "open"), int(x.get("timestamp") or 0))
+                for x in rows or []]
+
+    async def fetch_balance(self) -> List[Balance]:
+        raw = await self._acall(self._aex.fetch_balance)
+        return [Balance(asset, float(v.get("free") or 0), float(v.get("used") or 0),
+                        float(v.get("total") or 0))
+                for asset, v in (raw or {}).items()
+                if isinstance(v, dict) and ("free" in v or "total" in v)]
+
+    async def close(self) -> None:
+        for exchange in (self._aex, self._ex):
+            try:
+                result = exchange.close()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                pass
