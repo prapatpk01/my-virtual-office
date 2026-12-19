@@ -870,7 +870,10 @@ async def main() -> None:
             return False
         try:
             expected_direction = bot.position.direction if bot.position else None
-            pos = await asyncio.to_thread(live.fetch_open_position, symbol, expected_direction)
+            if exchange_id == "bitget":
+                pos = await asyncio.to_thread(live.fetch_open_position, symbol, expected_direction)
+            else:
+                pos = await asyncio.to_thread(live.fetch_open_position, symbol)
         except Exception as error:
             logger.error("[%s] live reconcile failed; blocking entries until exchange state is verified: %s", symbol, error)
             blocked_external.add(symbol)
