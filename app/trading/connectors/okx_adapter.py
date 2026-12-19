@@ -843,7 +843,7 @@ class OKXAdapter(BaseConnector):
         }
 
     def _fetch_order_fill_fee(self, symbol: str, order_id: str, order_timestamp: int = 0) -> Optional[Dict[str, Any]]:
-        """Fallback to OKX trade fills when fetch_order omits its aggregated fee."""
+        """Fallback to OKX trade fills when order summary omits fee or realized fill PnL."""
         try:
             since = max(0, int(order_timestamp or (time.time() * 1000)) - 60_000)
             fills = self._call(
@@ -860,14 +860,25 @@ class OKXAdapter(BaseConnector):
                 currency = fee_info.get("currency") or ""
                 if cost is None:
                     raw_fee = info.get("fee")
-                    if raw_fee in (None, ""):
-                        continue
-                    cost = abs(float(raw_fee)); currency = info.get("feeCcy") or currency
-                matched.append((abs(float(cost or 0.0)), str(currency or "").upper()))
-            currencies = {currency for _, currency in matched if currency}
-            if not matched or len(currencies) != 1:
+                    if raw_fee not in (None, ""):
+                        cost = abs(float(raw_fee)); currency = info.get("feeCcy") or currency
+                pnl_raw = info.get("fillPnl")
+                if pnl_raw in (None, ""): pnl_raw = info.get("pnl")
+                matched.append({
+                    "fee": abs(float(cost or 0.0)) if cost is not None else None,
+                    "fee_ccy": str(currency or "").upper(),
+                    "realized_pnl": float(pnl_raw) if pnl_raw not in (None, "") else None,
+                })
+            if not matched:
                 return None
-            return {"fee": sum(cost for cost, _ in matched), "fee_ccy": next(iter(currencies))}
+            currencies = {item["fee_ccy"] for item in matched if item["fee"] is not None and item["fee_ccy"]}
+            fee_known = all(item["fee"] is not None for item in matched) and len(currencies) == 1
+            pnl_values = [item["realized_pnl"] for item in matched if item["realized_pnl"] is not None]
+            return {
+                "fee": sum(item["fee"] or 0.0 for item in matched) if fee_known else None,
+                "fee_ccy": next(iter(currencies)) if fee_known else "",
+                "realized_pnl": sum(pnl_values) if pnl_values else None,
+            }
         except Exception as exc:
             logger.warning("[OKX] fill-fee fallback failed for %s order=%s: %s", symbol, order_id, exc)
             return None
@@ -892,10 +903,14 @@ class OKXAdapter(BaseConnector):
                 price  = float(o.get("average") or o.get("price") or 0)
                 if status == "closed" or filled > 0:
                     fields = self._extract_fill_fields(o)
-                    if not fields.get("fee_ccy"):
+                    if not fields.get("fee_ccy") or fields.get("realized_pnl") is None:
                         fallback_fee = self._fetch_order_fill_fee(symbol, order_id, int(o.get("timestamp") or 0))
                         if fallback_fee:
-                            fields.update(fallback_fee)
+                            if not fields.get("fee_ccy") and fallback_fee.get("fee_ccy"):
+                                fields["fee"] = fallback_fee.get("fee", 0.0)
+                                fields["fee_ccy"] = fallback_fee["fee_ccy"]
+                            if fields.get("realized_pnl") is None and fallback_fee.get("realized_pnl") is not None:
+                                fields["realized_pnl"] = fallback_fee["realized_pnl"]
                     return filled, price, fields
                 if status == "canceled":
                     logger.warning("[OKX] order %s was canceled", order_id)
