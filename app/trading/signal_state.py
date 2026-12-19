@@ -96,14 +96,15 @@ class SignalState:
                 logger.info("[STATE] Loaded %s: %d locks, %d fired, %d outcomes, %d pending, %d paper positions",
                             candidate, len(self._active), len(self._fired), len(self._outcomes),
                             len(self._pending), len(self._paper_positions))
-                if self._cleanup_expired_records():
-                    logger.info("[STATE] Applied %d-day retention during startup", _RETENTION_DAYS)
-                    self._save()
                 if candidate.endswith(".bak"):
                     logger.error("[STATE] Restoring from backup after primary state read failure")
                     # Preserve the valid .bak while replacing the corrupt primary.
                     if os.path.exists(self.path):
                         os.replace(self.path, self.path + ".corrupt")
+                if self._cleanup_expired_records():
+                    logger.info("[STATE] Applied %d-day retention during startup", _RETENTION_DAYS)
+                    self._save()
+                elif candidate.endswith(".bak"):
                     self._save()
                 return
             except FileNotFoundError:
