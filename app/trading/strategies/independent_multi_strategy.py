@@ -1032,6 +1032,8 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "analysis_15m": analysis, "setup_5m": setup5,
             "setup_family": selected["setup"], "setup_score": selected["arbiter_confidence"],
             "selected_strategy": selected["module"], "strategy_confidence": selected["arbiter_confidence"],
+            "selected_module_confidence": selected["confidence"],
+            "market_regime": regime,
             "strategy_candidates": analysis["module_candidates"],
             "arbiter": arb, "entry_trigger": selected["trigger"],
             "stop_loss": round(stop, 8), "take_profit": round(target, 8),
