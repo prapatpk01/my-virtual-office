@@ -141,6 +141,18 @@ class SignalState:
             )
         return bool(removed)
 
+    def maintenance_cleanup(self) -> int:
+        """Run retention cleanup independently of normal trade-state writes.
+
+        Only expired signal alerts and CLOSED outcomes are pruned. Active
+        locks, pending trades, paper balance and open paper positions remain.
+        """
+        before = len(self._fired) + len(self._outcomes)
+        if self._cleanup_expired_records():
+            self._save()
+        after = len(self._fired) + len(self._outcomes)
+        return before - after
+
     def _save(self):
         self._cleanup_expired_records()
         payload = {
