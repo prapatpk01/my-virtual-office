@@ -1,6 +1,6 @@
 """Unit tests for Bitget Classic hedge-mode order semantics.
 
-These tests cover the non-obvious Classic V2 side/tradeSide contract.
+These tests cover the non-obvious Classic V2 side/tradeSide contract and guard regressions.
 """
 import os
 import sys
