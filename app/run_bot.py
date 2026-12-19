@@ -593,9 +593,9 @@ async def main() -> None:
         if exchange_id == "bitget":
             from trading.connectors.bitget_adapter import BitgetAdapter
             live = BitgetAdapter(
-                api_key=os.getenv("BITGET_API_KEY") or os.getenv("EXCHANGE_API_KEY", ""),
-                api_secret=os.getenv("BITGET_API_SECRET") or os.getenv("EXCHANGE_API_SECRET", ""),
-                api_passphrase=os.getenv("BITGET_API_PASSPHRASE") or os.getenv("EXCHANGE_PASSPHRASE", ""),
+                api_key=os.getenv("BITGET_API_KEY", ""),
+                api_secret=os.getenv("BITGET_API_SECRET", ""),
+                api_passphrase=os.getenv("BITGET_API_PASSPHRASE", ""),
                 paper=False, leverage=leverage,
                 margin_mode=os.getenv("BITGET_MARGIN_MODE", "isolated"),
                 demo=os.getenv("BITGET_DEMO", "false").lower() in {"1", "true", "yes", "on"},
