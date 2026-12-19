@@ -69,6 +69,8 @@ class Position:
     entry_fee_remaining_usdt: float = 0.0
     fees_paid_usdt: float = 0.0
     fee_data_complete: bool = False
+    actual_entry_price: float = 0.0
+    initial_risk_usdt: float = 0.0
 
 
 class TradingBot:
@@ -250,7 +252,7 @@ class TradingBot:
         entry_fee_alloc=min(p.entry_fee_remaining_usdt,entry_fee_alloc)
         total_fees=entry_fee_alloc+exit_fee
         net_pnl=gross_pnl-total_fees
-        initial_risk=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12)
+        initial_risk=p.initial_risk_usdt or (abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12))
         gross_r=gross_pnl/initial_risk if initial_risk else 0.0
         net_r=net_pnl/initial_risk if initial_risk else 0.0
         p.entry_fee_remaining_usdt=max(0.0,p.entry_fee_remaining_usdt-entry_fee_alloc)
@@ -354,7 +356,7 @@ class TradingBot:
         p=self.position
         if not p:return None
         px=float(price or p.entry); pnl=(px-p.entry)*p.size if p.direction=="LONG" else (p.entry-px)*p.size
-        ir=abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12); rr=pnl/ir if ir else 0.0
+        ir=p.initial_risk_usdt or (abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12)); rr=pnl/ir if ir else 0.0
         payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":px,"entry":p.entry,"sl":p.sl,
                  "tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":p.size,"strategy":p.strategy,"trigger":p.trigger,
                  "reason":reason,"pnl":pnl,"r_multiple":rr}
@@ -368,7 +370,8 @@ class TradingBot:
         if target<=0:target=entry+risk*TP2_R if direction=="LONG" else entry-risk*TP2_R
         self.position=Position(direction=direction,entry=float(entry),sl=float(sl),initial_sl=float(sl),tp=target,tp1=tp1,tp2=target,
                                size=float(size),initial_size=float(size),strategy="recovered_exchange",trigger="Recovered after restart",
-                               opened_at=time.time(),style="RECOVERED",sl_algo_id=str(sl_algo_id or ""))
+                               opened_at=time.time(),style="RECOVERED",sl_algo_id=str(sl_algo_id or ""),
+                               actual_entry_price=float(entry),initial_risk_usdt=abs(float(entry)-float(sl))*float(size))
         self.save_state(); self.last_signal=f"RECOVERED {direction} entry={entry:.4f} size={size:.6g}"
 
     def _manage_runner(self,i:Dict,live_price:float):
@@ -432,6 +435,8 @@ class TradingBot:
         entry_fee_raw=float(result.get("_entry_fee",0.0) or 0.0) if isinstance(result,dict) else 0.0
         entry_fee_usdt=entry_fee_raw if entry_fee_ccy in {"USDT","USDC"} else 0.0
         fee_data_complete=bool(not self.paper and isinstance(result,dict) and entry_fee_ccy in {"USDT","USDC"})
+        actual_entry_price=float(result.get("_entry_avg_px") or payload["entry"]) if isinstance(result,dict) else float(payload["entry"])
+        initial_risk_usdt=abs(actual_entry_price-float(payload["sl"]))*max(actual_size,1e-12)
         self.position=Position(direction=direction,entry=payload["entry"],sl=payload["sl"],initial_sl=payload["sl"],tp=payload["tp2"],
                                tp1=payload["tp1"],tp2=payload["tp2"],size=actual_size,initial_size=actual_size,strategy=payload["strategy"],
                                trigger=payload["trigger"],opened_at=time.time(),style="SMC_MTF_V2",tss_bias=payload["tss_bias"],
@@ -439,8 +444,10 @@ class TradingBot:
                                manipulation_low=payload["manipulation_low"],manipulation_high=payload["manipulation_high"],amd_cycle_id=payload["amd_cycle_id"],
                                quality_score=payload["quality_score"],sl_algo_id=(str(result.get("_sl_algo_id") or "") if isinstance(result,dict) else ""),
                                entry_fee_usdt=entry_fee_usdt,entry_fee_remaining_usdt=entry_fee_usdt,
-                               fees_paid_usdt=entry_fee_usdt,fee_data_complete=fee_data_complete)
+                               fees_paid_usdt=entry_fee_usdt,fee_data_complete=fee_data_complete,
+                               actual_entry_price=actual_entry_price,initial_risk_usdt=initial_risk_usdt)
         self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"
         return {"event":"OPEN",**payload,"position_id":self._position_id(self.position),
                 "entry_fee_usdt":entry_fee_usdt,"fee_data_complete":fee_data_complete,
-                "gross_rr_tp1":TP1_R,"gross_rr_tp2":TP2_R}
+                "gross_rr_tp1":TP1_R,"gross_rr_tp2":TP2_R,
+                "actual_entry_price":actual_entry_price,"initial_risk_usdt":initial_risk_usdt}
