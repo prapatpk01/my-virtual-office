@@ -527,8 +527,32 @@ class Bot(base.Bot):
         trigger_tag = str(pos.get("trigger") or "").upper()
         # Only a target explicitly tagged from a confirmed 15M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
-        tp2_rr_live = abs(tp2-entry)/risk if risk > 0 and tp2 > 0 else 0.0
         is_ma_cross = trigger_tag.startswith("MA_CROSS|")
+        # MA_CROSS risk is defined by the original structural stop, not a
+        # mutable/stale cached risk value or the post-TP1 active stop.
+        # Rebuild TP2 from that same source so the validator and target use
+        # exactly the same R denominator.
+        if is_ma_cross and not bool(pos.get("tp1_done")):
+            original_stop = float(pos.get("initial_sl") or pos.get("initial_stop") or 0.0)
+            original_stop_valid = (
+                original_stop > 0
+                and ((side == "long" and original_stop < entry)
+                     or (side == "short" and original_stop > entry))
+            )
+            if original_stop_valid:
+                structural_risk = abs(entry - original_stop)
+                expected_tp2 = entry + 1.68 * structural_risk if side == "long" else entry - 1.68 * structural_risk
+                old_tp2, old_risk = tp2, risk
+                if abs(tp2 - expected_tp2) > max(abs(expected_tp2), 1.0) * 1e-10 or abs(risk - structural_risk) > max(structural_risk, 1.0) * 1e-10:
+                    pos["risk"] = structural_risk
+                    pos["tp"] = expected_tp2
+                    risk, tp2 = structural_risk, expected_tp2
+                    self._save_state()
+                    _LOG.warning(
+                        "[%s] repaired MA_CROSS R geometry from original SL: old_risk=%.8g old_tp2=%.8g new_risk=%.8g new_tp2=%.8g",
+                        symbol, old_risk, old_tp2, structural_risk, expected_tp2,
+                    )
+        tp2_rr_live = abs(tp2-entry)/risk if risk > 0 and tp2 > 0 else 0.0
         # Reject malformed MA_CROSS targets that are not the shared 1.68R runner.
         # This prevents a close tagged TP2 when the target is before TP1.
         tp2_geometry_ok = (not is_ma_cross) or tp2_rr_live >= 1.68 - 1e-6
