@@ -632,9 +632,13 @@ async def main() -> None:
                     })
                 else:
                     queue.put_nowait({"kind": "text", "text": trade_text(order_type, payload, paper)})
-            else:
-                queue.put_nowait({"kind": "text", "text": trade_text(order_type, payload, paper)})
         return result
+
+    def notify_close_event(event: dict | None) -> None:
+        if not telegram_enabled or not event or event.get("event") not in {"PARTIAL", "CLOSE"}:
+            return
+        order_type = "CLOSE_PARTIAL" if event.get("event") == "PARTIAL" else "CLOSE_FULL"
+        queue.put_nowait({"kind": "text", "text": trade_text(order_type, event, paper)})
 
     bots = {
         symbol: TradingBot(
@@ -1019,6 +1023,7 @@ async def main() -> None:
                         event = bot.check_price(live_price)
                         if event:
                             record_event(event)
+                            notify_close_event(event)
                             stage = "EXIT" if event.get("event") == "CLOSE" else "TP1_PARTIAL"
                             record_position_health(
                                 symbol, position_before_check, live_price,
@@ -1143,6 +1148,8 @@ async def main() -> None:
                     event = bot.on_bar(indicators, price=live_price)
                     if event:
                         record_event(event)
+                        if event.get("event") in {"PARTIAL", "CLOSE"}:
+                            notify_close_event(event)
                         if event.get("event") == "OPEN" and bot.position_open:
                             record_position_health(
                                 symbol, bot.position, live_price, indicators, "ENTRY", event
