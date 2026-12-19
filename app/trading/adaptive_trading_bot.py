@@ -236,7 +236,7 @@ class TradingBot:
                 fill_px=float(result.get("_exit_avg_px") or 0.0)
                 if filled>0: actual_qty=min(p.size,filled)
                 if fill_px>0: actual_price=fill_px
-                if "_realized_pnl" in result: gross_pnl=float(result.get("_realized_pnl") or 0.0)
+                if result.get("_realized_pnl") is not None: gross_pnl=float(result.get("_realized_pnl") or 0.0)
                 else: gross_pnl=(actual_price-p.entry)*actual_qty if p.direction=="LONG" else (p.entry-actual_price)*actual_qty
                 exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper()
                 if "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
