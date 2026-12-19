@@ -27,7 +27,7 @@ class BitgetAdapter(BaseConnector):
 
     def __init__(self, api_key: str = "", api_secret: str = "",
                  api_passphrase: str = "", paper: bool = False,
-                 leverage: int = 20, margin_mode: str = "isolated",
+                 leverage: int = 20, margin_mode: str = "crossed",
                  demo: Optional[bool] = None):
         super().__init__(
             api_key=api_key or os.getenv("BITGET_API_KEY", ""),
@@ -40,6 +40,12 @@ class BitgetAdapter(BaseConnector):
         self.demo = (os.getenv("BITGET_DEMO", "false").lower() in {"1", "true", "yes", "on"}) if demo is None else bool(demo)
         if self.margin_mode not in {"isolated", "crossed"}:
             raise ValueError("BITGET_MARGIN_MODE must be isolated or crossed")
+        if not self.paper:
+            missing = [name for name, value in (("BITGET_API_KEY", self.api_key),
+                       ("BITGET_API_SECRET", self.api_secret),
+                       ("BITGET_API_PASSPHRASE", self.passphrase)) if not value]
+            if missing:
+                raise RuntimeError("Bitget live/demo execution blocked; missing credentials: " + ", ".join(missing))
         cfg = {
             "apiKey": self.api_key,
             "secret": self.api_secret,
@@ -123,12 +129,28 @@ class BitgetAdapter(BaseConnector):
             self._call(self._ex.set_margin_mode, self.margin_mode, symbol,
                        {"productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN})
         except Exception as exc:
-            log.info("[Bitget] margin mode unchanged for %s: %s", symbol, exc)
-        for hold_side in ("long", "short"):
+            try:
+                current = self._call(self._ex.fetch_margin_mode, symbol)
+                current_mode = str((current or {}).get("marginMode") or
+                                   ((current or {}).get("info") or {}).get("marginMode") or "").lower()
+                aliases = {"cross": "crossed", "crossed": "crossed", "isolated": "isolated"}
+                if aliases.get(current_mode) != self.margin_mode:
+                    raise RuntimeError("reported margin mode is " + (current_mode or "unknown"))
+                log.info("[Bitget] existing %s margin confirmed for %s", self.margin_mode, symbol)
+            except Exception as verify_exc:
+                raise RuntimeError(
+                    f"Bitget margin mode could not be confirmed as {self.margin_mode} for {symbol}; no order will be sent."
+                ) from verify_exc
+        if self.margin_mode == "crossed":
             self._call(self._ex.set_leverage, self.leverage, symbol, {
                 "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
-                "holdSide": hold_side,
             })
+        else:
+            for hold_side in ("long", "short"):
+                self._call(self._ex.set_leverage, self.leverage, symbol, {
+                    "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
+                    "holdSide": hold_side,
+                })
         self._ready.add(symbol)
         log.info("[Bitget] %s ready: hedge / %s / %dx", symbol, self.margin_mode, self.leverage)
 
@@ -211,7 +233,7 @@ class BitgetAdapter(BaseConnector):
         row = next((r for r in rows if r.get("stopLossTriggerPrice")), rows[0])
         sl = float(row.get("stopLossTriggerPrice") or row.get("triggerPrice") or 0)
         tp = float(row.get("stopSurplusTriggerPrice") or 0)
-        order_id = str(row.get("orderId") or "")
+        order_id = str(row.get("orderId") or row.get("planOrderId") or row.get("clientOid") or "")
         if order_id:
             self._sl_ids[(symbol, side)] = order_id
         return {"sl": sl or None, "tp": tp or None, "algo_id": order_id}
@@ -231,6 +253,7 @@ class BitgetAdapter(BaseConnector):
         params = {
             "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
             "marginCoin": MARGIN_COIN, "tradeSide": "open",
+            "clientOid": "adaptive-" + str(int(time.time() * 1000)),
         }
         sl = trade_info.get("sl")
         tp2 = trade_info.get("tp2")
@@ -277,17 +300,20 @@ class BitgetAdapter(BaseConnector):
         self._ensure_ready(symbol)
         contract_size = self._contract_size(symbol)
         requested_contracts = float(trade_info["size"]) / contract_size
-        live = self.fetch_open_position(symbol) if order_type == "CLOSE_FULL" else None
-        if order_type == "CLOSE_FULL":
-            if live is None:
+        live = self.fetch_open_position(symbol, direction)
+        if live is None:
+            if order_type == "CLOSE_FULL":
                 return {"id": "", "_filled": 0.0, "_fill_price": 0.0, "_already_flat": True}
-            contracts = abs(float(live.get("contracts") or 0))
-        else:
-            contracts = max(1, round(requested_contracts))
+            raise RuntimeError(f"Bitget partial close blocked: no {direction} position found for {symbol}")
+        live_contracts = abs(float(live.get("contracts") or 0))
+        contracts = live_contracts if order_type == "CLOSE_FULL" else min(live_contracts, requested_contracts)
         amount = float(self._ex.amount_to_precision(symbol, contracts))
+        if amount <= 0 or amount > live_contracts + 1e-12:
+            raise ValueError(f"Bitget close amount invalid for {symbol}: requested={amount}, open={live_contracts}")
         params = {
             "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
             "marginCoin": MARGIN_COIN, "tradeSide": "close",
+            "clientOid": "adaptive-close-" + str(int(time.time() * 1000)),
         }
         raw = self._call(self._ex.create_order, symbol, "market", side, amount, None, params)
         order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
@@ -337,25 +363,31 @@ class BitgetAdapter(BaseConnector):
             return self._sync_amend_sl(trade_info)
         raise ValueError(f"Unsupported Bitget action: {order_type}")
 
-    def fetch_open_position(self, symbol: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def fetch_open_position(self, symbol: Optional[str] = None,
+                            direction: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if not symbol:
             return None
         self._market(symbol)
         rows = self._call(self._ex.fetch_positions, [symbol], {
             "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
         })
+        found = []
         for row in rows or []:
             contracts = abs(float(row.get("contracts") or 0))
             if contracts <= 0:
                 continue
             info = row.get("info") or {}
             side = str(row.get("side") or info.get("holdSide") or "").lower()
-            return {
+            if direction and side != str(direction).lower():
+                continue
+            found.append({
                 **row, "side": side, "contracts": contracts,
                 "contractSize": float(row.get("contractSize") or self._contract_size(symbol)),
                 "entryPrice": float(row.get("entryPrice") or info.get("openPriceAvg") or 0),
-            }
-        return None
+            })
+        if len(found) > 1:
+            raise RuntimeError(f"Multiple Bitget positions found for {symbol}; refusing ambiguous reconciliation")
+        return found[0] if found else None
 
     def fetch_balance_usdt(self) -> float:
         raw = self._call(self._ex.fetch_balance, {"productType": PRODUCT_TYPE})
