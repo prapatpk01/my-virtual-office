@@ -58,19 +58,19 @@ class BitgetHistoryNormalizationTests(unittest.IsolatedAsyncioTestCase):
         rows = [
             {
                 "symbol": "BTCUSDT", "posSide": "long", "tradeSide": "open",
-                "status": "filled", "baseVolume": "1", "priceAvg": "100",
+                "state": "filled", "baseVolume": "1", "priceAvg": "100",
                 "fee": "-0.10", "cTime": "1000", "uTime": "1000",
                 "leverage": "20",
             },
             {
                 "symbol": "BTCUSDT", "posSide": "long", "tradeSide": "close",
-                "status": "filled", "baseVolume": "0.4", "priceAvg": "110",
+                "state": "filled", "baseVolume": "0.4", "priceAvg": "110",
                 "totalProfits": "4", "fee": "-0.04", "cTime": "2000",
                 "uTime": "2100", "leverage": "20",
             },
             {
                 "symbol": "BTCUSDT", "posSide": "long", "tradeSide": "close",
-                "status": "filled", "baseVolume": "0.6", "priceAvg": "120",
+                "state": "filled", "baseVolume": "0.6", "priceAvg": "120",
                 "totalProfits": "12", "fee": "-0.06", "cTime": "3000",
                 "uTime": "3100", "leverage": "20",
             },
@@ -92,7 +92,7 @@ class BitgetHistoryNormalizationTests(unittest.IsolatedAsyncioTestCase):
         rows = [
             {
                 "symbol": "BTCUSDT", "posSide": "short", "tradeSide": "close",
-                "status": "filled", "baseVolume": "0.25", "priceAvg": "95",
+                "state": "filled", "baseVolume": "0.25", "priceAvg": "95",
                 "totalProfits": "1.25", "fee": "-0.01", "cTime": "1000",
                 "uTime": "1100", "orderId": "close-1",
             }
