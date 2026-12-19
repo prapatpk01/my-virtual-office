@@ -279,7 +279,7 @@ class TradingBot:
             fill = None
             try:
                 # Pull the real close (avgPx/fee/realized pnl) from OKX history.
-                fill = await self._okx_last_close_fill(sym, side)
+                fill = await self._okx_last_close_fill(sym, side, strategy_name)
                 if fill:
                     exit_px = fill.get("exit_avg_px", exit_px)
                     reason = fill.get("reason", reason)
@@ -303,7 +303,7 @@ class TradingBot:
             if self.telegram:
                 self.telegram.notify_trade_closed(sym, _outcome, self._sig.summary())
 
-    async def _okx_last_close_fill(self, symbol: str, side: str) -> Optional[dict]:
+    async def _okx_last_close_fill(self, symbol: str, side: str, strategy_name: Optional[str] = None) -> Optional[dict]:
         """Best-effort: fetch the most recent reduce-only (close) fill for a
         symbol from OKX order history and shape it like _close_fill_info so the
         outcome/notification carry real avgPx/fee/realized-PnL. Returns None if
@@ -323,11 +323,17 @@ class TradingBot:
             return None
         c = side_closes[0]  # most recent matching side
         entry_fee_alloc = 0.0
-        # allocate whatever entry fee we still have tracked for this symbol
-        for key, ef in list(self._entry_fills.items()):
-            if key.startswith(f"{symbol}||"):
+        # Prefer the exact strategy ledger so concurrent strategies on one
+        # symbol cannot consume each other's entry-fee allocation.
+        if strategy_name is not None:
+            ef = self._entry_fills.get(f"{symbol}||{strategy_name}")
+            if ef is not None:
                 entry_fee_alloc = ef.get("fee", 0.0) * ef.get("fee_frac_left", 1.0)
-                break
+        else:
+            for key, ef in list(self._entry_fills.items()):
+                if key.startswith(f"{symbol}||"):
+                    entry_fee_alloc = ef.get("fee", 0.0) * ef.get("fee_frac_left", 1.0)
+                    break
         realized = c.get("pnl")
         exit_fee = c.get("fee", 0.0)
         net = (realized - entry_fee_alloc - exit_fee) if realized is not None else None
