@@ -286,7 +286,12 @@ class EntryAlertGuardMixin:
             return None
         plain = text.replace("`", "").replace("*", "")
         upper = plain.upper()
-        if not re.search(r"\bSL\b", upper) or "MARGIN $" not in upper:
+        # Normal entry captions include Entry/SL/TP levels but may omit the
+        # recovery-only "MARGIN $" line. Requiring that line caused successful
+        # chart alerts to go unrecognised and triggered a duplicate recovery.
+        # Require an explicit ENTRY marker plus SL to avoid matching routine
+        # position-management (TP/BE/SL) notifications.
+        if not re.search(r"\bENTRY\b", upper) or not re.search(r"\bSL\b", upper):
             return None
         for symbol in getattr(self.cfg, "symbols", []):
             root = self._root(symbol)
