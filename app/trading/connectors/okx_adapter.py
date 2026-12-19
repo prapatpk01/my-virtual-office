@@ -801,7 +801,8 @@ class OKXAdapter(BaseConnector):
         raw["_exit_fill_sz"]   = filled * ct_val
         raw["_exit_fee"]       = fill_fields.get("fee", 0.0)
         raw["_exit_fee_ccy"]   = fill_fields.get("fee_ccy", "")
-        raw["_realized_pnl"]   = fill_fields.get("realized_pnl", 0.0)
+        if fill_fields.get("realized_pnl") is not None:
+            raw["_realized_pnl"] = fill_fields["realized_pnl"]
         return raw
 
     # ── Fill confirmation ────────────────────────────────────────────────────
@@ -833,12 +834,43 @@ class OKXAdapter(BaseConnector):
             fee_info = order.get("fee") or {}
             fee = abs(float(fee_info.get("cost") or 0.0))
             fee_ccy = fee_info.get("currency") or ""
-        realized_pnl = float(info.get("pnl") or 0.0)
+        pnl_raw = info.get("pnl")
+        realized_pnl = float(pnl_raw) if pnl_raw not in (None, "") else None
         return {
             "avg_px": avg_px, "fill_sz": fill_sz,
             "fee": fee, "fee_ccy": fee_ccy,
             "realized_pnl": realized_pnl,
         }
+
+    def _fetch_order_fill_fee(self, symbol: str, order_id: str, order_timestamp: int = 0) -> Optional[Dict[str, Any]]:
+        """Fallback to OKX trade fills when fetch_order omits its aggregated fee."""
+        try:
+            since = max(0, int(order_timestamp or (time.time() * 1000)) - 60_000)
+            fills = self._call(
+                self._ex.fetch_my_trades, symbol, since, 100, {"ordId": str(order_id)},
+                label=f"fetch_my_trades_fee({symbol},{order_id})",
+            )
+            matched = []
+            for trade in fills or []:
+                info = trade.get("info") or {}
+                if str(trade.get("order") or info.get("ordId") or "") != str(order_id):
+                    continue
+                fee_info = trade.get("fee") or {}
+                cost = fee_info.get("cost")
+                currency = fee_info.get("currency") or ""
+                if cost is None:
+                    raw_fee = info.get("fee")
+                    if raw_fee in (None, ""):
+                        continue
+                    cost = abs(float(raw_fee)); currency = info.get("feeCcy") or currency
+                matched.append((abs(float(cost or 0.0)), str(currency or "").upper()))
+            currencies = {currency for _, currency in matched if currency}
+            if not matched or len(currencies) != 1:
+                return None
+            return {"fee": sum(cost for cost, _ in matched), "fee_ccy": next(iter(currencies))}
+        except Exception as exc:
+            logger.warning("[OKX] fill-fee fallback failed for %s order=%s: %s", symbol, order_id, exc)
+            return None
 
     def _await_fill_sync(self, symbol: str,
                          order_id: str) -> Tuple[float, float, Dict[str, Any]]:
@@ -859,7 +891,12 @@ class OKXAdapter(BaseConnector):
                 filled = float(o.get("filled") or 0)
                 price  = float(o.get("average") or o.get("price") or 0)
                 if status == "closed" or filled > 0:
-                    return filled, price, self._extract_fill_fields(o)
+                    fields = self._extract_fill_fields(o)
+                    if not fields.get("fee_ccy"):
+                        fallback_fee = self._fetch_order_fill_fee(symbol, order_id, int(o.get("timestamp") or 0))
+                        if fallback_fee:
+                            fields.update(fallback_fee)
+                    return filled, price, fields
                 if status == "canceled":
                     logger.warning("[OKX] order %s was canceled", order_id)
                     return 0.0, 0.0, {}
