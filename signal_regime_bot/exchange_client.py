@@ -118,7 +118,7 @@ class ExchangeClient:
             self._markets_loaded = False
             self._leverage_set.clear()
             self._hedge_confirmed = False
-            logger.warning("[OKX] replaced stale/closed CCXT client with a fresh async instance")
+            logger.warning("[%s] replaced stale/closed CCXT client with a fresh async instance", self.exchange_id.upper())
 
     async def close(self):
         try:
@@ -175,6 +175,8 @@ class ExchangeClient:
                 return float(sz)
         except Exception:
             pass
+        if self.exchange_id == "bitget":
+            raise RuntimeError(f"Bitget market metadata unavailable for {symbol}; refusing to guess contract size")
         fallback = _OKX_CONTRACT_SIZE.get(symbol, 0.0)
         if self.paper:
             return fallback or 1.0
