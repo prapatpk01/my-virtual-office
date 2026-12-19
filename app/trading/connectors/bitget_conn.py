@@ -99,10 +99,12 @@ class BitgetConnector(BinanceConnector):
                 "v2/mix/account/set-position-mode",
                 params={"productType": self.PRODUCT_TYPE, "posMode": mode},
             )
-        await self._private(
-            "v2/mix/account/set-leverage",
-            params={**common, "leverage": str(self._leverage)},
-        )
+        current_leverage = float(state.get("crossedMarginLeverage") or 0)
+        if abs(current_leverage - float(self._leverage)) > 1e-9:
+            await self._private(
+                "v2/mix/account/set-leverage",
+                params={**common, "leverage": str(self._leverage)},
+            )
         verified = await self._private(
             "v2/mix/account/account", method="GET", params=common,
         )
