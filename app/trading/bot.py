@@ -1163,6 +1163,13 @@ class TradingBot:
                     pass
             return False
 
+        try:
+            await self.connector.set_position_tpsl(symbol, side, 0.0)
+        except Exception as exc:
+            logger.critical(
+                "[TPSL-FAILSAFE] position flattened but bot-owned trigger cleanup failed %s: %s",
+                symbol, exc,
+            )
         entry_fill = self._entry_fills.get(pos_key) or {}
         original_size = float(entry_fill.get("size") or amount or 0)
         close_frac = min(1.0, float(amount) / original_size) if original_size > 0 else 1.0
