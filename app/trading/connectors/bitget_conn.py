@@ -25,10 +25,15 @@ class BitgetConnector(BinanceConnector):
         self, api_key: str = "", api_secret: str = "", passphrase: str = "",
         paper: bool = True, futures: bool = True, leverage: int = 20,
         hedge_mode: bool = True, margin_mode: str = "cross",
-        demo_trading: bool = False,
+        demo_trading: bool = False, allow_live_trading: bool = False,
     ):
         if not paper and (not api_key or not api_secret or not passphrase):
-            raise ValueError("Live Bitget requires API key, secret, and passphrase")
+            raise ValueError("Bitget requires API key, secret, and passphrase")
+        if not paper and not demo_trading and not allow_live_trading:
+            raise RuntimeError(
+                "Live Bitget trading is locked. Validate with BITGET_DEMO_TRADING=true first; "
+                "set BITGET_ALLOW_LIVE_TRADING=true only after demo verification."
+            )
         if not futures:
             raise ValueError("BitgetConnector is configured for USDT-M Futures only")
         if margin_mode.lower() not in ("cross", "crossed"):
