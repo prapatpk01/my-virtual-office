@@ -60,8 +60,32 @@ class TelegramNotifier:
         self._polling_task: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._enabled = bool(token and chat_id)
+        self._stats_reset_path = os.getenv("STATS_RESET_FILE", "/data/stats_reset.json")
         self._stats_reset_baseline = None
         self._stats_reset_at = None
+        self._load_stats_reset()
+
+    def _load_stats_reset(self):
+        try:
+            with open(self._stats_reset_path, encoding="utf-8") as f:
+                saved = json.load(f)
+            self._stats_reset_baseline = saved.get("baseline")
+            self._stats_reset_at = float(saved.get("reset_at") or 0) or None
+            logger.info("[Stats] Restored /restats baseline from persistent storage")
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            logger.warning("[Stats] Could not load /restats baseline: %s", e)
+
+    def _save_stats_reset(self, baseline: dict, reset_at: float):
+        directory = os.path.dirname(os.path.abspath(self._stats_reset_path))
+        os.makedirs(directory, exist_ok=True)
+        tmp_path = self._stats_reset_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump({"baseline": baseline, "reset_at": reset_at}, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self._stats_reset_path)
 
     # ------------------------------------------------------------------
     # Public API
@@ -614,7 +638,7 @@ class TelegramNotifier:
 
     def _stats_after_reset(self, current: dict) -> dict:
         base = self._stats_reset_baseline
-        if not base or current.get("source") != "okx":
+        if not base:
             return current
         out = copy.deepcopy(current)
         for key in ("trades", "wins", "losses", "tp1", "tp2", "sl", "untracked"):
@@ -752,8 +776,15 @@ class TelegramNotifier:
             if not s:
                 await self._send("⚠️ Unable to read stats; reset was not applied.", parse_mode="")
                 return
+            reset_at = time.time()
+            try:
+                self._save_stats_reset(copy.deepcopy(s), reset_at)
+            except Exception as e:
+                logger.error("[Stats] /restats baseline persistence failed: %s", e)
+                await self._send("⚠️ Could not persist reset baseline; reset was not applied.", parse_mode="")
+                return
             self._stats_reset_baseline = copy.deepcopy(s)
-            self._stats_reset_at = time.time()
+            self._stats_reset_at = reset_at
             await self._send(
                 "♻️ Stats reset\n/stats now counts closed trades from this reset point onward.\nOKX history is not deleted; balance and open positions stay live.",
                 parse_mode="",

@@ -354,6 +354,41 @@ class TradingBot:
         but a human should sanity-check them against the original plan.
         Connectors that don't support fetch_positions (or paper mode, which
         has no exchange-side state to reconcile against) are a no-op."""
+        # PAPER has no exchange-side position store. Rebuild from durable state
+        # before the first scan so open paper trades continue to be managed.
+        if self.connector.paper:
+            restored = 0
+            for key, saved in list(getattr(self._sig, "_paper_positions", {}).items()):
+                try:
+                    symbol, strategy_name = key.split("||", 1)
+                    strategy_inst = self._resolve_strategy_inst(strategy_name)
+                    if strategy_inst is None or symbol != strategy_inst.symbol or key in self.risk._positions:
+                        continue
+                    entry = float(saved.get("entry") or 0)
+                    amount = float(saved.get("amount") or 0)
+                    if entry <= 0 or amount <= 0:
+                        continue
+                    side = str(saved.get("side") or "long")
+                    sl, tp = saved.get("sl"), saved.get("tp")
+                    self.risk.open_position(symbol, side, entry, amount, strategy=strategy_name,
+                                            stop_loss=sl, take_profit=tp)
+                    self._position_open_times[key] = float(saved.get("ts") or time.time() * 1000) / 1000.0
+                    self._portfolio.add_position(
+                        symbol=symbol, direction=side, entry_price=entry,
+                        current_price=entry, amount=amount,
+                        stop_loss=float(sl) if sl is not None else entry,
+                    )
+                    if hasattr(strategy_inst, "attach_existing_position"):
+                        strategy_inst.attach_existing_position(side, entry, sl, tp)
+                    restored += 1
+                    logger.warning("[Reconcile-PAPER] Restored %s %s entry=%.6f amount=%.8f SL=%s TP=%s",
+                                   side.upper(), symbol, entry, amount, sl, tp)
+                except Exception as e:
+                    logger.error("[Reconcile-PAPER] Could not restore %s: %s", key, e)
+            if restored and self.telegram:
+                self.telegram.notify("♻️ PAPER recovery complete — restored " + str(restored) + " open position(s) from persistent state.")
+            return
+
         if not hasattr(self.connector, "fetch_positions"):
             return
         symbols = list({s.symbol for s in self.strategies})
@@ -1552,7 +1587,10 @@ class TradingBot:
 
             # Snapshot the paper-account position at entry so partial TPs and
             # the final close book against one fixed size (keeps $ coherent).
-            self._sig.open_paper_position(sym, direction, entry_px, sl_p, strategy=strategy_name)
+            self._sig.open_paper_position(
+                sym, direction, entry_px, sl_p, strategy=strategy_name,
+                tp=tp_p, tp1=(signal.metadata or {}).get("tp1_price"),
+            )
 
             # Track open time for learning engine duration calculation
             pos_key = f"{sym}||{strategy_name}"

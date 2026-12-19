@@ -10,12 +10,14 @@ Tracks:
 import json
 import logging
 import os
+import shutil
+import tempfile
 import time
 from collections import defaultdict
 
 logger = logging.getLogger("signal_state")
 
-_DEFAULT_PATH = os.environ.get("SIGNAL_STATE_FILE", "/app/signal_state.json")
+_DEFAULT_PATH = os.environ.get("SIGNAL_STATE_FILE", "/data/signal_state.json")
 _PENDING_TTL_MS = 7 * 24 * 3600 * 1000  # 7 days
 
 # ── Paper-account model (mirrors how the live bot is asked to size) ──────
@@ -68,36 +70,67 @@ class SignalState:
     # ------------------------------------------------------------------
 
     def _load(self):
-        try:
-            with open(self.path) as f:
-                data = json.load(f)
-            self._active   = data.get("active",   {})
-            self._fired    = data.get("fired",     [])
-            self._outcomes = data.get("outcomes",  [])
-            self._pending  = data.get("pending",   {})
-            self._paper_balance = float(data.get("paper_balance", PAPER_START_BALANCE))
-            self._paper_positions = data.get("paper_positions", {})
-            logger.info("Signal state loaded: %d locks, %d fired, %d outcomes, %d pending, paper $%.2f",
-                        len(self._active), len(self._fired), len(self._outcomes),
-                        len(self._pending), self._paper_balance)
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            logger.warning("Could not load signal state: %s", e)
+        legacy_path = "/app/signal_state.json"
+        if not os.path.exists(self.path) and self.path != legacy_path and os.path.exists(legacy_path):
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+                shutil.copy2(legacy_path, self.path)
+                logger.warning("[STATE] Migrated legacy state %s -> %s", legacy_path, self.path)
+            except Exception as e:
+                logger.error("[STATE] Legacy state migration failed: %s", e)
+        for candidate in (self.path, self.path + ".bak"):
+            try:
+                with open(candidate, encoding="utf-8") as f:
+                    data = json.load(f)
+                self._active = data.get("active", {})
+                self._fired = data.get("fired", [])
+                self._outcomes = data.get("outcomes", [])
+                self._pending = data.get("pending", {})
+                self._paper_balance = float(data.get("paper_balance", PAPER_START_BALANCE))
+                self._paper_positions = data.get("paper_positions", {})
+                logger.info("[STATE] Loaded %s: %d locks, %d fired, %d outcomes, %d pending, %d paper positions",
+                            candidate, len(self._active), len(self._fired), len(self._outcomes),
+                            len(self._pending), len(self._paper_positions))
+                if candidate.endswith(".bak"):
+                    logger.error("[STATE] Restoring from backup after primary state read failure")
+                    self._save()
+                return
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                logger.error("[STATE] Could not load %s: %s", candidate, e)
+        logger.warning("[STATE] No previous state file found; starting with an empty journal")
 
     def _save(self):
+        payload = {
+            "active": self._active,
+            "fired": self._fired[-1000:],
+            "outcomes": self._outcomes[-500:],
+            "pending": self._pending,
+            "paper_balance": round(self._paper_balance, 2),
+            "paper_positions": self._paper_positions,
+        }
+        tmp_path = None
         try:
-            with open(self.path, "w") as f:
-                json.dump({
-                    "active":   self._active,
-                    "fired":    self._fired[-1000:],
-                    "outcomes": self._outcomes[-500:],
-                    "pending":  self._pending,
-                    "paper_balance": round(self._paper_balance, 2),
-                    "paper_positions": self._paper_positions,
-                }, f, indent=2)
+            directory = os.path.dirname(os.path.abspath(self.path))
+            os.makedirs(directory, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(prefix=".signal_state.", suffix=".tmp", dir=directory)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(self.path):
+                shutil.copy2(self.path, self.path + ".bak")
+            os.replace(tmp_path, self.path)
+            tmp_path = None
         except Exception as e:
-            logger.warning("Could not save signal state: %s", e)
+            logger.error("[STATE] Could not save state to %s: %s", self.path, e)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------
     # Active signal lock
@@ -248,6 +281,8 @@ class SignalState:
             "side":       side,
             "entry":      entry,
             "sl":         sl,
+            "tp":          tp,
+            "tp1":         tp1,
             "amount":     amount,       # remaining size (shrinks on partials)
             "init_amount": amount,      # original size (for R computation)
             "risk_price": abs(entry - sl) if sl else 0.0,
