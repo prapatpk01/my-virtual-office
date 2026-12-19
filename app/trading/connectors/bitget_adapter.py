@@ -107,9 +107,18 @@ class BitgetAdapter(BaseConnector):
             self._call(self._ex.set_position_mode, True, symbol,
                        {"productType": PRODUCT_TYPE})
         except Exception as exc:
-            # Bitget rejects a mode change while any order/position is open.
-            # Continue only if the account is already in hedge mode.
-            log.warning("[Bitget] set hedge mode for %s: %s", symbol, exc)
+            # Bitget rejects mode changes while positions/orders are open.
+            # Verify the existing account mode before allowing any order.
+            try:
+                current_mode = self._call(self._ex.fetch_position_mode, symbol)
+                if not bool((current_mode or {}).get("hedged")):
+                    raise RuntimeError("account is not in hedge mode")
+                log.info("[Bitget] existing hedge mode confirmed for %s", symbol)
+            except Exception as verify_exc:
+                raise RuntimeError(
+                    f"Bitget hedge mode could not be confirmed for {symbol}; "
+                    "no order will be sent. Set Hedge Mode in Bitget and retry."
+                ) from verify_exc
         try:
             self._call(self._ex.set_margin_mode, self.margin_mode, symbol,
                        {"productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN})
