@@ -26,6 +26,8 @@ class BitgetConnector(BinanceConnector):
         paper: bool = True, futures: bool = True, leverage: int = 20,
         hedge_mode: bool = True, margin_mode: str = "cross",
     ):
+        if not paper and (not api_key or not api_secret or not passphrase):
+            raise ValueError("Live Bitget requires API key, secret, and passphrase")
         if not futures:
             raise ValueError("BitgetConnector is configured for USDT-M Futures only")
         if margin_mode.lower() not in ("cross", "crossed"):
@@ -56,20 +58,39 @@ class BitgetConnector(BinanceConnector):
             "productType": self.PRODUCT_TYPE,
             "marginCoin": self.MARGIN_COIN,
         }
-        # Fail closed: never trade unless all account settings are confirmed.
-        await self._private(
-            "v2/mix/account/set-margin-mode",
-            params={**common, "marginMode": self._margin_mode},
+        mode = "hedge_mode" if self._hedge_mode else "one_way_mode"
+        # Read first so a restart with existing positions does not try to
+        # change an already-correct account mode (Bitget rejects mode changes
+        # while any product position/order is open).
+        account = await self._private(
+            "v2/mix/account/account", method="GET", params=common,
         )
+        state = (account or {}).get("data") or {}
+        if str(state.get("marginMode", "")).lower() != self._margin_mode:
+            await self._private(
+                "v2/mix/account/set-margin-mode",
+                params={**common, "marginMode": self._margin_mode},
+            )
+        if str(state.get("posMode", "")).lower() != mode:
+            await self._private(
+                "v2/mix/account/set-position-mode",
+                params={"productType": self.PRODUCT_TYPE, "posMode": mode},
+            )
         await self._private(
             "v2/mix/account/set-leverage",
             params={**common, "leverage": str(self._leverage)},
         )
-        mode = "hedge_mode" if self._hedge_mode else "one_way_mode"
-        await self._private(
-            "v2/mix/account/set-position-mode",
-            params={"productType": self.PRODUCT_TYPE, "posMode": mode},
+        verified = await self._private(
+            "v2/mix/account/account", method="GET", params=common,
         )
+        verified_state = (verified or {}).get("data") or {}
+        if str(verified_state.get("marginMode", "")).lower() != self._margin_mode:
+            raise RuntimeError(f"Bitget margin mode verification failed for {symbol}: {verified_state.get('marginMode')}")
+        if str(verified_state.get("posMode", "")).lower() != mode:
+            raise RuntimeError(f"Bitget position mode verification failed: {verified_state.get('posMode')}")
+        actual_leverage = float(verified_state.get("crossedMarginLeverage") or 0)
+        if abs(actual_leverage - float(self._leverage)) > 1e-9:
+            raise RuntimeError(f"Bitget leverage verification failed for {symbol}: expected {self._leverage}x, got {actual_leverage}x")
         self._futures_setup_symbols.add(symbol)
         logger.info(
             "[Bitget] futures configured %s margin=%s leverage=%sx position_mode=%s",
@@ -147,7 +168,7 @@ class BitgetConnector(BinanceConnector):
         return OrderResult(
             order_id=order_id, symbol=symbol, side=actual_side, amount=amount,
             price=float(avg_px or price or 0.0),
-            filled=float(filled or 0.0) * self._ct_size(symbol),
+            filled=float(filled or 0.0),
             status=status, fee=fee_cost, realized_pnl=realized_pnl,
         )
 
