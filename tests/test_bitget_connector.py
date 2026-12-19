@@ -46,6 +46,8 @@ class BitgetHistoryNormalizationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def fake_private(path, method="POST", params=None):
+            if path == "v2/mix/order/orders-plan-history":
+                return {"data": {"entrustedList": []}}
             self.assertEqual(path, "v2/mix/order/orders-history")
             return {"data": {"entrustedList": rows, "endId": None}}
 
