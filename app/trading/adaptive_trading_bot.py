@@ -228,7 +228,9 @@ class TradingBot:
             "entry":p.entry,"size":p.size,"reason":reason}) if self.execution_callback else None
         if isinstance(result,dict):
             if result.get("_already_flat"):
-                actual_qty=0.0
+                # Exchange-side TP/SL already flattened the position; retain the
+                # local estimate but mark fees incomplete because no close fill was returned.
+                exit_fee_known=False
             else:
                 filled=float(result.get("_exit_fill_sz") or 0.0)
                 fill_px=float(result.get("_exit_avg_px") or 0.0)
