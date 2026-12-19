@@ -310,10 +310,18 @@ class TradingBot:
         unavailable."""
         if not hasattr(self.connector, "fetch_recent_closes"):
             return None
-        closes = await self.connector.fetch_recent_closes(symbol, limit=5)
+        closes = await self.connector.fetch_recent_closes(symbol, limit=20)
         if not closes:
             return None
-        c = closes[0]  # most recent
+        # In hedge mode the same symbol can have independent LONG and SHORT
+        # close fills. Never allocate the opposite side's PnL/fee to this exit.
+        side_closes = [
+            item for item in closes
+            if not item.get("pos_side") or item.get("pos_side") in (side, "net")
+        ]
+        if not side_closes:
+            return None
+        c = side_closes[0]  # most recent matching side
         entry_fee_alloc = 0.0
         # allocate whatever entry fee we still have tracked for this symbol
         for key, ef in list(self._entry_fills.items()):
