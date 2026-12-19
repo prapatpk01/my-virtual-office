@@ -4,6 +4,7 @@ This connector uses Bitget Classic V2 futures endpoints. It is separate from
 the legacy OKX/Binance connector so exchange-specific semantics stay isolated.
 """
 import asyncio
+import hashlib
 import logging
 import uuid
 from typing import Optional
@@ -190,7 +191,15 @@ class BitgetConnector(BinanceConnector):
             status=status, fee=fee_cost, realized_pnl=realized_pnl,
         )
 
-    async def _fetch_bot_plan_orders(self, symbol: str, pos_side: str) -> list[dict]:
+    @staticmethod
+    def _strategy_token(strategy_id: Optional[str]) -> str:
+        if not strategy_id:
+            return "GLOBAL"
+        return hashlib.sha1(str(strategy_id).encode("utf-8")).hexdigest()[:6].upper()
+
+    async def _fetch_bot_plan_orders(
+        self, symbol: str, pos_side: str, strategy_id: Optional[str] = None,
+    ) -> list[dict]:
         response = await self._private(
             "v2/mix/order/orders-plan-pending", method="GET",
             params={
@@ -200,15 +209,18 @@ class BitgetConnector(BinanceConnector):
         )
         rows = ((response or {}).get("data") or {}).get("entrustedList") or []
         out = []
+        prefix = f"MSB-{self._strategy_token(strategy_id)}-"
         for row in rows:
             client_oid = str(row.get("clientOid") or "")
             row_side = str(row.get("posSide") or row.get("holdSide") or "").lower()
-            if client_oid.startswith("MSBOT-") and row_side in ("", pos_side, "net"):
+            if client_oid.startswith(prefix) and row_side in ("", pos_side, "net"):
                 out.append(row)
         return out
 
-    async def _cancel_bot_plan_orders(self, symbol: str, pos_side: str) -> None:
-        rows = await self._fetch_bot_plan_orders(symbol, pos_side)
+    async def _cancel_bot_plan_orders(
+        self, symbol: str, pos_side: str, strategy_id: Optional[str] = None,
+    ) -> None:
+        rows = await self._fetch_bot_plan_orders(symbol, pos_side, strategy_id)
         order_ids = [
             {"orderId": str(row["orderId"])}
             for row in rows if row.get("orderId")
@@ -228,6 +240,7 @@ class BitgetConnector(BinanceConnector):
     async def set_position_tpsl(
         self, symbol: str, pos_side: str, amount: float,
         sl: Optional[float] = None, tp: Optional[float] = None,
+        strategy_id: Optional[str] = None,
     ) -> bool:
         if self.paper:
             return True
@@ -238,13 +251,14 @@ class BitgetConnector(BinanceConnector):
         if float(amount or 0) <= 0 and not sl and not tp:
             # Cancel only orders created by this bot; never remove a user's
             # unrelated manual TP/SL orders on the same symbol.
-            await self._cancel_bot_plan_orders(symbol, pos_side)
+            await self._cancel_bot_plan_orders(symbol, pos_side, strategy_id)
             return True
         if float(amount or 0) > 0 and not sl:
             raise RuntimeError("Bitget live futures entries require an exchange-side stop loss")
 
         raw_symbol = self._raw_symbol(symbol)
-        old_rows = await self._fetch_bot_plan_orders(symbol, pos_side)
+        old_rows = await self._fetch_bot_plan_orders(symbol, pos_side, strategy_id)
+        strategy_token = self._strategy_token(strategy_id)
         new_order_ids = []
         try:
             # Place replacement protection first. If placement fails, the old
@@ -266,7 +280,7 @@ class BitgetConnector(BinanceConnector):
                     "executePrice": "0",
                     "holdSide": pos_side,
                     "size": self._exchange.amount_to_precision(symbol, float(amount)),
-                    "clientOid": f"MSBOT-{tag}-{uuid.uuid4().hex[:12]}",
+                    "clientOid": f"MSB-{strategy_token}-{tag}-{uuid.uuid4().hex[:8]}",
                 }
                 placed = await self._private(
                     "v2/mix/order/place-tpsl-order", params=payload
@@ -498,33 +512,49 @@ class BitgetConnector(BinanceConnector):
                 "reduce_only": reduce_only,
                 "ts": ts,
                 "ord_id": str(row.get("orderId") or ""),
+                "client_oid": str(row.get("clientOid") or ""),
+                "strategy_id": (
+                    str(row.get("clientOid")).split("-")[1]
+                    if str(row.get("clientOid") or "").startswith("MSB-")
+                    and len(str(row.get("clientOid")).split("-")) > 2 else None
+                ),
                 "trade_side": trade_side,
                 "leverage": float(row.get("leverage") or 0) if row.get("leverage") else None,
             })
         out.sort(key=lambda item: item["ts"])
         return out
 
-    async def fetch_recent_closes(self, symbol: str, limit: int = 5) -> list[dict]:
+    async def fetch_recent_closes(
+        self, symbol: str, limit: int = 5, strategy_id: Optional[str] = None,
+    ) -> list[dict]:
         orders = await self.fetch_closed_orders_raw(
             symbol, limit=max(int(limit) * 8, 50),
         )
         closes = [item for item in orders if item.get("reduce_only")]
+        if strategy_id:
+            token = self._strategy_token(strategy_id)
+            tagged = [item for item in closes if item.get("strategy_id") == token]
+            if tagged:
+                closes = tagged
+            else:
+                closes = [item for item in closes if not item.get("strategy_id")]
         return list(reversed(closes))[:limit]
 
     async def fetch_position_tpsl(
         self, symbol: str, pos_side: str, entry_price: Optional[float] = None,
+        strategy_id: Optional[str] = None,
     ) -> dict:
         if self.paper:
             return {"sl": None, "tp": None}
-        rows = await self._fetch_bot_plan_orders(symbol, pos_side)
+        rows = await self._fetch_bot_plan_orders(symbol, pos_side, strategy_id)
         result = {"sl": None, "tp": None}
         for row in rows:
             client_oid = str(row.get("clientOid") or "")
             trigger = row.get("triggerPrice")
             if trigger in (None, "", "0", 0):
                 continue
-            if client_oid.startswith("MSBOT-SL-"):
+            if client_oid.startswith(f"MSB-{self._strategy_token(strategy_id)}-SL-"):
                 result["sl"] = float(trigger)
-            elif client_oid.startswith("MSBOT-TP-"):
+            elif client_oid.startswith(f"MSB-{self._strategy_token(strategy_id)}-TP-"):
                 result["tp"] = float(trigger)
         return result
