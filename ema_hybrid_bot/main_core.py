@@ -911,7 +911,6 @@ class Bot(base.Bot):
                     f"   Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
                     f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}",
                     f"   Qty remaining: {amount:.8g} | Initial qty: {initial_amount:.8g} | Notional: ${notional:.2f}",
-                    f"   Margin: ${margin:.2f} | Leverage: x{leverage:g} | Risk/unit: {risk:.8g} | Open: {duration}m ago",
                     f"   Trigger: {trigger} | Arbitration: {str(pos.get('arbitration') or '—')}",
                     f"   TP1 management: {tp1_status} | Trimmed qty: {val(pos, 'tp1_trimmed'):.8g}",
                 ])
