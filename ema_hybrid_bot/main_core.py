@@ -918,10 +918,6 @@ class Bot(base.Bot):
                 pending_orders.append(f"{symbol.split('/')[0]} {str(pending.get('side') or '?').upper()} "
                     f"SMC_ICT LIMIT @ {val(pending, 'entry'):.8g}")
 
-        cross = {}
-        for row in rows:
-            key = (str(row.get("engine") or "UNKNOWN").upper(), str(row.get("symbol") or "UNKNOWN").split("/")[0])
-            cross.setdefault(key, []).append(row)
         sep = "━━━━━━━━━━━━━━━━━━━━"
         out = [
             "📊 EMA HYBRID — STATS V3",
@@ -942,11 +938,6 @@ class Bot(base.Bot):
             "", sep, "BY ENGINE", *group_lines("engine", rows),
             "", sep, "BY SYMBOL", *group_lines("symbol", rows),
         ]
-        for (engine, symbol), subset in sorted(cross.items(), key=lambda item: metrics(item[1])["net"], reverse=True):
-            m = metrics(subset)
-            out.append(f"{engine}/{symbol}: {m['n']} | WR {m['wr']:.0f}% | PF {pf_text(m['pf'])} | ${m['net']:+.2f}")
-        if not cross:
-            out.append("(no completed trades)")
         out.extend(["", sep, "BY DIRECTION", *group_lines("side", rows),
                     "", sep, "BY EXIT REASON", *group_lines("exit_type", rows),
                     "", sep, "BY ARBITRATION", *group_lines("arbitration", rows),
