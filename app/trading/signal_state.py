@@ -93,6 +93,9 @@ class SignalState:
                             len(self._pending), len(self._paper_positions))
                 if candidate.endswith(".bak"):
                     logger.error("[STATE] Restoring from backup after primary state read failure")
+                    # Preserve the valid .bak while replacing the corrupt primary.
+                    if os.path.exists(self.path):
+                        os.replace(self.path, self.path + ".corrupt")
                     self._save()
                 return
             except FileNotFoundError:
@@ -120,7 +123,10 @@ class SignalState:
                 f.flush()
                 os.fsync(f.fileno())
             if os.path.exists(self.path):
-                shutil.copy2(self.path, self.path + ".bak")
+                try:
+                    shutil.copy2(self.path, self.path + ".bak")
+                except OSError as backup_error:
+                    logger.warning("[STATE] Backup snapshot could not be refreshed: %s", backup_error)
             os.replace(tmp_path, self.path)
             tmp_path = None
         except Exception as e:
