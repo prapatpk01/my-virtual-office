@@ -252,7 +252,8 @@ class ExchangeClient:
             if not closed:
                 raise
             await self.reconnect()
-            return await self._exchange.fetch_ticker(symbol)
+            await self._ensure_markets()
+            return await self._exchange.fetch_ticker(symbol, params=self._market_params())
 
     async def fetch_balance_usdt(self) -> float:
         if self.paper:
