@@ -42,6 +42,7 @@ class BitgetHistoryNormalizationTests(unittest.IsolatedAsyncioTestCase):
         connector.paper = False
         connector._exchange = SimpleNamespace(
             safe_symbol=lambda raw_symbol, marketType=None: raw_symbol,
+            market=lambda symbol: {"id": "BTCUSDT"},
         )
 
         async def fake_private(path, method="POST", params=None):
