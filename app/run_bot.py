@@ -20,6 +20,7 @@ import asyncio
 import logging
 import os
 import signal
+import shutil
 import sys
 
 from trading.command_center_telemetry import heartbeat_loop
@@ -615,6 +616,72 @@ async def _run_backtest(crypto_bot, config: dict, telegram):
         logger.warning("Backtest failed (non-fatal): %s", e)
 
 
+async def _storage_retention_monitor(bot, telegram):
+    """Daily closed-record cleanup and hourly Railway volume checks.
+
+    This runs independently of trading and never touches orders, open
+    positions, risk limits, or strategy state.
+    """
+    state = getattr(bot, "_sig", None)
+    volume_path = os.environ.get("STORAGE_MONITOR_PATH", "/data")
+    check_seconds = max(300, int(os.environ.get("STORAGE_CHECK_SECONDS", "3600")))
+    retention_seconds = max(3600, int(os.environ.get("RETENTION_CHECK_SECONDS", "86400")))
+    warning_pct = float(os.environ.get("STORAGE_WARNING_PCT", "80"))
+    critical_pct = float(os.environ.get("STORAGE_CRITICAL_PCT", "90"))
+    last_cleanup = 0.0
+    last_alert_level = 0
+
+    logger.info("[STORAGE] Monitor started path=%s check=%ss retention=%ss thresholds=%s%%/%s%%",
+                volume_path, check_seconds, retention_seconds, warning_pct, critical_pct)
+    while not _stop_signal.is_set():
+        now = asyncio.get_running_loop().time()
+        if state is not None and (last_cleanup == 0.0 or now - last_cleanup >= retention_seconds):
+            try:
+                removed = state.maintenance_cleanup()
+                logger.info("[RETENTION] Scheduled cleanup complete: removed=%d expired closed records", removed)
+            except Exception:
+                logger.exception("[RETENTION] Scheduled cleanup failed")
+            last_cleanup = now
+
+        try:
+            usage = shutil.disk_usage(volume_path)
+            used_pct = (usage.used / usage.total * 100.0) if usage.total else 0.0
+            used_gb = usage.used / (1024 ** 3)
+            total_gb = usage.total / (1024 ** 3)
+            free_gb = usage.free / (1024 ** 3)
+            level = 2 if used_pct >= critical_pct else 1 if used_pct >= warning_pct else 0
+            if level > last_alert_level:
+                if level == 2:
+                    message = (
+                        "🚨 *RAILWAY VOLUME CRITICAL*\n"
+                        f"Path: {volume_path}\n"
+                        f"Used: *{used_pct:.1f}%* ({used_gb:.2f}/{total_gb:.2f} GB)\n"
+                        f"Free: *{free_gb:.2f} GB*\n"
+                        "Review stored files. Open positions and trading state were not deleted."
+                    )
+                else:
+                    message = (
+                        "⚠️ *RAILWAY VOLUME WARNING*\n"
+                        f"Path: {volume_path}\n"
+                        f"Used: *{used_pct:.1f}%* ({used_gb:.2f}/{total_gb:.2f} GB)\n"
+                        f"Free: *{free_gb:.2f} GB*\n"
+                        "Storage has crossed the 80% warning threshold."
+                    )
+                if telegram:
+                    telegram.notify(message)
+                logger.warning("[STORAGE] Volume usage %.1f%% (%s GB free)", used_pct, f"{free_gb:.2f}")
+            elif level == 0 and last_alert_level:
+                logger.info("[STORAGE] Volume usage recovered below warning threshold: %.1f%%", used_pct)
+            last_alert_level = level
+        except Exception as exc:
+            logger.warning("[STORAGE] Capacity check failed for %s: %s", volume_path, exc)
+
+        try:
+            await asyncio.wait_for(_stop_signal.wait(), timeout=check_seconds)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def main():
     config = build_config()
     if config.get("strategy_mode") == "trend_confirm":
@@ -669,6 +736,7 @@ async def main():
     tasks = [
         asyncio.create_task(crypto_bot.start()),
         asyncio.create_task(_fx_sleep_monitor(config)),
+        asyncio.create_task(_storage_retention_monitor(crypto_bot, telegram)),
         telemetry_task,
     ]
     if forex_bot:
