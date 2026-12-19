@@ -337,6 +337,36 @@ class BitgetConnector(BinanceConnector):
             raise
         return True
 
+    async def _fetch_trigger_execution_tokens(
+        self, symbol: Optional[str] = None,
+    ) -> dict[str, str]:
+        """Map exchange-generated close order IDs back to their strategy plan IDs."""
+        params = {
+            "planType": "profit_loss",
+            "productType": self.PRODUCT_TYPE,
+            "planStatus": "executed",
+            "limit": "100",
+        }
+        if symbol:
+            params["symbol"] = self._raw_symbol(symbol)
+        try:
+            response = await self._private(
+                "v2/mix/order/orders-plan-history", method="GET", params=params,
+            )
+        except Exception as exc:
+            logger.debug("[Bitget] trigger history lookup unavailable: %s", exc)
+            return {}
+        rows = ((response or {}).get("data") or {}).get("entrustedList") or []
+        mapping = {}
+        for row in rows:
+            client_oid = str(row.get("clientOid") or "")
+            execute_id = str(row.get("executeOrderId") or "")
+            if execute_id and client_oid.startswith("MSB-"):
+                parts = client_oid.split("-")
+                if len(parts) > 2:
+                    mapping[execute_id] = parts[1]
+        return mapping
+
     async def fetch_positions_history(
         self, since: Optional[int] = None, limit: int = 100,
     ) -> list[dict]:
@@ -370,6 +400,7 @@ class BitgetConnector(BinanceConnector):
             if not next_cursor or len(rows) < 100 or str(next_cursor) == str(cursor):
                 break
             cursor = next_cursor
+        trigger_tokens = await self._fetch_trigger_execution_tokens()
         records.sort(key=lambda row: int(float(row.get("cTime") or 0)))
 
         close_sides = {
@@ -414,7 +445,7 @@ class BitgetConnector(BinanceConnector):
             strategy_token = (
                 client_oid.split("-")[1]
                 if client_oid.startswith("MSB-") and len(client_oid.split("-")) > 2
-                else "UNASSIGNED"
+                else trigger_tokens.get(str(row.get("orderId") or ""), "UNASSIGNED")
             )
             key = (symbol, pos_side, strategy_token)
             state = active.get(key)
@@ -548,6 +579,10 @@ class BitgetConnector(BinanceConnector):
             symbol, limit=max(int(limit) * 8, 50),
         )
         closes = [item for item in orders if item.get("reduce_only")]
+        trigger_tokens = await self._fetch_trigger_execution_tokens(symbol)
+        for item in closes:
+            if not item.get("strategy_id"):
+                item["strategy_id"] = trigger_tokens.get(item.get("ord_id", ""))
         if strategy_id:
             token = self._strategy_token(strategy_id)
             closes = [item for item in closes if item.get("strategy_id") == token]
