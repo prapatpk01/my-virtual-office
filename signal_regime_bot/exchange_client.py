@@ -61,7 +61,14 @@ class Balance:
 class ExchangeClient:
     def __init__(self, api_key: str, api_secret: str, passphrase: str,
                 paper: bool, leverage: int = 20, margin_mode: str = "isolated",
-                fee_rate: float = 0.001):
+                fee_rate: float = 0.001, exchange_id: str = "okx",
+                product_type: str = "USDT-FUTURES"):
+        self.exchange_id = str(exchange_id or "okx").strip().lower()
+        self.product_type = str(product_type or "USDT-FUTURES").upper()
+        if self.exchange_id not in {"okx", "bitget"}:
+            raise ValueError(f"Unsupported exchange_id: {self.exchange_id}")
+        if self.exchange_id == "bitget" and not paper:
+            raise RuntimeError("Bitget adapter is PAPER-only; live order execution is disabled.")
         self.paper = paper
         self._leverage = leverage
         self._margin_mode = margin_mode
@@ -77,10 +84,26 @@ class ExchangeClient:
             "secret": api_secret,
             "password": passphrase,
             "enableRateLimit": True,
-            "options": {"defaultType": "swap"},
+            "options": ({"defaultType": "swap"} if self.exchange_id == "okx" else {
+                "defaultType": "swap", "defaultSubType": "linear",
+            }),
         }
-        self._exchange = ccxt.okx(dict(self._exchange_config))
+        self._exchange = (ccxt.okx(dict(self._exchange_config)) if self.exchange_id == "okx"
+                          else ccxt.bitget(dict(self._exchange_config)))
+        self._markets_loaded = False
+        self._markets_lock = asyncio.Lock()
         self._reconnect_lock = asyncio.Lock()
+
+    async def _ensure_markets(self):
+        if self._markets_loaded:
+            return
+        async with self._markets_lock:
+            if not self._markets_loaded:
+                await self._exchange.load_markets()
+                self._markets_loaded = True
+
+    def _market_params(self) -> dict:
+        return {} if self.exchange_id == "okx" else {"productType": self.product_type}
 
     async def reconnect(self):
         """Replace a closed CCXT async client; Exchange.open() is not awaitable."""
@@ -90,7 +113,9 @@ class ExchangeClient:
                 await old.close()
             except Exception:
                 pass
-            self._exchange = ccxt.okx(dict(self._exchange_config))
+            self._exchange = (ccxt.okx(dict(self._exchange_config)) if self.exchange_id == "okx"
+                              else ccxt.bitget(dict(self._exchange_config)))
+            self._markets_loaded = False
             self._leverage_set.clear()
             self._hedge_confirmed = False
             logger.warning("[OKX] replaced stale/closed CCXT client with a fresh async instance")
@@ -143,6 +168,7 @@ class ExchangeClient:
         # talks to the live public API for tickers, so metadata is usually
         # loadable and paper sizing then matches live exactly.
         try:
+            await self._ensure_markets()
             market = self._exchange.market(symbol)
             sz = market.get("contractSize")
             if sz:
@@ -198,7 +224,9 @@ class ExchangeClient:
         last_err = None
         for attempt in range(2):
             try:
-                return await self._exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+                await self._ensure_markets()
+                return await self._exchange.fetch_ohlcv(
+                    symbol, timeframe=timeframe, limit=limit, params=self._market_params())
             except Exception as e:
                 last_err = e
                 closed = any(tag in str(e).lower() for tag in ("instance was closed by the user", "session is closed", "connector is closed"))
@@ -215,7 +243,8 @@ class ExchangeClient:
     async def fetch_ticker(self, symbol: str) -> dict:
         # Paper mode still needs a live price reference — always hit the real ticker.
         try:
-            return await self._exchange.fetch_ticker(symbol)
+            await self._ensure_markets()
+            return await self._exchange.fetch_ticker(symbol, params=self._market_params())
         except Exception as exc:
             closed = any(tag in str(exc).lower() for tag in ("instance was closed by the user", "session is closed", "connector is closed"))
             if not closed:
