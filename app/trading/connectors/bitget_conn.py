@@ -185,68 +185,7 @@ class BitgetConnector(BinanceConnector):
             status=status, fee=fee_cost, realized_pnl=realized_pnl,
         )
 
-    async def set_position_tpsl(
-        self, symbol: str, pos_side: str, amount: float,
-        sl: Optional[float] = None, tp: Optional[float] = None,
-    ) -> bool:
-        if self.paper:
-            return True
-        if pos_side not in ("long", "short"):
-            raise ValueError("Bitget TP/SL requires pos_side long or short")
-        raw_symbol = self._raw_symbol(symbol)
-        await self.setup_futures(symbol)
-        if not sl and not tp:
-            for plan_type in ("loss_plan", "profit_plan", "pos_loss", "pos_profit"):
-                await self._private(
-                    "v2/mix/order/cancel-plan-order",
-                    params={
-                        "productType": self.PRODUCT_TYPE, "symbol": raw_symbol,
-                        "marginCoin": self.MARGIN_COIN, "planType": plan_type,
-                    },
-                )
-            return True
-        if float(amount) > 0 and not sl:
-            raise RuntimeError("Bitget live futures entries require a valid exchange-side stop loss")
-
-        # Bitget Classic exposes separate position-side TP and SL plan orders.
-        # Cancel only the supported Classic V2 TP and SL plan types.
-        # executePrice=0 means market execution when the trigger is reached.
-        for plan_type in ("loss_plan", "profit_plan", "pos_loss", "pos_profit"):
-            await self._private(
-                "v2/mix/order/cancel-plan-order",
-                params={
-                    "productType": self.PRODUCT_TYPE, "symbol": raw_symbol,
-                    "marginCoin": self.MARGIN_COIN, "planType": plan_type,
-                },
-            )
-        for plan_type, trigger in (("loss_plan", sl), ("profit_plan", tp)):
-            if trigger is None:
-                continue
-            if float(trigger) <= 0:
-                raise ValueError(f"Invalid Bitget {plan_type} trigger: {trigger}")
-            payload = {
-                "productType": self.PRODUCT_TYPE,
-                "symbol": raw_symbol,
-                "marginCoin": self.MARGIN_COIN,
-                "planType": plan_type,
-                "triggerPrice": self._exchange.price_to_precision(symbol, float(trigger)),
-                "triggerType": "mark_price",
-                "executePrice": "0",
-                "holdSide": pos_side,
-                "size": self._exchange.amount_to_precision(symbol, float(amount)),
-            }
-            await self._private("v2/mix/order/place-tpsl-order", params=payload)
-            logger.info(
-                "[Bitget TPSL] %s %s %s @ %s size=%s",
-                symbol, pos_side, plan_type, payload["triggerPrice"], payload["size"],
-            )
-        return True
-
-    async def fetch_position_tpsl(
-        self, symbol: str, pos_side: str, entry_price: Optional[float] = None,
-    ) -> dict:
-        if self.paper:
-            return {"sl": None, "tp": None}
+    async def _fetch_bot_plan_orders(self, symbol: str, pos_side: str) -> list[dict]:
         response = await self._private(
             "v2/mix/order/orders-plan-pending", method="GET",
             params={
@@ -255,17 +194,136 @@ class BitgetConnector(BinanceConnector):
             },
         )
         rows = ((response or {}).get("data") or {}).get("entrustedList") or []
+        out = []
+        for row in rows:
+            client_oid = str(row.get("clientOid") or "")
+            row_side = str(row.get("posSide") or row.get("holdSide") or "").lower()
+            if client_oid.startswith("MSBOT-") and row_side in ("", pos_side, "net"):
+                out.append(row)
+        return out
+
+    async def _cancel_bot_plan_orders(self, symbol: str, pos_side: str) -> None:
+        rows = await self._fetch_bot_plan_orders(symbol, pos_side)
+        order_ids = [
+            {"orderId": str(row["orderId"])}
+            for row in rows if row.get("orderId")
+        ]
+        if not order_ids:
+            return
+        await self._private(
+            "v2/mix/order/cancel-plan-order",
+            params={
+                "productType": self.PRODUCT_TYPE,
+                "symbol": self._raw_symbol(symbol),
+                "marginCoin": self.MARGIN_COIN,
+                "orderIdList": order_ids,
+            },
+        )
+
+    async def set_position_tpsl(
+        self, symbol: str, pos_side: str, amount: float,
+        sl: Optional[float] = None, tp: Optional[float] = None,
+    ) -> bool:
+        if self.paper:
+            return True
+        if pos_side not in ("long", "short"):
+            raise ValueError("Bitget TP/SL requires pos_side long or short")
+        await self.setup_futures(symbol)
+
+        if float(amount or 0) <= 0 and not sl and not tp:
+            # Cancel only orders created by this bot; never remove a user's
+            # unrelated manual TP/SL orders on the same symbol.
+            await self._cancel_bot_plan_orders(symbol, pos_side)
+            return True
+        if float(amount or 0) > 0 and not sl:
+            raise RuntimeError("Bitget live futures entries require an exchange-side stop loss")
+
+        raw_symbol = self._raw_symbol(symbol)
+        old_rows = await self._fetch_bot_plan_orders(symbol, pos_side)
+        new_order_ids = []
+        try:
+            # Place replacement protection first. If placement fails, the old
+            # bot-owned plans remain live; no unprotected gap is introduced.
+            for plan_type, trigger, tag in (
+                ("loss_plan", sl, "SL"), ("profit_plan", tp, "TP"),
+            ):
+                if trigger is None:
+                    continue
+                if float(trigger) <= 0:
+                    raise ValueError(f"Invalid Bitget {plan_type} trigger: {trigger}")
+                payload = {
+                    "productType": self.PRODUCT_TYPE,
+                    "symbol": raw_symbol,
+                    "marginCoin": self.MARGIN_COIN,
+                    "planType": plan_type,
+                    "triggerPrice": self._exchange.price_to_precision(symbol, float(trigger)),
+                    "triggerType": "mark_price",
+                    "executePrice": "0",
+                    "holdSide": pos_side,
+                    "size": self._exchange.amount_to_precision(symbol, float(amount)),
+                    "clientOid": f"MSBOT-{tag}-{uuid.uuid4().hex[:12]}",
+                }
+                placed = await self._private(
+                    "v2/mix/order/place-tpsl-order", params=payload
+                )
+                order_id = ((placed or {}).get("data") or {}).get("orderId")
+                if order_id:
+                    new_order_ids.append({"orderId": str(order_id)})
+                logger.info(
+                    "[Bitget TPSL] %s %s %s @ %s size=%s",
+                    symbol, pos_side, plan_type, payload["triggerPrice"], payload["size"],
+                )
+            old_ids = [
+                {"orderId": str(row["orderId"])}
+                for row in old_rows if row.get("orderId")
+            ]
+            if old_ids:
+                await self._private(
+                    "v2/mix/order/cancel-plan-order",
+                    params={
+                        "productType": self.PRODUCT_TYPE,
+                        "symbol": raw_symbol,
+                        "marginCoin": self.MARGIN_COIN,
+                        "orderIdList": old_ids,
+                    },
+                )
+        except Exception:
+            # If a replacement is only partially placed, remove those new
+            # orders and preserve the previous protection. The bot's strict
+            # protection handler will flatten the position if this update fails.
+            if new_order_ids:
+                try:
+                    await self._private(
+                        "v2/mix/order/cancel-plan-order",
+                        params={
+                            "productType": self.PRODUCT_TYPE,
+                            "symbol": raw_symbol,
+                            "marginCoin": self.MARGIN_COIN,
+                            "orderIdList": new_order_ids,
+                        },
+                    )
+                except Exception as cancel_exc:
+                    logger.critical(
+                        "[Bitget TPSL] failed to cancel partial replacement orders %s: %s",
+                        symbol, cancel_exc,
+                    )
+            raise
+        return True
+
+    async def fetch_position_tpsl(
+        self, symbol: str, pos_side: str, entry_price: Optional[float] = None,
+    ) -> dict:
+        if self.paper:
+            return {"sl": None, "tp": None}
+        rows = await self._fetch_bot_plan_orders(symbol, pos_side)
         result = {"sl": None, "tp": None}
         for row in rows:
-            row_side = str(row.get("posSide") or row.get("holdSide") or "").lower()
-            if row_side and row_side not in (pos_side, "net"):
-                continue
-            plan_type = str(row.get("planType") or "").lower()
+            client_oid = str(row.get("clientOid") or "")
             trigger = row.get("triggerPrice")
             if trigger in (None, "", "0", 0):
                 continue
-            if plan_type == "loss_plan" or row.get("stopLossTriggerPrice"):
-                result["sl"] = float(row.get("stopLossTriggerPrice") or trigger)
-            elif plan_type == "profit_plan" or row.get("stopSurplusTriggerPrice"):
-                result["tp"] = float(row.get("stopSurplusTriggerPrice") or trigger)
+            if client_oid.startswith("MSBOT-SL-"):
+                result["sl"] = float(trigger)
+            elif client_oid.startswith("MSBOT-TP-"):
+                result["tp"] = float(trigger)
         return result
