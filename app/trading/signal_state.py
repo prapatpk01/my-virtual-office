@@ -289,6 +289,7 @@ class SignalState:
             "sl":         sl,
             "tp":          tp,
             "tp1":         tp1,
+            "paper_mode":  bool(paper_mode),
             "amount":     amount,       # remaining size (shrinks on partials)
             "init_amount": amount,      # original size (for R computation)
             "risk_price": abs(entry - sl) if sl else 0.0,

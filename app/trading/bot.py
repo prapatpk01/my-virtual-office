@@ -362,7 +362,8 @@ class TradingBot:
                 try:
                     symbol, strategy_name = key.split("||", 1)
                     strategy_inst = self._resolve_strategy_inst(strategy_name)
-                    if strategy_inst is None or symbol != strategy_inst.symbol or key in self.risk._positions:
+                    if (strategy_inst is None or symbol != strategy_inst.symbol
+                            or key in self.risk._positions or not saved.get("paper_mode", False)):
                         continue
                     entry = float(saved.get("entry") or 0)
                     amount = float(saved.get("amount") or 0)
@@ -1590,6 +1591,7 @@ class TradingBot:
             self._sig.open_paper_position(
                 sym, direction, entry_px, sl_p, strategy=strategy_name,
                 tp=tp_p, tp1=(signal.metadata or {}).get("tp1_price"),
+                paper_mode=self.connector.paper,
             )
 
             # Track open time for learning engine duration calculation
