@@ -90,6 +90,11 @@ def _context_from_v9_meta(meta: dict) -> dict:
         "setup_family": str(meta.get("setup_family") or "UNKNOWN"),
         "execution_engine": str(meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
         "setup_score": meta.get("setup_score") if meta.get("setup_score") is not None else a.get("selected_score"),
+        "market_regime": str(meta.get("market_regime") or a.get("market_regime") or "UNKNOWN"),
+        "selected_module_confidence": next(
+            (item.get("confidence") for item in (a.get("module_candidates") or [])
+             if item.get("module") == meta.get("selected_strategy")), None
+        ),
         "tp2_r": meta.get("tp2_r_dynamic") or meta.get("rr_ratio"),
         "tp2_source": meta.get("tp2_source") or "FALLBACK_2R",
     }
@@ -108,8 +113,12 @@ def _context_lines(ctx: dict) -> list[str]:
     family = str(ctx.get("setup_family") or "")
     if family:
         setup += f" / {family}"
+    regime = str(ctx.get("market_regime") or "UNKNOWN")
+    module_conf = ctx.get("selected_module_confidence")
+    module_text = f" · module confidence {float(module_conf):.2f}" if module_conf is not None else ""
     return [
-        f"🧩 Selected Strategy Module : `{setup}`",
+        f"🧩 Selected Strategy Module : `{setup}`{module_text}",
+        f"🌐 Market Regime : `{regime}`",
         f"⚡ 5M Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
     ]
 
@@ -146,6 +155,8 @@ def _persist_context(bot, key: str, ctx: dict, signal=None) -> None:
                     "setup_engine": ctx.get("setup_engine"),
                     "execution_engine": ctx.get("execution_engine"),
                     "setup_score": ctx.get("setup_score"),
+                    "market_regime": ctx.get("market_regime"),
+                    "selected_module_confidence": ctx.get("selected_module_confidence"),
                 })
                 break
     try:
@@ -369,7 +380,7 @@ def _sentinel_record_outcome(self, *args, **kwargs):
     outcome = _ORIGINAL_RECORD_OUTCOME(self, *args, **kwargs)
     if ctx:
         outcome["engine_context"] = dict(ctx)
-        for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score"):
+        for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score", "market_regime", "selected_module_confidence"):
             outcome[field] = ctx.get(field)
         try:
             self._save()
@@ -399,6 +410,26 @@ def _sentinel_summary(self):
         d["total_r"] = round(d["total_r"], 2)
         d["pnl_usd"] = round(d["pnl_usd"], 2)
     data["v9_engine_stats"] = groups
+
+    # Regime attribution is stored at entry and carried into each final outcome.
+    # Keep this independent from module attribution to isolate environment effects.
+    regimes: dict[str, dict] = {}
+    for o in getattr(self, "_outcomes", []):
+        if not str(o.get("strategy") or "").startswith("SentinelV9"):
+            continue
+        ctx = o.get("engine_context") or {}
+        regime = str(o.get("market_regime") or ctx.get("market_regime") or "UNKNOWN")
+        d = regimes.setdefault(regime, {"trades": 0, "wins": 0, "losses": 0, "total_r": 0.0, "pnl_usd": 0.0})
+        d["trades"] += 1
+        won = bool(o.get("won", o.get("pnl_r", 0) > 0))
+        d["wins" if won else "losses"] += 1
+        d["total_r"] += float(o.get("pnl_r") or 0.0)
+        d["pnl_usd"] += float(o.get("pnl_usd") or 0.0)
+    for d in regimes.values():
+        d["win_rate"] = round(d["wins"] / d["trades"] * 100.0, 1) if d["trades"] else 0.0
+        d["total_r"] = round(d["total_r"], 2)
+        d["pnl_usd"] = round(d["pnl_usd"], 2)
+    data["v9_regime_stats"] = regimes
     return data
 
 
@@ -494,6 +525,15 @@ def _sentinel_render_stats(self, s: dict) -> str:
             f"`{name}` {d.get('trades', 0)} trades · {d.get('win_rate', 0):.1f}%WR · "
             f"`{d.get('total_r', 0):+.2f}R` · `{sign}${abs(d.get('pnl_usd', 0.0)):.2f}`"
         )
+    regimes = s.get("v9_regime_stats") or {}
+    if regimes:
+        lines.extend(["", "—" * 16, "MULTI-STRATEGY · BY MARKET REGIME", "—" * 16])
+        for name, d in sorted(regimes.items(), key=lambda kv: -kv[1].get("total_r", 0.0)):
+            sign = "+" if d.get("pnl_usd", 0.0) >= 0 else "-"
+            lines.append(
+                f"`{name}` {d.get('trades', 0)} trades · {d.get('win_rate', 0):.1f}%WR · "
+                f"`{d.get('total_r', 0):+.2f}R` · `{sign}${abs(d.get('pnl_usd', 0.0)):.2f}`"
+            )
     return "\n".join(lines)
 
 

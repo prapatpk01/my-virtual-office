@@ -48,22 +48,28 @@ class _Module:
         if len(c5) < 12 or atr5 <= 0:
             return None
         op, hi, lo, cl, vol = _ohlc(c5)
+        explicit_structure_stop = stop is not None
         if stop is None:
             if direction == "long":
                 stop = min(lo[-8:-1]) - 0.15 * atr5
             else:
                 stop = max(hi[-8:-1]) + 0.15 * atr5
         risk = abs(price - stop)
-        # Keep the existing Sentinel fee-aware stop envelope; no ZIP risk
-        # manager, leverage, sizing, or order settings are imported.
+        # Preserve explicit structural invalidation levels. Never pull a
+        # structure stop closer merely to fit the generic ATR envelope.
         min_risk = max(0.90 * atr5, 0.0040 * price)
         max_risk = 2.20 * atr5
-        if min_risk > max_risk:
+        if min_risk > max_risk or risk <= 0:
             return None
-        risk = min(max(risk, min_risk), max_risk)
-        stop = price - risk if direction == "long" else price + risk
-        if risk <= 0:
+        if direction == "long" and stop >= price:
             return None
+        if direction == "short" and stop <= price:
+            return None
+        if risk < min_risk or risk > max_risk:
+            if explicit_structure_stop:
+                return None
+            risk = min(max(risk, min_risk), max_risk)
+            stop = price - risk if direction == "long" else price + risk
         return {
             "module": self.name, "direction": direction,
             "confidence": max(0.0, min(0.99, float(confidence))),
@@ -480,69 +486,136 @@ class SMCICTStrategyModule(_Module):
     def evaluate(self, ctx):
         c5 = ctx["c5"]
         if len(c5) < 35:
+            self.last_diagnostic = "INSUFFICIENT_CLOSED_CANDLES"
             return None
         op, hi, lo, cl, vol = _ohlc(c5)
         atr = ctx["atr5"]
         if atr <= 0:
+            self.last_diagnostic = "INVALID_ATR"
             return None
-        # Accumulation/compression immediately before the liquidity raid.
+
+        # A single chronological setup is required: accumulation -> sweep ->
+        # displacement/MSS -> flipped FVG -> first retest/rejection.
         acc_hi, acc_lo = max(hi[-20:-8]), min(lo[-20:-8])
         accumulation_atr = (acc_hi - acc_lo) / atr
         if accumulation_atr > _env_float("MS_SMC_ACCUMULATION_ATR", 4.0):
+            self.last_diagnostic = "REJECTED_NO_PRE_SWEEP_ACCUMULATION"
             return None
-        # Sweep must be recent, confirmed by a close back inside the range.
-        long_sweep = any(lo[i] < min(lo[max(0, i-8):i]) and cl[i] > min(lo[max(0, i-8):i])
-                         for i in range(max(8, len(c5)-8), len(c5)-2))
-        short_sweep = any(hi[i] > max(hi[max(0, i-8):i]) and cl[i] < max(hi[max(0, i-8):i])
-                          for i in range(max(8, len(c5)-8), len(c5)-2))
-        # Require post-sweep displacement: meaningful body and close near the
-        # candle extreme before accepting an inverted-FVG retest.
-        bull_displacement = any(
-            cl[i] > op[i] and (cl[i] - op[i]) >= 0.60 * atr
-            and cl[i] >= lo[i] + 0.75 * max(hi[i] - lo[i], 1e-12)
-            for i in range(max(8, len(c5)-8), len(c5)-2)
-        )
-        bear_displacement = any(
-            cl[i] < op[i] and (op[i] - cl[i]) >= 0.60 * atr
-            and cl[i] <= lo[i] + 0.25 * max(hi[i] - lo[i], 1e-12)
-            for i in range(max(8, len(c5)-8), len(c5)-2)
-        )
-        # Inverted FVG: prior opposite-direction imbalance is reclaimed, then
-        # the latest closed candle retests the flipped boundary with rejection.
-        bullish_ifvg = False
-        bearish_ifvg = False
-        for i in range(max(2, len(c5)-14), len(c5)-2):
-            # Bearish FVG becomes support after close above its upper edge.
-            bear_gap_low, bear_gap_high = hi[i], lo[i-2]
-            if bear_gap_high > bear_gap_low and cl[i+1] > bear_gap_high:
-                bullish_ifvg = bullish_ifvg or (
-                    long_sweep and bull_displacement and lo[-1] <= bear_gap_high + 0.12 * atr
-                    and cl[-1] > bear_gap_high and cl[-1] > op[-1]
-                    and cl[-1] > max(hi[-5:-1])
+
+        first_sweep = max(8, len(c5) - 12)
+        last_sweep = len(c5) - 5
+        setups = []
+        for direction in ("long", "short"):
+            sweep_i = None
+            sweep_level = None
+            for i in range(first_sweep, last_sweep):
+                left = max(0, i - 8)
+                if direction == "long":
+                    level = min(lo[left:i]) if i > left else lo[i]
+                    swept = lo[i] < level and cl[i] > level
+                else:
+                    level = max(hi[left:i]) if i > left else hi[i]
+                    swept = hi[i] > level and cl[i] < level
+                if swept:
+                    sweep_i, sweep_level = i, float(level)
+
+            if sweep_i is None:
+                continue
+
+            # Displacement must occur AFTER this exact sweep and must break
+            # the pre-sweep local structure (MSS), not merely coexist nearby.
+            pivot_left = max(0, sweep_i - 8)
+            pivot_right = sweep_i
+            if pivot_right <= pivot_left:
+                continue
+            mss_level = max(hi[pivot_left:pivot_right]) if direction == "long" else min(lo[pivot_left:pivot_right])
+            displacement_i = None
+            for i in range(sweep_i + 1, len(c5) - 2):
+                candle_range = max(hi[i] - lo[i], 1e-12)
+                if direction == "long":
+                    displacement = (
+                        cl[i] > op[i] and cl[i] - op[i] >= 0.60 * atr
+                        and cl[i] >= lo[i] + 0.75 * candle_range
+                        and cl[i] > mss_level
+                    )
+                else:
+                    displacement = (
+                        cl[i] < op[i] and op[i] - cl[i] >= 0.60 * atr
+                        and cl[i] <= lo[i] + 0.25 * candle_range
+                        and cl[i] < mss_level
+                    )
+                if displacement:
+                    displacement_i = i
+                    break
+            if displacement_i is None:
+                continue
+
+            # Find an opposite-direction FVG formed after the sweep and
+            # reclaimed by the displacement. This defines the iFVG zone.
+            zone = None
+            for i in range(sweep_i + 2, displacement_i):
+                if direction == "long":
+                    gap_low, gap_high = float(hi[i]), float(lo[i - 2])
+                    flipped = gap_high > gap_low and cl[displacement_i] > gap_high
+                else:
+                    gap_low, gap_high = float(hi[i - 2]), float(lo[i])
+                    flipped = gap_high > gap_low and cl[displacement_i] < gap_low
+                if flipped:
+                    zone = (gap_low, gap_high, i)
+            if zone is None:
+                continue
+
+            gap_low, gap_high, gap_i = zone
+            # Zone must be fresh: no intervening candle may have traded into
+            # it between the flip and the current (first) retest candle.
+            if displacement_i + 1 < len(c5) - 1:
+                intervening = range(displacement_i + 1, len(c5) - 1)
+                if direction == "long":
+                    stale = any(lo[j] <= gap_high and hi[j] >= gap_low for j in intervening)
+                else:
+                    stale = any(hi[j] >= gap_low and lo[j] <= gap_high for j in intervening)
+                if stale:
+                    continue
+
+            candle_range = max(hi[-1] - lo[-1], 1e-12)
+            if direction == "long":
+                retest = (
+                    lo[-1] <= gap_high + 0.12 * atr
+                    and lo[-1] >= gap_low - 0.25 * atr
+                    and cl[-1] > gap_high and cl[-1] > op[-1]
+                    and cl[-1] >= lo[-1] + 0.60 * candle_range
                 )
-            # Bullish FVG becomes resistance after close below its lower edge.
-            bull_gap_low, bull_gap_high = hi[i-2], lo[i]
-            if bull_gap_high > bull_gap_low and cl[i+1] < bull_gap_low:
-                bearish_ifvg = bearish_ifvg or (
-                    short_sweep and bear_displacement and hi[-1] >= bull_gap_low - 0.12 * atr
-                    and cl[-1] < bull_gap_low and cl[-1] < op[-1]
-                    and cl[-1] < min(lo[-5:-1])
+            else:
+                retest = (
+                    hi[-1] >= gap_low - 0.12 * atr
+                    and hi[-1] <= gap_high + 0.25 * atr
+                    and cl[-1] < gap_low and cl[-1] < op[-1]
+                    and cl[-1] <= lo[-1] + 0.40 * candle_range
                 )
-        if bullish_ifvg:
-            return self.candidate(
-                ctx, "long", 0.82, "SMC_SWEEP_IFVG_RETEST",
-                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.6,
-                {"accumulation_atr": round(accumulation_atr, 2), "sweep": "sell-side",
-                 "ifvg": "bearish-gap flipped to support"},
-            )
-        if bearish_ifvg:
-            return self.candidate(
-                ctx, "short", 0.82, "SMC_SWEEP_IFVG_RETEST",
-                "LIQUIDITY_SWEEP_MICRO_BOS_IFVG_PULLBACK", 2.6,
-                {"accumulation_atr": round(accumulation_atr, 2), "sweep": "buy-side",
-                 "ifvg": "bullish-gap flipped to resistance"},
-            )
-        return None
+            if retest:
+                setups.append((direction, sweep_i, displacement_i, gap_low, gap_high, gap_i, mss_level))
+
+        if not setups:
+            self.last_diagnostic = "WAITING_CHRONOLOGICAL_SWEEP_MSS_IFVG_FRESH_RETEST"
+            return None
+
+        direction, sweep_i, displacement_i, gap_low, gap_high, gap_i, mss_level = setups[-1]
+        self.last_diagnostic = f"READY_{direction.upper()}_SWEEP_MSS_IFVG_FIRST_RETEST"
+        return self.candidate(
+            ctx, direction, 0.82, "SMC_SWEEP_MSS_IFVG_FIRST_RETEST",
+            "SWEEP_DISPLACEMENT_MSS_IFVG_FRESH_RETEST", 2.6,
+            {
+                "accumulation_atr": round(accumulation_atr, 2),
+                "sweep": "sell-side" if direction == "long" else "buy-side",
+                "sweep_bar_index": sweep_i,
+                "displacement_mss_bar_index": displacement_i,
+                "mss_level": round(float(mss_level), 8),
+                "ifvg": "bearish-gap-flipped-support" if direction == "long" else "bullish-gap-flipped-resistance",
+                "ifvg_zone": [round(gap_low, 8), round(gap_high, 8)],
+                "ifvg_origin_bar_index": gap_i,
+                "fresh_first_retest": True,
+            },
+        )
 
 
 class Arbiter:
@@ -562,11 +635,20 @@ class Arbiter:
         self.confluence_bonus = _env_float("MS_ARB_CONFLUENCE_BONUS", 0.025)
         self.conflict_penalty = _env_float("MS_ARB_CONFLICT_PENALTY", 0.04)
 
-    def _module_weight(self, module):
-        env, default, _ = self.MODULES[module]
-        return min(3.0, max(0.10, _env_float(env, default)))
+    REGIME_MULTIPLIERS = {
+        "TREND": {"TREND": 1.35, "RANGE": 0.65, "BREAKOUT": 1.10, "SMC_ICT": 0.90},
+        "RANGE": {"TREND": 0.80, "RANGE": 1.30, "BREAKOUT": 0.75, "SMC_ICT": 1.15},
+        "EXPANSION": {"TREND": 1.10, "RANGE": 0.60, "BREAKOUT": 1.35, "SMC_ICT": 1.00},
+        "NEUTRAL": {"TREND": 1.00, "RANGE": 1.00, "BREAKOUT": 1.00, "SMC_ICT": 1.00},
+    }
 
-    def choose(self, candidates):
+    def _module_weight(self, module, regime="NEUTRAL"):
+        env, default, _ = self.MODULES[module]
+        base = min(3.0, max(0.10, _env_float(env, default)))
+        multiplier = self.REGIME_MULTIPLIERS.get(regime, self.REGIME_MULTIPLIERS["NEUTRAL"]).get(module, 1.0)
+        return base * multiplier
+
+    def choose(self, candidates, regime="NEUTRAL"):
         if not candidates:
             return None, {
                 "reason": "NO_MODULE_CANDIDATE",
@@ -603,11 +685,12 @@ class Arbiter:
 
         side = {}
         for direction, group in groups.items():
-            weighted = [(c, self._module_weight(c["module"])) for c in group]
+            weighted = [(c, self._module_weight(c["module"], regime)) for c in group]
             weight_sum = sum(weight for _, weight in weighted)
             support = sum(_f(c["confidence"]) * weight for c, weight in weighted)
             quality = support / weight_sum if weight_sum else 0.0
-            bonus = min(0.06, self.confluence_bonus * max(0, len(group) - 1))
+            # Confluence is deliberately capped: modules share price data and are not independent votes.
+            bonus = min(0.03, self.confluence_bonus * max(0, len(group) - 1))
             side[direction] = {
                 "quality": quality,
                 "support": support,
@@ -668,7 +751,7 @@ class Arbiter:
         winner = max(
             same_direction,
             key=lambda c: (
-                _f(c.get("confidence")) * self._module_weight(c["module"]),
+                _f(c.get("confidence")) * self._module_weight(c["module"], regime),
                 _f(c.get("rr")),
             ),
         )
@@ -677,6 +760,7 @@ class Arbiter:
         out["confluence"] = chosen_side["modules"]
         return out, {
             "reason": "SELECTED",
+            "market_regime": regime,
             "selected_direction": direction,
             "scores": {d: round(side[d]["score"], 4) for d in ("long", "short")},
             "quality": {d: round(side[d]["quality"], 4) for d in ("long", "short")},
@@ -742,7 +826,7 @@ def self_rsi(values, period=14):
 
 class IndependentMultiStrategy(SentinelV9Strategy):
     """One symbol-level strategy wrapper; four modules vote independently."""
-    VERSION = "MS1.0"
+    VERSION = "MS1.1"
     entry_tf = "5m"
 
     def __init__(self, symbol: str, **kwargs):
@@ -844,10 +928,30 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "rsi": float(rsi1h[-1]), "smarsi": float(smarsi1h[-1]),
             "bias": "BULLISH" if ema8[-1] > ema13[-1] else "BEARISH" if ema8[-1] < ema13[-1] else "FLAT",
         }
+        # Use the last fully closed 5m candle as the common signal reference
+        # price. Live ticker px remains reserved for position monitoring/UI.
+        signal_price = float(c5[-1].close)
+        atr15_base = float(atr15[-1])
+        atr15_history = np.asarray(atr15[-15:], dtype=float)
+        atr15_median = float(np.nanmedian(atr15_history)) if np.any(np.isfinite(atr15_history)) else atr15_base
+        h1_atr = float(np.mean([max(0.0, _f(c.high) - _f(c.low)) for c in c1h[-14:]]))
+        ema_gap_atr = abs(float(ema8[-1] - ema13[-1])) / max(h1_atr, 1e-12)
+        expansion_ratio = atr15_base / max(atr15_median, 1e-12)
+        compression_ratio = (
+            (max(_ohlc(c15)[1][-12:]) - min(_ohlc(c15)[2][-12:])) / max(atr15_base, 1e-12)
+        )
+        if ema_gap_atr >= 0.65:
+            regime = "TREND"
+        elif expansion_ratio >= 1.25:
+            regime = "EXPANSION"
+        elif compression_ratio <= 3.5:
+            regime = "RANGE"
+        else:
+            regime = "NEUTRAL"
         ctx = {
-            "c15": c15, "c5": c5, "h1": c1h, "price": px,
-            "atr15": float(atr15[-1]), "atr5": float(atr5[-1]),
-            "structure15": structure,
+            "c15": c15, "c5": c5, "h1": c1h, "price": signal_price,
+            "atr15": atr15_base, "atr5": float(atr5[-1]),
+            "structure15": structure, "market_regime": regime,
         }
         candidates, module_errors, module_status, module_diagnostics = [], {}, {}, {}
         for module in self.modules:
@@ -867,14 +971,20 @@ class IndependentMultiStrategy(SentinelV9Strategy):
                 module_errors[module.name] = str(exc)[:160]
                 module_status[module.name] = f"ERROR:{str(exc)[:100]}"
                 module_diagnostics[module.name] = f"EXCEPTION:{str(exc)[:160]}"
-        selected, arb = self.arbiter.choose(candidates)
+        selected, arb = self.arbiter.choose(candidates, regime=regime)
         analysis = {
             "ready": True,
             "direction": selected["direction"] if selected else "neutral",
             "selected_setup": selected["setup"] if selected else None,
             "selected_score": round(selected["arbiter_confidence"], 3) if selected else None,
             "score_threshold": self.arbiter.min_confidence,
-            "arbiter_model": "MULTI_STRATEGY_WEIGHTED_SUPPORT_V2",
+            "arbiter_model": "REGIME_WEIGHTED_SUPPORT_V1_1",
+            "market_regime": regime,
+            "regime_metrics": {
+                "ema_gap_atr": round(ema_gap_atr, 3),
+                "atr15_expansion_ratio": round(expansion_ratio, 3),
+                "range_compression_atr": round(compression_ratio, 3),
+            },
             "trend": h1_diag["bias"], "structure": structure["label"],
             "location": selected["module"] if selected else "NO_SETUP",
             "htf_1h": h1_diag,
@@ -923,6 +1033,8 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "analysis_15m": analysis, "setup_5m": setup5,
             "setup_family": selected["setup"], "setup_score": selected["arbiter_confidence"],
             "selected_strategy": selected["module"], "strategy_confidence": selected["arbiter_confidence"],
+            "selected_module_confidence": selected["confidence"],
+            "market_regime": regime,
             "strategy_candidates": analysis["module_candidates"],
             "arbiter": arb, "entry_trigger": selected["trigger"],
             "stop_loss": round(stop, 8), "take_profit": round(target, 8),
