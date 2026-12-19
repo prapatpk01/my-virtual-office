@@ -44,6 +44,18 @@ class BitgetConnector(BinanceConnector):
             self._exchange.set_sandbox_mode(True)
             logger.warning("[Bitget] DEMO TRADING enabled — orders route to the Bitget demo environment")
 
+    @staticmethod
+    def _map_hedge_order(side: str, pos_side: str) -> tuple[str, str]:
+        """Return Classic V2 (side, tradeSide) for a hedge-mode order."""
+        if pos_side not in ("long", "short"):
+            raise ValueError("Bitget hedge-mode orders require pos_side long or short")
+        opening_side = "buy" if pos_side == "long" else "sell"
+        requested_side = str(side).lower()
+        if requested_side not in ("buy", "sell"):
+            raise ValueError(f"Unsupported order side: {side}")
+        trade_side = "open" if requested_side == opening_side else "close"
+        return opening_side, trade_side
+
     def _raw_symbol(self, symbol: str) -> str:
         return str(self._exchange.market(symbol)["id"]).upper()
 
@@ -120,13 +132,9 @@ class BitgetConnector(BinanceConnector):
         }
         actual_side = side.lower()
         if self._hedge_mode:
-            if pos_side not in ("long", "short"):
-                raise ValueError("Bitget hedge-mode orders require pos_side long or short")
-            opening_side = "buy" if pos_side == "long" else "sell"
-            trade_side = "open" if actual_side == opening_side else "close"
+            actual_side, trade_side = self._map_hedge_order(actual_side, pos_side)
             # Classic V2 hedge mode uses position direction as side for both
             # opening and closing; tradeSide distinguishes open from close.
-            actual_side = opening_side
             params["tradeSide"] = trade_side
         else:
             raise RuntimeError(
