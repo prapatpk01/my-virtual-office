@@ -183,9 +183,9 @@ class Bot(base.Bot):
     def _engine_from_record(record: dict) -> str:
         """Resolve engine attribution from immutable entry trigger before optional metadata."""
         trigger = str(record.get("trigger") or "").upper()
-        if trigger.startswith("SMC_ICT") or "SMC_ICT|" in trigger:
+        if "SMC_ICT" in trigger:
             return "SMC_ICT"
-        if trigger.startswith("MA_CROSS") or "MA_CROSS|" in trigger:
+        if "MA_CROSS" in trigger:
             return "MA_CROSS"
         for field in ("engine", "strategy_id"):
             value = str(record.get(field) or "").strip().upper()
@@ -796,7 +796,7 @@ class Bot(base.Bot):
             pnls = [val(r, "net_pnl", val(r, "pnl")) for r in block]
             wins = [x for x in pnls if x > 1e-10]
             losses = [x for x in pnls if x < -1e-10]
-            gross_win, gross_loss = sum(wins), abs(sum(losses))
+            net_win, net_loss = sum(wins), abs(sum(losses))
             gross_realized = sum(val(r, "gross_pnl", val(r, "net_pnl", val(r, "pnl"))) for r in block)
             net = sum(pnls)
             pf = gross_win / gross_loss if gross_loss > 1e-12 else (float("inf") if gross_win > 0 else 0.0)
@@ -821,7 +821,7 @@ class Bot(base.Bot):
             return {
                 "n": len(block), "w": len(wins), "l": len(losses),
                 "wr": len(wins) / len(block) * 100 if block else 0.0,
-                "gross_win": gross_win, "gross_loss": gross_loss, "gross_realized": gross_realized, "net": net,
+                "net_win": net_win, "net_loss": net_loss, "gross_realized": gross_realized, "net": net,
                 "pf": pf, "avg": net / len(block) if block else 0.0,
                 "avg_win": sum(wins) / len(wins) if wins else 0.0,
                 "avg_loss": sum(losses) / len(losses) if losses else 0.0,
@@ -924,7 +924,7 @@ class Bot(base.Bot):
             cross.setdefault(key, []).append(row)
         sep = "━━━━━━━━━━━━━━━━━━━━"
         out = [
-            "📊 EMA HYBRID — STATS V2",
+            "📊 EMA HYBRID — STATS V3",
             f"💰 Balance: ${balance:.2f} | Mode: PAPER",
             f"🧾 Journal schema: v2 | Closed trades: {len(rows)}",
             f"📅 Stats since: {since_label}",
@@ -932,20 +932,15 @@ class Bot(base.Bot):
             "PENDING ORDERS", *(pending_orders or ["None"]),
             "", sep, f"MONTH TO DATE — {now.strftime('%b %Y')}",
             summary_line("MTD", month_m),
-            f"Realized gross ${month_m['gross_realized']:+.2f} | Fees ${month_m['fees']:.4f} | "
-            f"Max DD ${month_m['max_dd']:.2f} | Avg duration {month_m['avg_duration']:.0f}m",
+            f"Gross ${month_m['gross_realized']:+.2f} | Fees ${month_m['fees']:.4f} | "
+            f"Closed-trade DD ${month_m['max_dd']:.2f} | Avg hold {month_m['avg_duration']:.0f}m",
             f"TP1 hit {month_m['tp1']}/{month_m['n']} | actual trims {month_m['tp1_trim']} | "
             f"Best/Worst streak {month_m['best_streak']}/{month_m['worst_streak']}",
-            "", sep, "SINCE RESET — ALL NEW TRADES", summary_line("ALL", all_m),
-            f"Gross realized ${all_m['gross_realized']:+.2f} | Gross winning net ${all_m['gross_win']:.2f} | Gross losing net ${all_m['gross_loss']:.2f} | "
-            f"Fees ${all_m['fees']:.4f} | Expectancy ${all_m['avg']:+.3f}/trade",
-            f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | "
-            f"Max DD ${all_m['max_dd']:.2f} | Avg duration {all_m['avg_duration']:.0f}m",
-            f"TP1 hit {all_m['tp1']}/{all_m['n']} | actual trims {all_m['tp1_trim']} | "
-            f"Best/Worst streak {all_m['best_streak']}/{all_m['worst_streak']}",
+            "" , sep, "SINCE RESET", summary_line("ALL", all_m),
+            f"Net winners ${all_m['net_win']:.2f} | Net losers ${all_m['net_loss']:.2f} | Fees ${all_m['fees']:.4f} | Expectancy ${all_m['avg']:+.3f}/trade",
+            f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | Closed-trade DD ${all_m['max_dd']:.2f} | Avg hold {all_m['avg_duration']:.0f}m",
             "", sep, "BY ENGINE", *group_lines("engine", rows),
             "", sep, "BY SYMBOL", *group_lines("symbol", rows),
-            "", sep, "ENGINE × SYMBOL",
         ]
         for (engine, symbol), subset in sorted(cross.items(), key=lambda item: metrics(item[1])["net"], reverse=True):
             m = metrics(subset)
@@ -954,9 +949,9 @@ class Bot(base.Bot):
             out.append("(no completed trades)")
         out.extend(["", sep, "BY DIRECTION", *group_lines("side", rows),
                     "", sep, "BY EXIT REASON", *group_lines("exit_type", rows),
-                    "", sep, "BY ADAPTIVE ARBITRATION", *group_lines("arbitration", rows),
+                    "", sep, "BY ARBITRATION", *group_lines("arbitration", rows),
                     "", sep, "BY SETUP", *group_lines("setup", rows),
-                    "", "Net PnL = realized gross PnL minus TP1/final/open fees where available."])
+                    "", "Net PnL = gross realized PnL minus recorded fees; legacy fee estimates may apply."])
         return "\n".join(out)
 
     def _set_view_v3(self, symbol: str, _df15_alias, df15, df1h, _df1h_alias):
