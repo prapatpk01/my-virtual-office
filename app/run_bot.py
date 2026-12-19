@@ -31,7 +31,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.3b-netrr-2026-12-19"
+BUILD_ID = "adaptive-smc-v8.3b-bitget-2026-12-20"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -960,7 +960,7 @@ async def main() -> None:
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
-            "R:R: Gross validates SL/TP structure; Net R includes actual OKX fees when fill data is complete.\n"
+            "R:R: Gross validates SL/TP structure; Net R includes actual exchange fees when fill data is complete.\n"
             "Commands: /help · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
