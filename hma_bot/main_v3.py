@@ -259,7 +259,9 @@ class Bot(base.Bot):
             "risk": risk, "risk_atr": atr, "risk_source": "ENTRY_5M_ATR_STRUCTURE",
             "tp1_price": tp1, "tp2_rr": abs(tp - fill) / risk if risk else 0.0,
             "amount": order.amount or amount, "margin_usd": margin, "leverage": self.cfg.leverage,
-            "notional_usd": notional, "opened_ms": int(time.time() * 1000), "exit_bar": None,
+            "notional_usd": notional, "open_fee": float(order.fee_cost or 0.0),
+            "open_fee_source": "OKX_FILL" if not self.cfg.paper else "PAPER_SIM",
+            "opened_ms": int(time.time() * 1000), "exit_bar": None,
             "best_price": fill, "lock_stage": 0, "setup": sig.setup.value, "q_1h": sig.q_1h,
             "room_pct": sig.room_pct, "trigger": sig.trigger, "strategy_id": engine,
         }
