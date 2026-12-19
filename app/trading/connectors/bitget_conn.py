@@ -187,18 +187,30 @@ class BitgetConnector(BinanceConnector):
             raise ValueError("Bitget TP/SL requires pos_side long or short")
         raw_symbol = self._raw_symbol(symbol)
         await self.setup_futures(symbol)
-        await self._private(
-            "v2/mix/order/cancel-plan-order",
-            params={
-                "productType": self.PRODUCT_TYPE, "symbol": raw_symbol,
-                "marginCoin": self.MARGIN_COIN, "planType": "profit_loss",
-            },
-        )
         if not sl and not tp:
+            for plan_type in ("loss_plan", "profit_plan", "pos_loss", "pos_profit"):
+                await self._private(
+                    "v2/mix/order/cancel-plan-order",
+                    params={
+                        "productType": self.PRODUCT_TYPE, "symbol": raw_symbol,
+                        "marginCoin": self.MARGIN_COIN, "planType": plan_type,
+                    },
+                )
             return True
+        if float(amount) > 0 and not sl:
+            raise RuntimeError("Bitget live futures entries require a valid exchange-side stop loss")
 
         # Bitget Classic exposes separate position-side TP and SL plan orders.
+        # Cancel only the supported Classic V2 TP and SL plan types.
         # executePrice=0 means market execution when the trigger is reached.
+        for plan_type in ("loss_plan", "profit_plan", "pos_loss", "pos_profit"):
+            await self._private(
+                "v2/mix/order/cancel-plan-order",
+                params={
+                    "productType": self.PRODUCT_TYPE, "symbol": raw_symbol,
+                    "marginCoin": self.MARGIN_COIN, "planType": plan_type,
+                },
+            )
         for plan_type, trigger in (("loss_plan", sl), ("profit_plan", tp)):
             if trigger is None:
                 continue
