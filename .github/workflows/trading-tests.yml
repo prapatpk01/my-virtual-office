@@ -21,6 +21,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: requirements-trading.txt
       - name: Install trading dependencies
         run: python -m pip install -r requirements-trading.txt
       - name: Compile trading modules
