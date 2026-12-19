@@ -150,7 +150,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     fees = float(payload.get("fees_usdt", 0.0))
     fee_complete = bool(payload.get("fee_data_complete", False))
     r_line = ("Net R: {:+.3f}R".format(float(payload.get("net_r_multiple", payload.get("r_multiple", 0.0))))
-              if fee_complete else "Net R: N/A · OKX fee data incomplete/not available")
+              if fee_complete else "Net R: N/A · exchange fee data incomplete/not available")
     return (
         f"{'✅' if pnl >= 0 else '❌'} [{mode}] {style} {payload.get('reason','CLOSE')} — {symbol} {direction}\n"
         f"Price: {float(payload.get('price',0)):,.4f}\n"
@@ -325,7 +325,7 @@ def _performance_report(rows, heading):
     m = _performance_metrics(rows)
     net_line = ("Net PF: {} · Net Expectancy: {:+.3f}R · Net PnL: ${:+.2f} · Fee-complete: {}".format(
         _format_pf(m["net_profit_factor"]), m["net_expectancy_r"], m["net_pnl"], m["net_trades"])
-        if m["net_trades"] else "Net metrics: N/A · no complete OKX entry/exit fee records")
+        if m["net_trades"] else "Net metrics: N/A · no complete exchange entry/exit fee records")
     return [heading, "Closed trades: {} · Gross win rate: {:.1f}%".format(m["trades"], m["win_rate"]),
         "Gross Avg Win: $" + "{:+.2f}".format(m["avg_win"]) + " · Gross Avg Loss: $" + "{:+.2f}".format(m["avg_loss"]),
         "Gross PF: {} · Gross Expectancy: {:+.3f}R · Gross PnL: ${:+.2f}".format(_format_pf(m["profit_factor"]), m["expectancy_r"], m["gross_pnl"]),
@@ -579,22 +579,37 @@ async def main() -> None:
                         pass
                 queue.task_done()
 
-    # Public market-data connector. paper=True keeps this path read-only even in
-    # live mode; authenticated orders go exclusively through OKXAdapter below.
+    # Public market-data connector. It remains read-only; authenticated orders use
+    # the exchange-specific adapter only when PAPER_TRADING=false.
+    exchange_id = os.getenv("EXCHANGE", "bitget").strip().lower()
     connector = BinanceConnector(
         api_key="", api_secret="", paper=True,
-        exchange_id=os.getenv("EXCHANGE", "okx"), passphrase="", leverage=leverage,
+        exchange_id=exchange_id, passphrase="", leverage=leverage,
+        margin_mode=os.getenv("BITGET_MARGIN_MODE", "isolated"),
     )
 
     live = None
     if not paper:
-        from trading.connectors.okx_adapter import OKXAdapter
-        live = OKXAdapter(
-            api_key=os.getenv("EXCHANGE_API_KEY", ""),
-            api_secret=os.getenv("EXCHANGE_API_SECRET", ""),
-            api_passphrase=os.getenv("EXCHANGE_PASSPHRASE", ""),
-            paper=False, leverage=leverage,
-        )
+        if exchange_id == "bitget":
+            from trading.connectors.bitget_adapter import BitgetAdapter
+            live = BitgetAdapter(
+                api_key=os.getenv("BITGET_API_KEY") or os.getenv("EXCHANGE_API_KEY", ""),
+                api_secret=os.getenv("BITGET_API_SECRET") or os.getenv("EXCHANGE_API_SECRET", ""),
+                api_passphrase=os.getenv("BITGET_API_PASSPHRASE") or os.getenv("EXCHANGE_PASSPHRASE", ""),
+                paper=False, leverage=leverage,
+                margin_mode=os.getenv("BITGET_MARGIN_MODE", "isolated"),
+                demo=os.getenv("BITGET_DEMO", "false").lower() in {"1", "true", "yes", "on"},
+            )
+        elif exchange_id == "okx":
+            from trading.connectors.okx_adapter import OKXAdapter
+            live = OKXAdapter(
+                api_key=os.getenv("EXCHANGE_API_KEY", ""),
+                api_secret=os.getenv("EXCHANGE_API_SECRET", ""),
+                api_passphrase=os.getenv("EXCHANGE_PASSPHRASE", ""),
+                paper=False, leverage=leverage,
+            )
+        else:
+            raise RuntimeError(f"Authenticated execution adapter is not configured for EXCHANGE={exchange_id}")
 
     def execute(order_type: str, payload: dict):
         # SL amendments are operational updates, not user-facing trade events.
@@ -752,7 +767,7 @@ async def main() -> None:
                         "📊 PERFORMANCE & STATUS",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
-                        "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก OKX เมื่อข้อมูล Fill ครบ",
+                        "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
                         "/exitstats — แยกผลตามประเภทการออก: TP1 partial, TP2, SL, Runner Exit และ Exchange",
                         "/excursion — ค่าเฉลี่ย MAE/MFE (หน่วย R) จากข้อมูลราคาที่บันทึกระหว่างถือ Position",
@@ -795,7 +810,7 @@ async def main() -> None:
                     avg_mfe = sum(row["mfe_r"] for row in excursions) / len(excursions) if excursions else 0.0
                     health_scores = [row["entry_health_score"] for row in rows if row.get("entry_health_score", 0) > 0]
                     avg_health = sum(health_scores) / len(health_scores) if health_scores else 0.0
-                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Avg Entry Health: {:.1f}/100 · Samples: {}".format(avg_health, len(health_scores)), "Excursion samples: {}".format(len(excursions)), "PnL includes TP1 partials + final close; Gross R is structural/performance before fees; Net R is shown only for round trips with complete OKX entry+exit fee data."]
+                    report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Avg Entry Health: {:.1f}/100 · Samples: {}".format(avg_health, len(health_scores)), "Excursion samples: {}".format(len(excursions)), "PnL includes TP1 partials + final close; Gross R is structural/performance before fees; Net R is shown only for round trips with complete exchange entry+exit fee data."]
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/symbolstats":
                     rows = _trade_analytics(trades)
@@ -848,7 +863,7 @@ async def main() -> None:
     blocked_external: set[str] = set()
 
     async def reconcile_live_position(symbol: str, bot: TradingBot, live_price: float = 0.0) -> bool:
-        """Reconcile local state against OKX; returns True if this cycle should stop."""
+        """Reconcile local state against the selected exchange; returns True if this cycle should stop."""
         if paper or live is None:
             return False
         try:
@@ -867,7 +882,7 @@ async def main() -> None:
                     latest_indicators.get(symbol, {}), "EXIT", event,
                 )
                 blocked_external.discard(symbol)
-                logger.warning("[%s] local position reconciled flat from OKX", symbol)
+                logger.warning("[%s] local position reconciled flat from exchange", symbol)
                 return True
             # Recover SL algo id after restart when state had the position but
             # not the exchange order id.
@@ -918,7 +933,7 @@ async def main() -> None:
             float(attached.get("tp") or 0.0), str(attached.get("algo_id") or ""),
         )
         blocked_external.discard(symbol)
-        logger.warning("[%s] adopted live OKX %s after restart: entry=%.4f size=%.6g", symbol, side, entry, size)
+        logger.warning("[%s] adopted live exchange %s after restart: entry=%.4f size=%.6g", symbol, side, entry, size)
         return False
 
     stop = asyncio.Event()
