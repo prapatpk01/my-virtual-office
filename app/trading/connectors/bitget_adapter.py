@@ -276,12 +276,25 @@ class BitgetAdapter(BaseConnector):
         if sl is not None:
             for _ in range(8):
                 attached = self.fetch_attached_sl_tp(symbol, hold_side)
-                if attached and attached.get("algo_id"):
+                if attached and attached.get("sl") and attached.get("algo_id"):
                     sl_algo_id = str(attached["algo_id"])
                     break
                 time.sleep(0.25)
             if not sl_algo_id:
-                log.error("[Bitget] attached SL id not recovered for %s; verify exchange TPSL immediately", symbol)
+                log.critical("[Bitget] exchange SL not confirmed for %s; attempting emergency market close", symbol)
+                try:
+                    self._sync_close("CLOSE_FULL", {
+                        "symbol": symbol, "direction": direction, "size": filled_coins,
+                        "reason": "PROTECTION_NOT_CONFIRMED",
+                    })
+                except Exception as close_exc:
+                    raise RuntimeError(
+                        f"Bitget entry filled for {symbol}, but protective SL was not confirmed "
+                        f"and emergency close failed: {close_exc}. MANUAL INTERVENTION REQUIRED."
+                    ) from close_exc
+                raise RuntimeError(
+                    f"Bitget entry for {symbol} was emergency-closed because exchange SL could not be confirmed."
+                )
         return {
             **raw, "_filled": filled, "_filled_coins": filled_coins,
             "_fill_price": fill_price, "_entry_avg_px": fill_price,
