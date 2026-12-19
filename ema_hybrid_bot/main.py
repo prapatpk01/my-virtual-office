@@ -63,7 +63,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/help — แสดงคำสั่งทั้งหมด\n"
                 "/status — สถานะสัญลักษณ์และการสแกน\n"
                 "/positions — Position + PnL + TP + Health score\n"
-                "/balance — ยอด Balance USDT จาก OKX\n"
+                "/balance — ยอด Balance USDT จาก Exchange/PAPER simulator\n"
                 "/stats — สรุปผลเทรด\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
@@ -101,7 +101,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         if cmd == "/balance":
             balance = await self.client.fetch_balance_usdt()
-            await self.tg.send_text(f"💰 OKX Balance: {balance:.2f} USDT")
+            await self.tg.send_text(f"💰 Exchange Balance: {balance:.2f} USDT")
             return
 
         if cmd == "/stats":
@@ -127,7 +127,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                         "🧹 PAPER Trade Journal cleared — Stats V2 reset\n"
                         f"Deleted local journal records: {previous_count}\n"
                         "Stats V2: เริ่มนับใหม่จากศูนย์สำหรับรายการปิดหลังจากนี้\n"
-                        "หมายเหตุ: ไม่แตะ Position/Pending และไม่ลบประวัติคำสั่งซื้อขายบน OKX"
+                        "หมายเหตุ: ไม่แตะ Position/Pending และไม่ลบประวัติคำสั่งซื้อขายบน Exchange"
                     )
                 except Exception as exc:
                     _LOG.exception("[RESTATS] clear failed: %s", exc)
