@@ -1,0 +1,31 @@
+name: Trading connector tests
+
+on:
+  push:
+    branches:
+      - "claude/expert-trading-bot-dl5shu"
+    paths:
+      - "app/run_bot.py"
+      - "app/run_strategy_router.py"
+      - "app/trading/**"
+      - "tests/**"
+      - "requirements-trading.txt"
+      - ".github/workflows/trading-tests.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install trading dependencies
+        run: python -m pip install -r requirements-trading.txt
+      - name: Compile trading modules
+        run: python -m compileall -q app/run_bot.py app/run_strategy_router.py app/trading
+      - name: Run unit tests
+        env:
+          PYTHONPATH: app
+        run: python -m unittest discover -s tests -p "test_*.py"
