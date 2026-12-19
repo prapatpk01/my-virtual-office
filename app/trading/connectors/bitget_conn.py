@@ -25,6 +25,7 @@ class BitgetConnector(BinanceConnector):
         self, api_key: str = "", api_secret: str = "", passphrase: str = "",
         paper: bool = True, futures: bool = True, leverage: int = 20,
         hedge_mode: bool = True, margin_mode: str = "cross",
+        demo_trading: bool = False,
     ):
         if not paper and (not api_key or not api_secret or not passphrase):
             raise ValueError("Live Bitget requires API key, secret, and passphrase")
@@ -38,6 +39,10 @@ class BitgetConnector(BinanceConnector):
             leverage=leverage, hedge_mode=hedge_mode,
         )
         self._margin_mode = "crossed"
+        self._demo_trading = bool(demo_trading)
+        if self._demo_trading and not self.paper:
+            self._exchange.set_sandbox_mode(True)
+            logger.warning("[Bitget] DEMO TRADING enabled — orders route to the Bitget demo environment")
 
     def _raw_symbol(self, symbol: str) -> str:
         return str(self._exchange.market(symbol)["id"]).upper()
