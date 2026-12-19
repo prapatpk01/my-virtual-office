@@ -533,11 +533,7 @@ class BitgetConnector(BinanceConnector):
         closes = [item for item in orders if item.get("reduce_only")]
         if strategy_id:
             token = self._strategy_token(strategy_id)
-            tagged = [item for item in closes if item.get("strategy_id") == token]
-            if tagged:
-                closes = tagged
-            else:
-                closes = [item for item in closes if not item.get("strategy_id")]
+            closes = [item for item in closes if item.get("strategy_id") == token]
         return list(reversed(closes))[:limit]
 
     async def fetch_position_tpsl(
