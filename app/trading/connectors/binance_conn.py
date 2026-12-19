@@ -36,7 +36,9 @@ class BinanceConnector(BaseConnector):
         exchange_class = getattr(ccxt, exchange_id)
         # OKX: defaultType="swap" loads perpetual futures markets so symbols like
         # BTC/USDT:USDT resolve correctly and minSz/contractSize match the SWAP instrument.
-        options: dict = {"defaultType": "swap" if exchange_id == "okx" else "spot"}
+        options: dict = {"defaultType": "swap" if exchange_id in {"okx", "bitget"} else "spot"}
+        if exchange_id == "bitget":
+            options["defaultSubType"] = "linear"
         if exchange_id == "bybit":
             options["fetchCurrencies"] = False
 
