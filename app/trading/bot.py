@@ -214,6 +214,31 @@ class TradingBot:
             "net_pnl": round(net, 6) if net is not None else None,
         }
 
+    async def _set_position_tpsl(
+        self, symbol: str, pos_side: str, amount: float,
+        sl=None, tp=None, strategy_name: Optional[str] = None,
+    ):
+        if getattr(self.connector, "strict_exchange_protection", False):
+            return await self.connector.set_position_tpsl(
+                symbol, pos_side, amount, sl=sl, tp=tp,
+                strategy_id=strategy_name,
+            )
+        return await self.connector.set_position_tpsl(
+            symbol, pos_side, amount, sl=sl, tp=tp,
+        )
+
+    async def _fetch_position_tpsl(
+        self, symbol: str, pos_side: str, entry_price: float,
+        strategy_name: Optional[str] = None,
+    ):
+        if getattr(self.connector, "strict_exchange_protection", False):
+            return await self.connector.fetch_position_tpsl(
+                symbol, pos_side, entry_price, strategy_id=strategy_name,
+            )
+        return await self.connector.fetch_position_tpsl(
+            symbol, pos_side, entry_price,
+        )
+
     @staticmethod
     def _chart_ma_kwargs(strategy_inst: Optional[BaseStrategy]) -> dict:
         """Pulls the actual MA/MACD periods a strategy trades on so the
@@ -297,7 +322,7 @@ class TradingBot:
             self._on_position_closed(sym, strat, exit_px, reason, strategy_inst)
             # Clear any leftover exchange algo orders for the symbol.
             try:
-                await self.connector.set_position_tpsl(sym, side, 0.0)
+                await self._set_position_tpsl(sym, side, 0.0, strategy_name=strat)
             except Exception:
                 pass
             if self.telegram:
@@ -310,7 +335,12 @@ class TradingBot:
         unavailable."""
         if not hasattr(self.connector, "fetch_recent_closes"):
             return None
-        closes = await self.connector.fetch_recent_closes(symbol, limit=20)
+        if getattr(self.connector, "strict_exchange_protection", False):
+            closes = await self.connector.fetch_recent_closes(
+                symbol, limit=20, strategy_id=strategy_name,
+            )
+        else:
+            closes = await self.connector.fetch_recent_closes(symbol, limit=20)
         if not closes:
             return None
         # In hedge mode the same symbol can have independent LONG and SHORT
@@ -440,8 +470,8 @@ class TradingBot:
                 recovered_tp = None
                 if hasattr(self.connector, "fetch_position_tpsl"):
                     try:
-                        recovered = await self.connector.fetch_position_tpsl(
-                            strategy.symbol, side, entry_price
+                        recovered = await self._fetch_position_tpsl(
+                            strategy.symbol, side, entry_price, strategy_name,
                         )
                         recovered_sl = (recovered or {}).get("sl")
                         recovered_tp = (recovered or {}).get("tp")
@@ -975,9 +1005,10 @@ class TradingBot:
                 logger.info("[%s] MOVE_SL %s → SL=%.4f | %s",
                             strategy_name, sym, update.new_sl, update.reason)
                 try:
-                    await self.connector.set_position_tpsl(
+                    await self._set_position_tpsl(
                         sym, pos_info["side"], pos_info["amount"],
-                        sl=update.new_sl, tp=pos_info.get("take_profit"))
+                        sl=update.new_sl, tp=pos_info.get("take_profit"),
+                        strategy_name=strategy_name)
                 except Exception as e:
                     logger.warning("[TPSL] move_sl exchange update failed for %s: %s", sym, e)
                     if getattr(self.connector, "strict_exchange_protection", False):
@@ -1025,9 +1056,10 @@ class TradingBot:
                         # so OKX enforces break-even + the original target.
                         if remaining > 0:
                             try:
-                                await self.connector.set_position_tpsl(
+                                await self._set_position_tpsl(
                                     sym, pos_info["side"], remaining,
-                                    sl=update.new_sl, tp=pos_info.get("take_profit"))
+                                    sl=update.new_sl, tp=pos_info.get("take_profit"),
+                                    strategy_name=strategy_name)
                             except Exception as e:
                                 logger.warning("[TPSL] BE update failed for %s: %s", sym, e)
                                 if getattr(self.connector, "strict_exchange_protection", False):
@@ -1080,7 +1112,9 @@ class TradingBot:
                 # Clear the exchange SL/TP first so no reduce-only algo lingers
                 # after we close the position ourselves.
                 try:
-                    await self.connector.set_position_tpsl(sym, pos_info["side"], 0.0)
+                    await self._set_position_tpsl(
+                        sym, pos_info["side"], 0.0, strategy_name=strategy_name,
+                    )
                 except Exception:
                     pass
                 close_order = await self.connector.create_order(sym, close_side, pos_info["amount"], pos_side=pos_side)
@@ -1178,7 +1212,7 @@ class TradingBot:
             return False
 
         try:
-            await self.connector.set_position_tpsl(symbol, side, 0.0)
+            await self._set_position_tpsl(symbol, side, 0.0, strategy_name=strategy_name)
         except Exception as exc:
             logger.critical(
                 "[TPSL-FAILSAFE] position flattened but bot-owned trigger cleanup failed %s: %s",
@@ -1732,8 +1766,9 @@ class TradingBot:
             # paper/spot; failure is logged and never blocks the open position.
             if sl_p or tp_p:
                 try:
-                    protection_ok = await self.connector.set_position_tpsl(
-                        sym, direction, entry_sz, sl=sl_p, tp=tp_p)
+                    protection_ok = await self._set_position_tpsl(
+                        sym, direction, entry_sz, sl=sl_p, tp=tp_p,
+                        strategy_name=strategy_name)
                     if (getattr(self.connector, "strict_exchange_protection", False)
                             and not protection_ok):
                         raise RuntimeError("exchange returned false while setting entry SL/TP")
