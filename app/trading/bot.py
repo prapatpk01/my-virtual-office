@@ -966,6 +966,12 @@ class TradingBot:
                         sl=update.new_sl, tp=pos_info.get("take_profit"))
                 except Exception as e:
                     logger.warning("[TPSL] move_sl exchange update failed for %s: %s", sym, e)
+                    if getattr(self.connector, "strict_exchange_protection", False):
+                        return await self._force_close_after_tpsl_failure(
+                            sym, strategy_name, pos_info["side"], pos_info["entry"],
+                            pos_info["amount"], update.new_sl, pos_info.get("take_profit"),
+                            price, "exchange_protection_update_failed",
+                        )
                 if self.telegram:
                     try:
                         self.telegram.notify(
@@ -996,12 +1002,13 @@ class TradingBot:
                             else (pos_info["entry"] - exit_px) * close_amt))
                     self.risk.reduce_position(sym, fill["exit_sz"], strategy=strategy_name)
                     # Move SL to break-even when TP1 fires (new_sl is entry price)
+                    protection_update_error = None
+                    remaining = max(0.0, pos_info["amount"] - fill["exit_sz"])
                     if update.new_sl is not None:
                         self.risk.update_stop_loss(sym, update.new_sl, strategy=strategy_name)
                         logger.info("[%s] SL moved to BE=%.4f after TP1", strategy_name, update.new_sl)
                         # Re-place the exchange SL/TP on the REMAINING size at BE,
                         # so OKX enforces break-even + the original target.
-                        remaining = max(0.0, pos_info["amount"] - fill["exit_sz"])
                         if remaining > 0:
                             try:
                                 await self.connector.set_position_tpsl(
@@ -1009,6 +1016,8 @@ class TradingBot:
                                     sl=update.new_sl, tp=pos_info.get("take_profit"))
                             except Exception as e:
                                 logger.warning("[TPSL] BE update failed for %s: %s", sym, e)
+                                if getattr(self.connector, "strict_exchange_protection", False):
+                                    protection_update_error = e
                     self._record_trade(TradeRecord(
                         timestamp=int(time.time() * 1000),
                         symbol=sym, side=close_side,
@@ -1040,6 +1049,12 @@ class TradingBot:
                             )
                         except Exception:
                             pass
+                    if protection_update_error is not None and remaining > 0:
+                        return await self._force_close_after_tpsl_failure(
+                            sym, strategy_name, pos_info["side"], pos_info["entry"],
+                            remaining, update.new_sl, pos_info.get("take_profit"),
+                            price, "exchange_protection_update_failed_after_partial",
+                        )
                 except Exception as e:
                     logger.error("Partial TP failed [%s %s]: %s", strategy_name, sym, e)
             return False
@@ -1107,6 +1122,86 @@ class TradingBot:
             if self.telegram:
                 self.telegram.notify_cooldown_halt(self.risk.max_consecutive_sl, hours,
                                                    symbol=symbol, strict_trades=strict_n)
+
+    async def _force_close_after_tpsl_failure(
+        self, symbol: str, strategy_name: str, side: str, entry: float,
+        amount: float, sl, tp, fallback_price: float, reason: str,
+    ) -> bool:
+        """Flatten a Bitget position if exchange-side protection cannot be set.
+
+        This is deliberately enabled only for connectors that declare
+        strict_exchange_protection. A failed SL/TP update must not leave a
+        newly opened or partially managed Bitget position running unprotected.
+        """
+        close_side = "sell" if side == "long" else "buy"
+        pos_key = f"{symbol}||{strategy_name}"
+        close_order = None
+        last_error = None
+        for attempt in range(2):
+            try:
+                close_order = await self.connector.create_order(
+                    symbol, close_side, amount, pos_side=side,
+                )
+                break
+            except Exception as exc:
+                last_error = exc
+                logger.error(
+                    "[TPSL-FAILSAFE] emergency close attempt %d/2 failed %s %s: %s",
+                    attempt + 1, symbol, side, exc,
+                )
+        if close_order is None:
+            message = (
+                f"🚨 CRITICAL: {symbol} {side.upper()} remains open after "
+                f"exchange SL/TP failure. Manual exchange action required. "
+                f"Reason: {last_error}"
+            )
+            logger.critical(message)
+            if self.telegram:
+                try:
+                    self.telegram.notify(message)
+                except Exception:
+                    pass
+            return False
+
+        entry_fill = self._entry_fills.get(pos_key) or {}
+        original_size = float(entry_fill.get("size") or amount or 0)
+        close_frac = min(1.0, float(amount) / original_size) if original_size > 0 else 1.0
+        fill = self._close_fill_info(
+            pos_key, close_order, fallback_price, amount, close_frac, final=True,
+        )
+        exit_px = float(fill.get("exit_avg_px") or fallback_price or entry)
+        outcome = self._sig.record_outcome(
+            symbol=symbol, side=side, entry=entry, exit_price=exit_px,
+            sl=sl, tp=tp, reason=reason, strategy=strategy_name, fill=fill,
+        )
+        pnl = (
+            fill.get("net_pnl")
+            if fill.get("net_pnl") is not None
+            else ((exit_px - entry) * amount if side == "long" else (entry - exit_px) * amount)
+        )
+        self._record_trade(TradeRecord(
+            timestamp=int(time.time() * 1000), symbol=symbol, side=close_side,
+            price=exit_px, amount=fill.get("exit_sz") or amount,
+            pnl=round(float(pnl), 4), strategy=strategy_name,
+            reason=reason, paper=self.connector.paper,
+        ))
+        self._sig.unlock_strategy(symbol, strategy_name)
+        self.risk.close_position(symbol, strategy=strategy_name)
+        self._on_position_closed(
+            symbol, strategy_name, exit_px, reason,
+            self._resolve_strategy_inst(strategy_name),
+        )
+        self._check_cooldown_trigger(float(pnl), symbol)
+        if self.telegram:
+            try:
+                self.telegram.notify_trade_closed(symbol, outcome, self._sig.summary())
+            except Exception as exc:
+                logger.warning("[TPSL-FAILSAFE] close notification failed: %s", exc)
+        logger.critical(
+            "[TPSL-FAILSAFE] flattened %s %s after protection failure; exit=%.8f pnl=%.6f",
+            symbol, side, exit_px, float(pnl),
+        )
+        return True
 
     def _on_position_closed(
         self,
@@ -1616,10 +1711,19 @@ class TradingBot:
             # paper/spot; failure is logged and never blocks the open position.
             if sl_p or tp_p:
                 try:
-                    await self.connector.set_position_tpsl(
+                    protection_ok = await self.connector.set_position_tpsl(
                         sym, direction, entry_sz, sl=sl_p, tp=tp_p)
+                    if (getattr(self.connector, "strict_exchange_protection", False)
+                            and not protection_ok):
+                        raise RuntimeError("exchange returned false while setting entry SL/TP")
                 except Exception as e:
                     logger.warning("[TPSL] set on open failed for %s: %s", sym, e)
+                    if getattr(self.connector, "strict_exchange_protection", False):
+                        await self._force_close_after_tpsl_failure(
+                            sym, strategy_name, direction, entry_px, entry_sz,
+                            sl_p, tp_p, entry_px, "exchange_protection_setup_failed",
+                        )
+                        return
 
             # Register position in portfolio engine
             self._portfolio.add_position(
