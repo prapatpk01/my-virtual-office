@@ -931,7 +931,7 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V8.3a Analytics | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
+        "Adaptive SMC V8.3b Net R:R | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
         "CONFIGURED" if telegram_enabled else "DISABLED",
     )
