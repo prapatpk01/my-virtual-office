@@ -31,7 +31,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.3a-analytics-help-2026-12-18"
+BUILD_ID = "adaptive-smc-v8.3b-netrr-2026-12-19"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -338,7 +338,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V8.3 Stats", "",
+        "📊 Adaptive SMC MTF V8.3b Net R:R Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
@@ -395,7 +395,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"M5 opposite-distribution exits: {sum(t.get('reason') == 'RUNNER_M5_OPPOSITE_DISTRIBUTION' for t in closed)}",
         f"SMC runner exits total: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT', 'RUNNER_M5_OPPOSITE_DISTRIBUTION'} for t in closed)}",
         f"Exchange reconciles: {sum(str(t.get('reason','')).startswith('EXCHANGE_') for t in closed)}",
-        f"Net PnL  : ${net:+.2f}", "",
+        f"Ledger PnL (LIVE fee-aware where complete; PAPER/legacy gross): ${net:+.2f}", "",
         "BY STRATEGY", "――――――――――――――――",
     ]
 
@@ -652,7 +652,7 @@ async def main() -> None:
     def record_event(event: dict | None) -> None:
         if not event:
             return
-        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8.3"})
+        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8.3b-netrr"})
         save_json(ledger_path, trades[-2000:])
  
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
@@ -800,27 +800,29 @@ async def main() -> None:
                     rows = _trade_analytics(trades)
                     report = ["📈 PERFORMANCE BY SYMBOL"]
                     for symbol in sorted({row["symbol"] for row in rows}):
-                        m = _performance_metrics([row for row in rows if row["symbol"] == symbol])
-                        report.append("{} · {} trades · {:.1f}% WR · PF {} · Exp {:+.3f}R · $".format(symbol.split("/")[0], m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
+                        selected = [row for row in rows if row["symbol"] == symbol]
+                        report.extend(_performance_report(selected, symbol.split("/")[0]))
                     if not rows: report.append("No completed round trips in ledger.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/exitstats":
                     rows = _trade_analytics(trades)
                     buckets = {}
                     for row in rows: buckets.setdefault(_exit_bucket(row["close"].get("reason")), []).append(row)
-                    tp1_events = [{"pnl": float(item.get("pnl", 0) or 0), "r": float(item.get("r_multiple", 0) or 0)} for item in trades if item.get("event") == "PARTIAL" and item.get("reason") == "TP1"]
+                    tp1_events = [{"pnl": float(item.get("pnl", 0) or 0),
+                        "gross_pnl": float(item.get("gross_pnl", item.get("pnl", 0)) or 0),
+                        "r": float(item.get("r_multiple", 0) or 0),
+                        "gross_r": float(item.get("gross_r_multiple", item.get("r_multiple", 0)) or 0),
+                        "fee_data_complete": bool(item.get("fee_data_complete", False)),
+                        "net_pnl": float(item.get("pnl", 0) or 0) if item.get("fee_data_complete") else None,
+                        "net_r": float(item.get("r_multiple", 0) or 0) if item.get("fee_data_complete") else None}
+                        for item in trades if item.get("event") == "PARTIAL" and item.get("reason") == "TP1"]
                     report = ["🎯 PERFORMANCE BY EXIT TYPE"]
-                    if tp1_events:
-                        m = _performance_metrics(tp1_events)
-                        report.append("TP1 PARTIAL · {} events · {:.1f}% positive · PF {} · Avg {:+.3f}R · $".format(m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
+                    if tp1_events: report.extend(_performance_report(tp1_events, "TP1 PARTIAL EVENTS"))
                     for bucket in ("TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"):
                         selected = buckets.get(bucket, [])
-                        if selected:
-                            m = _performance_metrics(selected)
-                            report.append("{} FINAL · {} trades · {:.1f}% WR · PF {} · Exp {:+.3f}R · $".format(bucket, m["trades"], m["win_rate"], _format_pf(m["profit_factor"]), m["expectancy_r"]) + "{:+.2f}".format(m["net_pnl"]))
+                        if selected: report.extend(_performance_report(selected, bucket + " FINAL"))
                     for bucket in sorted(set(buckets) - {"TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"}):
-                        m = _performance_metrics(buckets[bucket])
-                        report.append("{} · {} trades · $".format(bucket, m["trades"]) + "{:+.2f}".format(m["net_pnl"]))
+                        report.extend(_performance_report(buckets[bucket], bucket))
                     if not rows and not tp1_events: report.append("No completed round trips in ledger.")
                     report.append("TP1 is shown as partial-exit events; other FINAL rows include all partial PnL in the round trip.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
@@ -942,6 +944,7 @@ async def main() -> None:
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
+            "R:R: Gross validates SL/TP structure; Net R includes actual OKX fees when fill data is complete.\n"
             "Commands: /help · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
