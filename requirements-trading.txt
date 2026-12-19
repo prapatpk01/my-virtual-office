@@ -4,7 +4,7 @@
 # Async HTTP (Telegram API + Alpaca REST)
 aiohttp>=3.9.0
 
-# Crypto exchange connectivity (Binance, Bybit, OKX)
+# Crypto exchange connectivity (Binance, Bybit, OKX, Bitget Classic)
 ccxt>=4.2.0
 
 # Numerical calculations (indicators: EMA, RSI, MACD, ATR, etc.)
