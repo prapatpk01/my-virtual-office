@@ -672,7 +672,7 @@ class TelegramNotifier:
         return (await fn()) if fn else (self.get_stats_fn() if self.get_stats_fn else {})
 
     async def _handle_command(self, text: str):
-        cmd = text.split()[0].lower().lstrip("/")
+        cmd = text.split()[0].lower().lstrip("/").split("@", 1)[0]
         if cmd == "help":
             await self._send(
                 "📋 *Trading Bot Commands*\n\n"
@@ -772,7 +772,12 @@ class TelegramNotifier:
             await self._send(render_adaptive_stats(s), parse_mode="")
 
         elif cmd == "restats":
-            s = await self._fetch_stats()
+            try:
+                s = await self._fetch_stats()
+            except Exception as e:
+                logger.error("[Stats] /restats fetch failed: %s", e)
+                await self._send("⚠️ Unable to read exchange stats; reset was not applied.", parse_mode="")
+                return
             if not s:
                 await self._send("⚠️ Unable to read stats; reset was not applied.", parse_mode="")
                 return
