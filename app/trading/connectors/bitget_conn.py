@@ -403,7 +403,13 @@ class BitgetConnector(BinanceConnector):
             pnl = number(row.get("totalProfits"))
             ts_open = int(number(row.get("cTime")))
             ts_close = int(number(row.get("uTime") or row.get("cTime")))
-            key = (symbol, pos_side)
+            client_oid = str(row.get("clientOid") or "")
+            strategy_token = (
+                client_oid.split("-")[1]
+                if client_oid.startswith("MSB-") and len(client_oid.split("-")) > 2
+                else "UNASSIGNED"
+            )
+            key = (symbol, pos_side, strategy_token)
             state = active.get(key)
             if trade_side == "open":
                 if state is None:
@@ -413,6 +419,7 @@ class BitgetConnector(BinanceConnector):
                         "fees": 0.0, "gross_pnl": 0.0,
                         "open_ts": ts_open, "close_ts": 0,
                         "lever": number(row.get("leverage")) or None,
+                        "strategy_id": strategy_token,
                     }
                     active[key] = state
                 state["entry_notional"] += px * qty
@@ -454,6 +461,7 @@ class BitgetConnector(BinanceConnector):
                     "open_ts": state["open_ts"], "close_ts": state["close_ts"],
                     "entry_px": entry_px, "close_px": close_px,
                     "size": round(state["close_size"], 8), "lever": state["lever"],
+                    "strategy_id": state["strategy_id"],
                 })
                 active.pop(key, None)
         completed.sort(key=lambda item: item["close_ts"], reverse=True)
