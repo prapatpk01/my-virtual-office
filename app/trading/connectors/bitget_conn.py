@@ -225,7 +225,7 @@ class BitgetConnector(BinanceConnector):
     ) -> None:
         if not order_ids:
             return
-        await self._private(
+        response = await self._private(
             "v2/mix/order/cancel-plan-order",
             params={
                 "productType": self.PRODUCT_TYPE,
@@ -235,6 +235,13 @@ class BitgetConnector(BinanceConnector):
                 "orderIdList": order_ids,
             },
         )
+        failures = ((response or {}).get("data") or {}).get("failureList") or []
+        actionable = [
+            item for item in failures
+            if str(item.get("errorMsg") or "").lower() not in ("notexistend", "not existed", "order does not exist")
+        ]
+        if actionable:
+            raise RuntimeError(f"Bitget failed to cancel {plan_type} plans for {symbol}: {actionable}")
 
     async def _cancel_bot_plan_orders(
         self, symbol: str, pos_side: str, strategy_id: Optional[str] = None,
