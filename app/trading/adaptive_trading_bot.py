@@ -1,4 +1,4 @@
-"""Adaptive SMC Execution Bot V8.3.
+"""Adaptive SMC Execution Bot V8.3b.
 
 Entry: 1H trend -> M15 structure + AMD -> M5 momentum -> IFVG -> micro BOS -> pullback/no-chase.
 
@@ -100,7 +100,7 @@ class TradingBot:
             if runner is not None and hasattr(runner, "logger"):
                 runner.logger = logging.getLogger("adaptive_smc_v8_0")
             if runner is not None and hasattr(runner, "BUILD_ID"):
-                runner.BUILD_ID = "adaptive-smc-v8.3a-analytics-2026-12-17"
+                runner.BUILD_ID = "adaptive-smc-v8.3b-netrr-2026-12-19"
         except Exception:
             pass
 
