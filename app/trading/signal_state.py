@@ -19,6 +19,11 @@ logger = logging.getLogger("signal_state")
 
 _DEFAULT_PATH = os.environ.get("SIGNAL_STATE_FILE", "/data/signal_state.json")
 _PENDING_TTL_MS = 7 * 24 * 3600 * 1000  # 7 days
+try:
+    _RETENTION_DAYS = max(1, int(os.environ.get("STATE_RETENTION_DAYS", "90")))
+except (TypeError, ValueError):
+    _RETENTION_DAYS = 90
+_RETENTION_MS = _RETENTION_DAYS * 24 * 60 * 60 * 1000
 
 # ── Paper-account model (mirrors how the live bot is asked to size) ──────
 #   start $1000, each trade uses 5% of the *current* balance as margin,
@@ -91,6 +96,9 @@ class SignalState:
                 logger.info("[STATE] Loaded %s: %d locks, %d fired, %d outcomes, %d pending, %d paper positions",
                             candidate, len(self._active), len(self._fired), len(self._outcomes),
                             len(self._pending), len(self._paper_positions))
+                if self._cleanup_expired_records():
+                    logger.info("[STATE] Applied %d-day retention during startup", _RETENTION_DAYS)
+                    self._save()
                 if candidate.endswith(".bak"):
                     logger.error("[STATE] Restoring from backup after primary state read failure")
                     # Preserve the valid .bak while replacing the corrupt primary.
@@ -104,7 +112,36 @@ class SignalState:
                 logger.error("[STATE] Could not load %s: %s", candidate, e)
         logger.warning("[STATE] No previous state file found; starting with an empty journal")
 
+    def _cleanup_expired_records(self) -> bool:
+        """Prune only timestamped signal alerts and CLOSED trade outcomes.
+
+        Active locks, pending virtual trades, paper balance, and open paper
+        positions are intentionally outside this retention policy.
+        Records without a valid timestamp are retained conservatively.
+        """
+        cutoff = int(time.time() * 1000) - _RETENTION_MS
+
+        def keep_recent(record):
+            try:
+                ts = int(record.get("ts", 0) or 0)
+            except (AttributeError, TypeError, ValueError):
+                return True
+            return ts <= 0 or ts >= cutoff
+
+        old_fired = len(self._fired)
+        old_outcomes = len(self._outcomes)
+        self._fired = [item for item in self._fired if keep_recent(item)]
+        self._outcomes = [item for item in self._outcomes if keep_recent(item)]
+        removed = (old_fired - len(self._fired)) + (old_outcomes - len(self._outcomes))
+        if removed:
+            logger.info(
+                "[STATE] Retention cleanup removed %d expired records (fired=%d, outcomes=%d; keep=%d days)",
+                removed, old_fired - len(self._fired), old_outcomes - len(self._outcomes), _RETENTION_DAYS,
+            )
+        return bool(removed)
+
     def _save(self):
+        self._cleanup_expired_records()
         payload = {
             "active": self._active,
             "fired": self._fired[-1000:],
@@ -274,7 +311,8 @@ class SignalState:
         return f"{symbol}||{strategy}"
 
     def open_paper_position(self, symbol: str, side: str, entry: float,
-                            sl, strategy: str = "") -> None:
+                            sl, strategy: str = "", *, tp=None, tp1=None,
+                            paper_mode: bool = True) -> None:
         """Snapshot a paper position at entry so partial TPs and the final
         close book consistently against one fixed size (5% margin × 20x of the
         balance at open), instead of re-sizing off the balance at close time."""
