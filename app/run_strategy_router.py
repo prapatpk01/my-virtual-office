@@ -90,6 +90,11 @@ def _context_from_v9_meta(meta: dict) -> dict:
         "setup_family": str(meta.get("setup_family") or "UNKNOWN"),
         "execution_engine": str(meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
         "setup_score": meta.get("setup_score") if meta.get("setup_score") is not None else a.get("selected_score"),
+        "market_regime": str(meta.get("market_regime") or a.get("market_regime") or "UNKNOWN"),
+        "selected_module_confidence": next(
+            (item.get("confidence") for item in (a.get("module_candidates") or [])
+             if item.get("module") == meta.get("selected_strategy")), None
+        ),
         "tp2_r": meta.get("tp2_r_dynamic") or meta.get("rr_ratio"),
         "tp2_source": meta.get("tp2_source") or "FALLBACK_2R",
     }
@@ -108,8 +113,12 @@ def _context_lines(ctx: dict) -> list[str]:
     family = str(ctx.get("setup_family") or "")
     if family:
         setup += f" / {family}"
+    regime = str(ctx.get("market_regime") or "UNKNOWN")
+    module_conf = ctx.get("selected_module_confidence")
+    module_text = f" · module confidence {float(module_conf):.2f}" if module_conf is not None else ""
     return [
-        f"🧩 Selected Strategy Module : `{setup}`",
+        f"🧩 Selected Strategy Module : `{setup}`{module_text}",
+        f"🌐 Market Regime : `{regime}`",
         f"⚡ 5M Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
     ]
 
@@ -146,6 +155,8 @@ def _persist_context(bot, key: str, ctx: dict, signal=None) -> None:
                     "setup_engine": ctx.get("setup_engine"),
                     "execution_engine": ctx.get("execution_engine"),
                     "setup_score": ctx.get("setup_score"),
+                    "market_regime": ctx.get("market_regime"),
+                    "selected_module_confidence": ctx.get("selected_module_confidence"),
                 })
                 break
     try:
@@ -369,7 +380,7 @@ def _sentinel_record_outcome(self, *args, **kwargs):
     outcome = _ORIGINAL_RECORD_OUTCOME(self, *args, **kwargs)
     if ctx:
         outcome["engine_context"] = dict(ctx)
-        for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score"):
+        for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score", "market_regime", "selected_module_confidence"):
             outcome[field] = ctx.get(field)
         try:
             self._save()
