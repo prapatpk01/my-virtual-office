@@ -242,7 +242,7 @@ class TradingBot:
                 if result.get("_realized_pnl") is not None: gross_pnl=float(result.get("_realized_pnl") or 0.0)
                 else: gross_pnl=(actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty
                 exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper()
-                if "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
+                if "_exit_fee" in result and exit_fee_ccy in {"USDT"}:
                     exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
                 elif self.paper:
                     exit_fee_known=True
@@ -298,7 +298,7 @@ class TradingBot:
                 else: gross_pnl=((actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty)
         exit_fee=0.0; exit_fee_ccy=str(result.get("_exit_fee_ccy","") or "").upper() if isinstance(result,dict) else ""
         exit_fee_known=self.paper
-        if isinstance(result,dict) and "_exit_fee" in result and exit_fee_ccy in {"USDT","USDC"}:
+        if isinstance(result,dict) and "_exit_fee" in result and exit_fee_ccy in {"USDT"}:
             exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
         entry_fee_alloc=min(p.entry_fee_remaining_usdt,p.entry_fee_usdt*actual_qty/max(p.initial_size,1e-12))
         total_fees=entry_fee_alloc+exit_fee; net_pnl=gross_pnl-total_fees
@@ -436,8 +436,8 @@ class TradingBot:
         if isinstance(result,dict):actual_size=float(result.get("_filled_coins") or actual_size)
         entry_fee_ccy=str(result.get("_entry_fee_ccy","") or "").upper() if isinstance(result,dict) else ""
         entry_fee_raw=float(result.get("_entry_fee",0.0) or 0.0) if isinstance(result,dict) else 0.0
-        entry_fee_usdt=entry_fee_raw if entry_fee_ccy in {"USDT","USDC"} else 0.0
-        fee_data_complete=bool(not self.paper and isinstance(result,dict) and entry_fee_ccy in {"USDT","USDC"})
+        entry_fee_usdt=entry_fee_raw if entry_fee_ccy in {"USDT"} else 0.0
+        fee_data_complete=bool(not self.paper and isinstance(result,dict) and entry_fee_ccy in {"USDT"})
         actual_entry_price=float(result.get("_entry_avg_px") or payload["entry"]) if isinstance(result,dict) else float(payload["entry"])
         initial_risk_usdt=abs(actual_entry_price-float(payload["sl"]))*max(actual_size,1e-12)
         self.position=Position(direction=direction,entry=payload["entry"],sl=payload["sl"],initial_sl=payload["sl"],tp=payload["tp2"],
