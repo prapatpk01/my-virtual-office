@@ -50,7 +50,7 @@ class Config:
     okx_api_key: str = field(default_factory=lambda: _env_first("OKX_API_KEY", "EXCHANGE_API_KEY"))
     okx_secret: str = field(default_factory=lambda: _env_first("OKX_SECRET", "EXCHANGE_API_SECRET"))
     okx_passphrase: str = field(default_factory=lambda: _env_first("OKX_PASSPHRASE", "EXCHANGE_PASSPHRASE"))
-    exchange_id: str = field(default_factory=lambda: os.environ.get("EXCHANGE_ID", "okx").strip().lower())
+    exchange_id: str = field(default_factory=lambda: os.environ.get("EXCHANGE_ID", os.environ.get("EXCHANGE", "okx")).strip().lower())
     bitget_api_key: str = field(default_factory=lambda: os.environ.get("BITGET_API_KEY", ""))
     bitget_secret: str = field(default_factory=lambda: os.environ.get("BITGET_API_SECRET", ""))
     bitget_passphrase: str = field(default_factory=lambda: os.environ.get("BITGET_API_PASSPHRASE", ""))
