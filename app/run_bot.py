@@ -73,6 +73,7 @@ def build_config() -> dict:
         "api_key":          os.environ.get("EXCHANGE_API_KEY",  ""),
         "api_secret":       os.environ.get("EXCHANGE_API_SECRET", ""),
         "api_passphrase":   os.environ.get("EXCHANGE_PASSPHRASE", ""),
+        "margin_mode":      os.environ.get("MARGIN_MODE", "cross").strip().lower(),
         "paper":            _env_bool("PAPER_TRADING", False),
         # OANDA (forex only — leave blank for crypto)
         "oanda_api_key":    os.environ.get("OANDA_API_KEY", ""),
@@ -507,6 +508,20 @@ def build_crypto_bot(config: dict, telegram):
             account_id=config["oanda_account_id"],
             paper=config["paper"],
             env=config["oanda_env"],
+        )
+    elif exchange == "bitget":
+        from trading.connectors.bitget_conn import BitgetConnector
+        connector = BitgetConnector(
+            api_key=config["api_key"], api_secret=config["api_secret"],
+            passphrase=config.get("api_passphrase", ""),
+            paper=config["paper"], futures=futures, leverage=leverage,
+            hedge_mode=hedge_mode, margin_mode=config.get("margin_mode", "cross"),
+        )
+        logger.info(
+            "Connector: Bitget Classic USDT-M | paper=%s | futures=%s | "
+            "margin=%s | leverage=%dx | hedge=%s",
+            config["paper"], futures, config.get("margin_mode", "cross"),
+            leverage, hedge_mode,
         )
     elif exchange in ("binance", "bybit", "okx"):
         connector = BinanceConnector(
