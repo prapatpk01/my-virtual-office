@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -105,7 +106,17 @@ class BitgetAdapter(BaseConnector):
         value = float(self._market(symbol).get("contractSize") or 1.0)
         return value if value > 0 else 1.0
 
+    def _assert_write_allowed(self) -> None:
+        # Defense in depth: even direct adapter calls fail closed in PAPER/unarmed mode.
+        truthy = {"1", "true", "yes", "on"}
+        if (self.paper or os.getenv("PAPER_TRADING", "true").strip().lower() != "false"
+                or os.getenv("TRADING_MODE", "").strip().lower() == "paper"
+                or os.getenv("BITGET_READONLY_DIAGNOSTIC", "false").strip().lower() in truthy
+                or os.getenv("BITGET_LIVE_ARMED", "false").strip().lower() not in truthy):
+            raise RuntimeError("Bitget write blocked: PAPER/read-only/unarmed")
+
     def _ensure_ready(self, symbol: str) -> None:
+        self._assert_write_allowed()
         if symbol in self._ready:
             return
         self._market(symbol)
@@ -226,19 +237,48 @@ class BitgetAdapter(BaseConnector):
             log.warning("[Bitget] unable to read attached TPSL %s %s: %s", symbol, side, exc)
             return []
 
-    def fetch_attached_sl_tp(self, symbol: str, side: str) -> Optional[Dict[str, Any]]:
-        rows = self._plan_rows(symbol, side)
-        if not rows:
+    @staticmethod
+    def _classify_protection(rows: list) -> Optional[Dict[str, Any]]:
+        """A TP trigger must never be accepted as an SL. Ambiguous plans fail closed."""
+        stops, targets = [], []
+        def positive(value):
+            try:
+                number = float(value or 0)
+                return number if math.isfinite(number) and number > 0 else None
+            except (TypeError, ValueError):
+                return None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            status = str(row.get("planStatus") or "").lower()
+            if status and status not in {"live", "not_trigger"}:
+                continue
+            plan = str(row.get("planType") or "").lower()
+            source = str(row.get("orderSource") or "").lower()
+            oid = str(row.get("orderId") or row.get("planOrderId") or "")
+            sl, tp = None, None
+            if plan in {"loss_plan", "pos_loss"} or source in {"loss_market", "loss_limit", "pos_loss_market", "pos_loss_limit"}:
+                sl = positive(row.get("triggerPrice") or row.get("stopLossTriggerPrice"))
+            elif plan in {"profit_plan", "pos_profit"} or source in {"profit_market", "profit_limit", "pos_profit_market", "pos_profit_limit"}:
+                tp = positive(row.get("triggerPrice") or row.get("stopSurplusTriggerPrice"))
+            if sl and oid:
+                stops.append((sl, oid))
+            if tp:
+                targets.append(tp)
+        if len(stops) != 1 or len(targets) > 1:
             return None
-        row = next((r for r in rows if r.get("stopLossTriggerPrice")), rows[0])
-        sl = float(row.get("stopLossTriggerPrice") or row.get("triggerPrice") or 0)
-        tp = float(row.get("stopSurplusTriggerPrice") or 0)
-        order_id = str(row.get("orderId") or row.get("planOrderId") or row.get("clientOid") or "")
-        if order_id:
-            self._sl_ids[(symbol, side)] = order_id
-        return {"sl": sl or None, "tp": tp or None, "algo_id": order_id}
+        return {"sl": stops[0][0], "tp": targets[0] if targets else None, "algo_id": stops[0][1]}
+
+    def fetch_attached_sl_tp(self, symbol: str, side: str) -> Optional[Dict[str, Any]]:
+        key = (symbol, side)
+        self._sl_ids.pop(key, None)
+        attached = self._classify_protection(self._plan_rows(symbol, side))
+        if attached:
+            self._sl_ids[key] = attached["algo_id"]
+        return attached
 
     def _sync_open(self, order_type: str, trade_info: dict) -> dict:
+        self._assert_write_allowed()
         symbol = self.symbol if hasattr(self, "symbol") and self.symbol else trade_info.get("symbol", "")
         direction = "LONG" if order_type == "OPEN_LONG" else "SHORT"
         side = "buy" if direction == "LONG" else "sell"
@@ -305,6 +345,7 @@ class BitgetAdapter(BaseConnector):
         }
 
     def _sync_close(self, order_type: str, trade_info: dict) -> dict:
+        self._assert_write_allowed()
         symbol = self.symbol if hasattr(self, "symbol") and self.symbol else trade_info.get("symbol", "")
         direction = str(trade_info.get("direction") or "LONG").upper()
         hold_side = direction.lower()
@@ -346,6 +387,7 @@ class BitgetAdapter(BaseConnector):
         }
 
     def _sync_amend_sl(self, trade_info: dict) -> dict:
+        self._assert_write_allowed()
         symbol = self.symbol if hasattr(self, "symbol") and self.symbol else trade_info.get("symbol", "")
         direction = str(trade_info.get("direction") or "LONG").upper()
         side = direction.lower()
@@ -368,6 +410,7 @@ class BitgetAdapter(BaseConnector):
         return {"_amended": True, "_response": result}
 
     def execute(self, order_type: str, trade_info: Dict[str, Any]) -> Optional[Dict]:
+        self._assert_write_allowed()
         if order_type in {"OPEN_LONG", "OPEN_SHORT"}:
             return self._sync_open(order_type, trade_info)
         if order_type in {"CLOSE_PARTIAL", "CLOSE_FULL"}:
@@ -404,8 +447,10 @@ class BitgetAdapter(BaseConnector):
 
     def fetch_balance_usdt(self) -> float:
         raw = self._call(self._ex.fetch_balance, {"productType": PRODUCT_TYPE})
-        return float((raw.get("USDT") or {}).get("free") or
-                     (raw.get("USDT") or {}).get("total") or 0)
+        free = (raw.get("USDT") or {}).get("free")
+        if free is None:
+            raise RuntimeError("Bitget available USDT balance missing")
+        return float(free)
 
     def fetch_closed_positions_history(self, since_ms: Optional[int] = None,
                                         symbols: Optional[List[str]] = None) -> List[Dict[str, Any]]:
@@ -445,6 +490,7 @@ class BitgetAdapter(BaseConnector):
             return None
 
     def cancel_all_open_orders_sync(self, symbol: Optional[str] = None) -> None:
+        self._assert_write_allowed()
         try:
             self._call(self._ex.cancel_all_orders, symbol)
         except Exception as exc:
@@ -480,6 +526,7 @@ class BitgetAdapter(BaseConnector):
                            float(raw.get("filled") or 0), str(raw.get("status") or "open"))
 
     async def cancel_order(self, order_id: str, symbol: str) -> bool:
+        self._assert_write_allowed()
         await self._acall(self._aex.cancel_order, order_id, symbol)
         return True
 
