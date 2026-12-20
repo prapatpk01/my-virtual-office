@@ -652,7 +652,7 @@ def format_bitget_rebalance(balance: dict, sub_response, spot_response, paper: b
         return value
 
     target, low, high = Decimal(200), Decimal(180), Decimal(220)
-    main_target, reserve_target, reserve_floor = Decimal(200), Decimal(150), Decimal(100)
+    main_target, reserve_floor = Decimal(200), Decimal(100)
     info = balance.get("info")
     data = info.get("data", info) if isinstance(info, dict) else info
     main = unique_asset(data if isinstance(data, list) else [data], "marginCoin")
@@ -660,20 +660,19 @@ def format_bitget_rebalance(balance: dict, sub_response, spot_response, paper: b
     spot_usdt = unique_asset(rows(spot_response), "coin")
     reserve = num(spot_usdt.get("available"))
     main_available = num(main.get("available"))
-    reserve_gap = max(Decimal(0), reserve_target - reserve) if reserve is not None and reserve >= 0 else None
     budget = max(Decimal(0), reserve - reserve_floor) if reserve is not None and reserve >= 0 else None
     lines = [
-        "⚖️ ADAPTIVE TREASURY V1.1 — REBALANCE REVIEW",
+        "⚖️ ADAPTIVE TREASURY V1.2 — REBALANCE REVIEW",
         "READ-ONLY · no transfers or trading changes",
         f"Bot mode: {'PAPER' if paper else 'LIVE'}",
         "All three Futures accounts: 200 each | Low alert: 180 | Excess review: 220 USDT",
-        "Main Spot reserve target: 150 | Reserve floor: 100 USDT",
-        "Planned total capital: 750 USDT",
+        "Main Spot reserve: flexible, no upper cap | Low reserve alert: below 100 USDT",
+        "Starting allocation only: 750 USDT (Spot starting reserve 150 USDT)",
         "",
         f"Main Futures equity: {money(main_equity)} / 200",
         f"Main Futures available: {money(main_available)}",
-        f"Main Spot available: {money(reserve)} / 150",
-        f"Spot reserve gap to target: {money(reserve_gap)}",
+        f"Main Spot available: {money(reserve)}",
+        "Reserve status: " + ("UNKNOWN — review manually" if budget is None else "LOW — below 100 USDT" if reserve < reserve_floor else "OK — flexible reserve, no upper cap"),
         f"Spot above reserve floor: {money(budget)}",
         "Spot above floor is not an approved transfer amount.",
     ]
@@ -1217,7 +1216,7 @@ async def main() -> None:
                         "",
                         "📊 PERFORMANCE & STATUS",
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
-                        "/rebalance — ตรวจสอบทุนเป้าหมายทุกบัญชี Futures 200 USDT และ Main Spot Reserve 150 USDT (ไม่โอนเงินจริง)",
+                        "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
