@@ -1,3 +1,4 @@
+186302 total
 """Adaptive SMC MTF V8.3 runner.
 
 Closed-candle decision pipeline:
@@ -512,6 +513,17 @@ def chart(candles, payload: dict, path: str) -> bool:
     return os.path.exists(path) and os.path.getsize(path) > 0
 
 
+# User-confirmed account mapping; never infer bot identity from API response order.
+BITGET_SUBACCOUNT_NAMES = {
+    "4386632097": "Sentinel Multi-Strategy",
+    "7339173473": "EMA Hybrid",
+}
+
+
+def bitget_subaccount_label(uid: str) -> str:
+    return f"{BITGET_SUBACCOUNT_NAMES.get(uid, 'Unmapped Sub-account')} (UID {uid})"
+
+
 def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None = None) -> str:
     """Format only confirmed USDT-M account fields; absent data is not zero."""
     from decimal import Decimal, InvalidOperation
@@ -564,7 +576,7 @@ def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None 
         f"Bot mode: {'PAPER' if paper else 'LIVE'}",
         "Source: authenticated Bitget API · read-only",
         "",
-        "MAIN ACCOUNT (connected API)",
+        "Adaptive Trading — MAIN ACCOUNT (connected API)",
         f"Account Equity : {money(equity)}",
         f"Available      : {money(available)}",
         f"Total (CCXT)   : {money(total)}",
@@ -603,7 +615,7 @@ def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None 
                     sub_pnl = cross + isolated
             equity_values.append(sub_equity)
             available_values.append(sub_available)
-            lines += [f"UID {uid}", f"  Equity: {money(sub_equity)}",
+            lines += [bitget_subaccount_label(uid), f"  Equity: {money(sub_equity)}",
                       f"  Available: {money(sub_available)}", f"  Unrealized PnL: {money(sub_pnl)}"]
         if not accounts:
             lines.append("No sub-accounts returned by API.")
@@ -669,6 +681,7 @@ def format_bitget_rebalance(balance: dict, sub_response, spot_response, paper: b
         "Main Spot reserve: flexible, no upper cap | Low reserve alert: below 100 USDT",
         "Starting allocation only: 750 USDT (Spot starting reserve 150 USDT)",
         "",
+        "Adaptive Trading — MAIN ACCOUNT",
         f"Main Futures equity: {money(main_equity)} / 200",
         f"Main Futures available: {money(main_available)}",
         f"Main Spot available: {money(reserve)}",
@@ -714,9 +727,12 @@ def format_bitget_rebalance(balance: dict, sub_response, spot_response, paper: b
         isolated = num(item.get("isolatedMargin"))
         # Missing fields are not evidence of a flat account.
         flat_indicators = all(v == 0 for v in (unrealized, locked, cross, isolated))
-        lines += ["", f"UID {uid}", f"Equity: {money(equity)} | Available: {money(available)}",
+        lines += ["", bitget_subaccount_label(uid), f"Equity: {money(equity)} | Available: {money(available)}",
                   f"Unrealized PnL: {money(unrealized)} | Max transfer-out: {money(transferable)}"]
-        if equity is None:
+        if uid not in BITGET_SUBACCOUNT_NAMES:
+            valid = False
+            lines.append("UNMAPPED — no rebalance target assigned; confirm account identity.")
+        elif equity is None:
             valid = False
             lines.append("UNAVAILABLE — review account manually.")
         elif equity <= low:
@@ -737,7 +753,7 @@ def format_bitget_rebalance(balance: dict, sub_response, spot_response, paper: b
         else:
             lines.append("WITHIN REVIEW BAND")
     lines += ["", f"Sub-accounts returned: {len(seen)}"]
-    if valid and len(seen) == 2:
+    if valid and seen == set(BITGET_SUBACCOUNT_NAMES):
         total_gap = sum(gaps, Decimal(0))
         lines.append(f"Total capital gap (low accounts): {money(total_gap)}")
         if main_gap is not None:
