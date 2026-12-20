@@ -485,6 +485,8 @@ class ExchangeClient:
                            sl_price: Optional[float] = None,
                            reduce_only: bool = False) -> OrderResult:
         if self.paper:
+            if reduce_only and (pos_side, side) not in {("long", "sell"), ("short", "buy")}:
+                raise ValueError("PAPER reduce-only direction would increase exposure")
             return await self._paper_order(symbol, side, amount, pos_side, tp_price, sl_price)
 
         await self._ensure_leverage(symbol)
@@ -685,7 +687,10 @@ class ExchangeClient:
             closed_amt = 0.0
             pnl = fee = 0.0
             if pos:
-                closed_amt = min(eff_amount if eff_amount > 0 else pos["amount"], pos["amount"])
+                # Never turn a below-minimum partial close into a full close.
+                if eff_amount <= 0:
+                    raise ValueError(f"Close size below minimum lot for {symbol}")
+                closed_amt = min(eff_amount, pos["amount"])
                 pnl_mult = 1 if pos_side == "long" else -1
                 pnl = pnl_mult * (price - pos["entry"]) * closed_amt   # realized (pre-fee)
                 fee = closed_amt * price * self._fee_rate

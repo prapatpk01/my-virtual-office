@@ -23,3 +23,14 @@ account at a later time. Bitget LIVE is still blocked.
 Before changing the LIVE guard, an isolated Demo run must verify exchange-native
 protection, confirmed fills, partial exits and restart reconciliation with
 the original risk and order IDs. Do not use PAPER state in any real account.
+
+## Telegram /balance
+
+In the configured Telegram chat, /balance displays simulator funds separately
+from an on-demand authenticated Bitget account GET. It includes equity, available,
+locked, occupied margin (cross + isolated), unrealized PnL and cross availability.
+Unavailable fields are N/A, and errors never masquerade as a zero balance.
+Amounts are not written to startup logs. DEMO and REAL responses are labeled.
+The startup audit also tallies explicit protection plan types; unknown types
+are not interpreted as stops. Counts do not establish position protection.
+No execution guard, strategy, or trading parameters are changed.

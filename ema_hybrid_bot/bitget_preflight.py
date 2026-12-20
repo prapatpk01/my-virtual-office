@@ -27,14 +27,48 @@ class Result:
     orders: int = 0
     plans: int = 0
     funded: bool = False
+    demo: bool = False
+    account_only: bool = False
+    equity: Decimal | None = None
+    available: Decimal | None = None
+    locked: Decimal | None = None
+    margin_used: Decimal | None = None
+    unrealized: Decimal | None = None
+    cross_available: Decimal | None = None
+    protection_types: tuple[tuple[str, int], ...] = ()
+
+    def balance_message(self, paper_balance: Decimal | float | None) -> str:
+        def money(value):
+            return "N/A" if value is None else f"{value:,.4f} USDT"
+
+        lines = ["💰 EMA Hybrid — Balance",
+                 f"PAPER simulator: {money(paper_balance)}",
+                 "━━━━━━━━━━━━━━━━━━━━",
+                 f"BITGET {'DEMO' if self.demo else 'REAL'} — USDT Futures (read-only)" if self.status == "ok" else "BITGET — USDT Futures (read-only)"]
+        if self.status != "ok":
+            lines += [f"Account read: {self.status} ({self.detail})",
+                      "Actual account balance unavailable; NOT zero."]
+        else:
+            lines += [f"Account Equity: {money(self.equity)}",
+                      f"Available: {money(self.available)}",
+                      f"Used Margin: {money(self.margin_used)}",
+                      f"Locked: {money(self.locked)}",
+                      f"Unrealized PnL: {money(self.unrealized)}",
+                      f"Cross Available: {money(self.cross_available)}"]
+        lines.append("No exchange orders sent. PAPER guard remains active.")
+        return "\n".join(lines)
 
     def log_line(self) -> str:
         if self.status != "ok":
             return f"[EMA BITGET PREFLIGHT] {self.status}: {self.detail}; no orders sent"
+        account = "DEMO" if self.demo else "REAL"
+        if self.account_only:
+            return f"[EMA BITGET PREFLIGHT] ok: authenticated {account} balance GET; no orders sent"
+        types = ",".join(f"{key}:{count}" for key, count in self.protection_types) or "none"
         return (
-            "[EMA BITGET PREFLIGHT] ok: authenticated Classic USDT-FUTURES GETs; "
+            f"[EMA BITGET PREFLIGHT] ok: authenticated {account} Classic USDT-FUTURES GETs; "
             f"funded={self.funded} positions={self.positions} pending_orders={self.orders} "
-            f"pending_plans={self.plans}; no orders sent; LIVE remains disabled"
+            f"pending_plans={self.plans} protection_types={types}; no orders sent; LIVE remains disabled"
         )
 
 
@@ -70,8 +104,40 @@ def _new_client(settings):
     return bitget(settings)
 
 
+def _optional_numeric(row: dict, key: str) -> Decimal | None:
+    value = row.get(key)
+    return None if value is None or value == "" else _numeric(value)
+
+
+def _account_fields(accounts: list) -> dict:
+    rows = [a for a in accounts if a.get("marginCoin") == "USDT"]
+    if len(rows) != 1:
+        raise ValueError("no unique USDT account row returned")
+    row = rows[0]
+    equity = _numeric(row.get("accountEquity"))
+    cross = _optional_numeric(row, "crossedMargin")
+    isolated = _optional_numeric(row, "isolatedMargin")
+    return dict(equity=equity, funded=equity > 0,
+                available=_optional_numeric(row, "available"),
+                locked=_optional_numeric(row, "locked"),
+                margin_used=(cross + isolated if cross is not None and isolated is not None else None),
+                unrealized=_optional_numeric(row, "unrealizedPL"),
+                cross_available=_optional_numeric(row, "crossedMaxAvailable"))
+
+
+def _protection_counts(rows: list) -> tuple[tuple[str, int], ...]:
+    # As in Adaptive, classify explicit TP/SL types, never infer a stop from a TP.
+    known = {"loss_plan", "pos_loss", "profit_plan", "pos_profit"}
+    counts = {}
+    for row in rows:
+        plan = str(row.get("planType") or "").lower()
+        kind = plan if plan in known else "unknown"
+        counts[kind] = counts.get(kind, 0) + 1
+    return tuple(sorted(counts.items()))
+
+
 async def run_probe(
-    env: Mapping[str, str] | None = None, *, factory=None, deadline: float = 16.0
+    env: Mapping[str, str] | None = None, *, factory=None, deadline: float = 16.0, account_only: bool = False
 ) -> Result:
     env = os.environ if env is None else env
     if env.get("PAPER_TRADING", "").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -101,7 +167,7 @@ async def run_probe(
         })
         results = {}
         async with asyncio.timeout(deadline):
-            for step, name, extra in READS:
+            for step, name, extra in (READS[:1] if account_only else READS):
                 response = await getattr(exchange, name)({"productType": product, **extra})
                 order_page = step not in {"accounts", "positions"}
                 data = _rows(response, "entrustedList" if order_page else None)
@@ -111,14 +177,16 @@ async def run_probe(
                     return Result("incomplete", f"{step} snapshot exceeds one page")
                 results[step] = data
             step = "payload"
-            accounts = [a for a in results["accounts"] if a.get("marginCoin") == "USDT"]
-            if len(accounts) != 1:
-                return Result("incomplete", "no unique USDT account row returned")
-            funded = _numeric(accounts[0].get("accountEquity")) > 0
+            fields = _account_fields(results["accounts"])
+            context = dict(demo=demo in {"1", "true", "yes", "on"}, account_only=account_only)
+            if account_only:
+                return Result("ok", product, **fields, **context)
             positions = sum(_numeric(p.get("total")) != 0 for p in results["positions"])
             return Result(
                 "ok", product, positions, len(results["orders"]),
-                sum(len(results[k]) for k in ("trigger", "trailing", "protection")), funded,
+                sum(len(results[k]) for k in ("trigger", "trailing", "protection")),
+                protection_types=_protection_counts(results["protection"]),
+                **fields, **context,
             )
     except Exception as exc:
         # No exception text: some CCXT errors may include request/response data.

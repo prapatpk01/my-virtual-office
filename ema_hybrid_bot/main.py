@@ -38,6 +38,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 for update in updates:
                     self._tg_offset = max(self._tg_offset, int(update.get("update_id", 0)))
                     msg = update.get("message") or update.get("edited_message") or {}
+                    # Reject updates from unrelated chats before any command runs.
+                    configured_chat = str(self.cfg.telegram_chat_id or "").strip()
+                    if not configured_chat or str((msg.get("chat") or {}).get("id", "")) != configured_chat:
+                        continue
                     raw = str(msg.get("text") or "").strip()
                     if not raw.startswith("/"):
                         continue
@@ -63,12 +67,12 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/help — แสดงคำสั่งทั้งหมด\n"
                 "/status — สถานะสัญลักษณ์และการสแกน\n"
                 "/positions — Position + PnL + TP + Health score\n"
-                "/balance — ยอด Balance USDT จาก Exchange/PAPER simulator\n"
+                "/balance — แยกยอด PAPER และบัญชี Bitget จริง (read-only)\n"
                 "/stats — สรุปผลเทรด\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
-                "ทุกคำสั่งเป็นแบบอ่านข้อมูล ไม่ส่งคำสั่งเปิด/ปิด Position"
+                "คำสั่งไม่ส่งออร์เดอร์จริง; /restats ล้างเฉพาะสถิติ PAPER"
             )
             return
 
@@ -100,8 +104,15 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
 
         if cmd == "/balance":
-            balance = await self.client.fetch_balance_usdt()
-            await self.tg.send_text(f"💰 Exchange Balance: {balance:.2f} USDT")
+            if self.cfg.exchange_id == "bitget":
+                from bitget_preflight import run_probe
+                paper_balance = await self.client.fetch_balance_usdt() if self.cfg.paper else None
+                probe = await run_probe(account_only=True)
+                await self.tg.send_text(probe.balance_message(paper_balance))
+            else:
+                balance = await self.client.fetch_balance_usdt()
+                label = "PAPER simulator" if self.cfg.paper else "Exchange"
+                await self.tg.send_text(f"💰 {label} Balance: {balance:.2f} USDT")
             return
 
         if cmd == "/stats":
