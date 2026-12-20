@@ -992,6 +992,14 @@ class Bot(base.Bot):
         problems = self.cfg.validate_live()
         if problems:
             raise RuntimeError("Cannot start: " + "; ".join(problems))
+        _LOG.info("[EMA MARKET DATA] configured exchange=%s", self.cfg.exchange_id)
+        if self.cfg.paper and (self.cfg.exchange_id == "bitget" or all((
+            self.cfg.bitget_api_key, self.cfg.bitget_secret, self.cfg.bitget_passphrase,
+        ))):
+            from bitget_preflight import run_probe
+            probe = await run_probe()
+            log = _LOG.info if probe.status == "ok" else _LOG.warning
+            log(probe.log_line())
         if not self.cfg.paper and not await self.client.ensure_hedge_mode():
             raise RuntimeError("Could not confirm OKX hedge mode.")
 
