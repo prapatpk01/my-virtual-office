@@ -189,10 +189,12 @@ class Bot(base.Bot):
             return "MA_CROSS"
         for field in ("engine", "strategy_id"):
             value = str(record.get(field) or "").strip().upper()
-            if value in {"SMC_ICT", "MA_CROSS"}:
+            if value in {"SMC_ICT", "MA_CROSS", "BESIGHT", "MTF_STACK"}:
                 return value
-        if any(tag in trigger for tag in ("BESIGHT", "MTF_STACK")):
-            return "LEGACY"
+        if "BESIGHT" in trigger:
+            return "BESIGHT"
+        if "MTF_STACK" in trigger:
+            return "MTF_STACK"
         return "LEGACY" if not trigger else "UNKNOWN"
 
     def _load_ema_stats_reset_ms(self) -> int:
@@ -783,7 +785,8 @@ class Bot(base.Bot):
         since_ms = max(configured_since, reset_since)
         rows = sorted([r for r in self.ema_journal if int(r.get("close_ms") or 0) >= since_ms],
                       key=lambda r: int(r.get("close_ms") or 0))
-        month_rows = [r for r in rows if int(r.get("close_ms") or 0) >= month_start]
+        # Calendar MTD is independent of the /restats baseline; reset only affects SINCE RESET.
+        month_rows = [r for r in self.ema_journal if int(r.get("close_ms") or 0) >= month_start]
 
         def val(row, key, default=0.0):
             try:
@@ -920,7 +923,7 @@ class Bot(base.Bot):
 
         sep = "━━━━━━━━━━━━━━━━━━━━"
         out = [
-            "📊 EMA HYBRID — STATS V3",
+            "📊 EMA HYBRID — STATS V4",
             f"💰 Balance: ${balance:.2f} | Mode: PAPER",
             f"🧾 Journal schema: v2 | Closed trades: {len(rows)}",
             f"📅 Stats since: {since_label}",
@@ -929,15 +932,41 @@ class Bot(base.Bot):
             "", sep, f"MONTH TO DATE — {now.strftime('%b %Y')}",
             summary_line("MTD", month_m),
             f"Gross ${month_m['gross_realized']:+.2f} | Fees ${month_m['fees']:.4f} | "
-            f"Closed-trade DD ${month_m['max_dd']:.2f} | Avg hold {month_m['avg_duration']:.0f}m",
+            f"Realized PnL DD ${month_m['max_dd']:.2f} | Avg hold {month_m['avg_duration']:.0f}m",
             f"TP1 hit {month_m['tp1']}/{month_m['n']} | actual trims {month_m['tp1_trim']} | "
             f"Best/Worst streak {month_m['best_streak']}/{month_m['worst_streak']}",
             "" , sep, "SINCE RESET", summary_line("ALL", all_m),
             f"Net winners ${all_m['net_win']:.2f} | Net losers ${all_m['net_loss']:.2f} | Fees ${all_m['fees']:.4f} | Expectancy ${all_m['avg']:+.3f}/trade",
-            f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | Closed-trade DD ${all_m['max_dd']:.2f} | Avg hold {all_m['avg_duration']:.0f}m",
+            f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | Realized PnL DD ${all_m['max_dd']:.2f} | Avg hold {all_m['avg_duration']:.0f}m",
             "", sep, "BY ENGINE", *group_lines("engine", rows),
             "", sep, "BY SYMBOL", *group_lines("symbol", rows),
         ]
+        # Last five completed trades, newest first. These are real journal rows, not placeholders.
+        recent_rows = sorted(rows, key=lambda r: int(r.get("close_ms") or 0), reverse=True)[:5]
+        recent_lines = []
+        for trade in recent_rows:
+            closed = int(val(trade, "close_ms"))
+            closed_at = datetime.fromtimestamp(closed / 1000, tz=timezone.utc).strftime("%m-%d %H:%M") if closed else "time N/A"
+            symbol_name = str(trade.get("symbol") or "?").split("/")[0]
+            side_name = str(trade.get("side") or "?").upper()
+            engine_name = str(trade.get("engine") or "UNKNOWN").upper()
+            exit_name = str(trade.get("exit_type") or "UNKNOWN").upper()
+            pnl_value = val(trade, "net_pnl", val(trade, "pnl"))
+            r_value = val(trade, "realized_r", float("nan"))
+            r_text = f"{r_value:+.2f}R" if r_value == r_value else "R N/A"
+            recent_lines.append(
+                f"{closed_at}Z {symbol_name} {side_name} | {engine_name} | {exit_name} | "
+                f"Net ${pnl_value:+.2f} | {r_text}"
+            )
+        if not recent_lines:
+            recent_lines = ["(no completed trades in since-reset window)"]
+        unknown_engine = sum(1 for trade in rows if str(trade.get("engine") or "UNKNOWN").upper() in {"UNKNOWN", "LEGACY"})
+        legacy_fee_estimates = sum(1 for trade in rows if str(trade.get("open_fee_source") or "") == "CONFIG_ESTIMATE_LEGACY")
+
+        out.extend(["", sep, "LAST 5 CLOSED TRADES (SINCE RESET)", *recent_lines,
+                    "", sep, "DATA QUALITY",
+                    f"Engine attribution UNKNOWN/LEGACY: {unknown_engine}/{len(rows)} trades | Legacy entry-fee estimates: {legacy_fee_estimates}",
+                    f"Calendar MTD includes all journal trades closed this month; SINCE RESET starts {since_label}."])
         out.extend(["", sep, "BY DIRECTION", *group_lines("side", rows),
                     "", sep, "BY EXIT REASON", *group_lines("exit_type", rows),
                     "", sep, "BY ARBITRATION", *group_lines("arbitration", rows),
