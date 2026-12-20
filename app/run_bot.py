@@ -716,7 +716,7 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
     """Check the real Bitget account once, independently of paper execution.
 
     Based on Adaptive Trading's separate authenticated-account diagnostic.
-    Only the Classic V2 private GET account-list endpoint is called. Never
+    CCXT reads the authenticated USDT futures balance (no write endpoints). Never
     set leverage/margin/position mode, create/cancel orders, or modify paper
     balance or journal; missing keys or an API failure do not stop paper scans.
     """
@@ -768,33 +768,48 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
             "timeout": 15000,
             "options": {"defaultType": "swap", "defaultSubType": "linear"},
         })
-        response = await account.request(
-            "v2/mix/account/accounts", "privateMix", "GET",
-            {"productType": "USDT-FUTURES"},
-        )
-        if (
-            not isinstance(response, dict)
-            or str(response.get("code")) != "00000"
-            or not isinstance(response.get("data"), list)
-        ):
+        # Same balance method as Adaptive Trading. CCXT handles product-type
+        # normalization and its installed version's signed private endpoint.
+        balance = await account.fetch_balance({"productType": "USDT-FUTURES"})
+        if not isinstance(balance, dict) or "info" not in balance:
             logger.warning("[BITGET READ-ONLY] AUTH=FAILED reason=unexpected_account_response")
             return "FAILED"
-        usdt = next(
-            (row for row in response["data"] if isinstance(row, dict)
-             and str(row.get("marginCoin", "")).upper() == "USDT"),
-            None,
-        )
-        if usdt is None:
+        usdt = balance.get("USDT")
+        if not isinstance(usdt, dict):
+            usdt = {}
+        raw = balance.get("info")
+        if isinstance(raw, dict) and "code" in raw and str(raw["code"]) != "00000":
+            logger.warning("[BITGET READ-ONLY] AUTH=FAILED reason=unexpected_account_response")
+            return "FAILED"
+        rows = raw.get("data") if isinstance(raw, dict) else raw
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not isinstance(rows, list):
+            rows = []
+        row = next((item for item in rows if isinstance(item, dict)
+                    and str(item.get("marginCoin", "")).upper() == "USDT"), {})
+        available = row.get("available")
+        equity = row.get("accountEquity")
+        if available is None:
+            available = usdt.get("free")
+        if equity is None:
+            equity = usdt.get("total")
+        if not usdt and not row:
             logger.info("[BITGET READ-ONLY] AUTH=SUCCESS account=REAL productType=USDT-FUTURES USDT_account=NOT_RETURNED")
         else:
             logger.info(
                 "[BITGET READ-ONLY] AUTH=SUCCESS account=REAL productType=USDT-FUTURES available=%s equity=%s",
-                amount(usdt.get("available")), amount(usdt.get("accountEquity")),
+                amount(available), amount(equity),
             )
         return "SUCCESS"
     except Exception as exc:
         # Do not log raw HTTP/CCXT errors, headers, bodies or credentials.
-        logger.warning("[BITGET READ-ONLY] AUTH=FAILED type=%s", type(exc).__name__)
+        # CCXT includes the Bitget JSON response in the exception. Extract
+        # only a five-digit exchange code; do not emit message/body/headers.
+        import re
+        match = re.search(r'["\']code["\']\s*:\s*["\']?([0-9]{5})(?![0-9])', str(exc))
+        code = match.group(1) if match else "unavailable"
+        logger.warning("[BITGET READ-ONLY] AUTH=FAILED type=%s bitget_code=%s", type(exc).__name__, code)
         return "FAILED"
     finally:
         if account is not None:
