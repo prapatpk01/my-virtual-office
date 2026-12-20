@@ -512,7 +512,7 @@ def chart(candles, payload: dict, path: str) -> bool:
     return os.path.exists(path) and os.path.getsize(path) > 0
 
 
-def format_bitget_balance(balance: dict, paper: bool) -> str:
+def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None = None) -> str:
     """Format only confirmed USDT-M account fields; absent data is not zero."""
     from decimal import Decimal, InvalidOperation
 
@@ -558,22 +558,65 @@ def format_bitget_balance(balance: dict, paper: bool) -> str:
             pnl = cross + isolated
     if available is None and equity is None and total is None:
         raise ValueError("No confirmed USDT futures balance returned")
-    return "\n".join([
+    lines = [
         "💰 Adaptive SMC — BITGET REAL BALANCE",
         "Account: USDT-M Futures (Classic)",
         f"Bot mode: {'PAPER' if paper else 'LIVE'}",
         "Source: authenticated Bitget API · read-only",
         "",
+        "MAIN ACCOUNT (connected API)",
         f"Account Equity : {money(equity)}",
         f"Available      : {money(available)}",
         f"Total (CCXT)   : {money(total)}",
         f"Used (CCXT)    : {money(used)}",
         f"Locked         : {money(locked)}",
         f"Unrealized PnL : {money(pnl)}",
-        "",
-        f"Updated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC",
-        "Actual Futures account only; not PAPER, Spot or Funding balance.",
-    ])
+    ]
+    lines += ["", "SUB-ACCOUNTS · USDT-M FUTURES"]
+    if not isinstance(sub_response, dict) or str(sub_response.get("code")) != "00000" or not isinstance(sub_response.get("data"), list):
+        lines += ["Unavailable — sub-account API read failed or not authorized.",
+                  "Combined total: N/A (incomplete data)"]
+    else:
+        accounts = sub_response["data"]
+        seen = set()
+        equity_values, available_values = [equity], [available]
+        valid = True
+        for account in accounts:
+            if not isinstance(account, dict):
+                valid = False
+                continue
+            uid = str(account.get("userId") or "")
+            if not uid.isdigit() or uid in seen:
+                valid = False
+                continue
+            seen.add(uid)
+            assets = account.get("assetList")
+            matches = [row for row in assets if isinstance(row, dict) and str(row.get("marginCoin", "")).upper() == "USDT"] if isinstance(assets, list) else []
+            item = matches[0] if len(matches) == 1 else {}
+            sub_equity = first_number(item.get("accountEquity"), item.get("equity"), item.get("usdtEquity"))
+            sub_available = first_number(item.get("available"))
+            sub_pnl = first_number(item.get("unrealizedPL"), item.get("unrealizedPnl"))
+            if sub_pnl is None:
+                cross = first_number(item.get("crossedUnrealizedPL"))
+                isolated = first_number(item.get("isolatedUnrealizedPL"))
+                if cross is not None and isolated is not None:
+                    sub_pnl = cross + isolated
+            equity_values.append(sub_equity)
+            available_values.append(sub_available)
+            lines += [f"UID {uid}", f"  Equity: {money(sub_equity)}",
+                      f"  Available: {money(sub_available)}", f"  Unrealized PnL: {money(sub_pnl)}"]
+        if not accounts:
+            lines.append("No sub-accounts returned by API.")
+        elif not valid:
+            lines.append("Warning: ambiguous or invalid sub-account records.")
+        total_equity = sum(equity_values, Decimal(0)) if valid and all(v is not None for v in equity_values) else None
+        total_available = sum(available_values, Decimal(0)) if valid and all(v is not None for v in available_values) else None
+        lines += ["", "COMBINED · MAIN + RETURNED SUB-ACCOUNTS",
+                  f"Total Equity   : {money(total_equity)}",
+                  f"Total Available: {money(total_available)}"]
+    lines += ["", f"Updated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC",
+              "Actual Futures accounts only; not PAPER, Spot or Funding balances."]
+    return "\n".join(lines)
 
 
 def bitget_real_balance_text(paper: bool) -> str:
@@ -592,9 +635,14 @@ def bitget_real_balance_text(paper: bool) -> str:
     })
     try:
         # Intentionally use the real endpoint, with no demo/paptrading header.
-        report = format_bitget_balance(
-            exchange.fetch_balance({"productType": "USDT-FUTURES"}), paper
-        )
+        params = {"productType": "USDT-FUTURES"}
+        main_balance = exchange.fetch_balance(params)
+        try:
+            subs = exchange.privateMixGetV2MixAccountSubAccountAssets(params)
+        except Exception as exc:
+            logger.warning("[BITGET BALANCE] sub-account read failed: %s", type(exc).__name__)
+            subs = None
+        report = format_bitget_balance(main_balance, paper, subs)
         logger.info("[BITGET BALANCE] read-only report formatted successfully")
         return report
     finally:
@@ -625,8 +673,11 @@ def bitget_readonly_account_diagnostic() -> None:
         balance = exchange.fetch_balance(params)
         if params["productType"] == "USDT-FUTURES":
             try:
-                format_bitget_balance(balance, True)
-                logger.info("[BITGET BALANCE] startup formatter check passed")
+                subs = exchange.privateMixGetV2MixAccountSubAccountAssets(params)
+                report = format_bitget_balance(balance, True, subs)
+                count = len(subs["data"]) if isinstance(subs, dict) and str(subs.get("code")) == "00000" and isinstance(subs.get("data"), list) else None
+                totals = [line for line in report.splitlines() if line.startswith(("Total Equity", "Total Available"))]
+                logger.info("[BITGET BALANCE] startup sub-account report count=%s totals=%s", count, "; ".join(totals))
             except Exception as exc:
                 logger.warning("[BITGET BALANCE] startup formatter check failed: %s", type(exc).__name__)
         usdt = balance.get("USDT") or {}
@@ -1012,7 +1063,7 @@ async def main() -> None:
                         "🤖 ADAPTIVE SMC — COMMAND GUIDE",
                         "",
                         "📊 PERFORMANCE & STATUS",
-                        "/balance — ยอดเงินจริง Bitget USDT-M Futures จาก API (แยกจาก PAPER)",
+                        "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
@@ -1035,7 +1086,15 @@ async def main() -> None:
                     except Exception as exc:
                         logger.warning("[BITGET BALANCE] lookup failed: %s", type(exc).__name__)
                         report = "⚠️ Bitget REAL BALANCE unavailable — API read failed. ไม่สามารถยืนยันยอดเงินจริงได้ กรุณาตรวจสอบ API หรือการเชื่อมต่อ (ไม่ใช่ยอด 0 USDT)"
-                    queue.put_nowait({"kind": "text", "text": report})
+                    # Telegram's text limit is 4096 characters; keep lines intact.
+                    chunk = ""
+                    for line in report.splitlines():
+                        if chunk and len(chunk) + len(line) + 1 > 3500:
+                            queue.put_nowait({"kind": "text", "text": chunk})
+                            chunk = ""
+                        chunk += ("\n" if chunk else "") + line
+                    if chunk:
+                        queue.put_nowait({"kind": "text", "text": chunk})
                 elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
