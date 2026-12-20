@@ -515,15 +515,24 @@ def bitget_readonly_account_diagnostic() -> None:
             params["productType"], usdt.get("free"), usdt.get("used"), usdt.get("total"),
         )
         info = balance.get("info") or {}
-        data = info.get("data") or {}
-        if isinstance(data, list):
-            data = data[0] if data else {}
+        if isinstance(info, list):
+            data = info[0] if info and isinstance(info[0], dict) else {}
+        elif isinstance(info, dict):
+            data = info.get("data") or {}
+            if isinstance(data, list):
+                data = data[0] if data and isinstance(data[0], dict) else {}
+            elif not isinstance(data, dict):
+                data = {}
+        else:
+            data = {}
         if isinstance(data, dict):
             logger.info(
                 "[BITGET READ-ONLY] ACCOUNT_FIELDS available=%s equity=%s unrealizedPnL=%s",
                 data.get("available"), data.get("accountEquity") or data.get("equity"),
                 data.get("unrealizedPL") or data.get("unrealizedPnl"),
             )
+        else:
+            logger.info("[BITGET READ-ONLY] ACCOUNT_FIELDS unavailable response_shape=%s", type(info).__name__)
         try:
             positions = exchange.fetch_positions(None, {**params, "marginCoin": "USDT"})
             active = []
