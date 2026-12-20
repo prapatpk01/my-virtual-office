@@ -330,7 +330,7 @@ def _performance_report(rows, heading):
         "Gross Avg Win: $" + "{:+.2f}".format(m["avg_win"]) + " · Gross Avg Loss: $" + "{:+.2f}".format(m["avg_loss"]),
         "Gross PF: {} · Gross Expectancy: {:+.3f}R · Gross PnL: ${:+.2f}".format(_format_pf(m["profit_factor"]), m["expectancy_r"], m["gross_pnl"]),
         net_line]
-def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float) -> str:
+def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float, paper_account: dict | None = None) -> str:
     closed = [t for t in trades if t.get("event") == "CLOSE"]
     partials = [t for t in trades if t.get("event") == "PARTIAL"]
     wins = [t for t in closed if float(t.get("pnl", 0)) > 0]
@@ -380,6 +380,31 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         lines += ["No open positions", ""]
 
     wr = 100 * len(wins) / len(closed) if closed else 0.0
+    if paper:
+        account = paper_account or {}
+        starting_balance = float(account.get("starting_balance", 1000.0) or 1000.0)
+        realized_balance_pnl = float(account.get("realized_pnl", 0.0) or 0.0)
+        used_margin = count * margin
+        equity = starting_balance + realized_balance_pnl + floating
+        available_balance = equity - used_margin
+        roi = ((equity - starting_balance) / starting_balance * 100.0) if starting_balance else 0.0
+        lines += [
+            "ACCOUNT BALANCE — PAPER", "――――――――――――――――",
+            f"Starting Balance : ${starting_balance:,.2f}",
+            f"Current Equity   : ${equity:,.2f}",
+            f"Available Balance: ${available_balance:,.2f}",
+            f"Used Margin      : ${used_margin:,.2f}",
+            f"Realized PnL     : ${realized_balance_pnl:+.2f}",
+            f"Unrealized PnL   : ${floating:+.2f}",
+            f"ROI              : {roi:+.2f}%", "",
+        ]
+    else:
+        lines += [
+            "ACCOUNT BALANCE — LIVE",
+            "Exchange equity: N/A (not queried by /stats)",
+            "Exchange available balance: N/A", "",
+        ]
+
     lines += [
         "EXPOSURE", "――――――――――――――――",
         f"Margin Target : ${count * margin:.2f}",
@@ -589,6 +614,27 @@ async def main() -> None:
     trades = load_json(ledger_path, [])
     stats_meta = load_json(stats_meta_path, {"started_at": time.time()})
     stats_started_at = float(stats_meta.get("started_at", time.time()))
+
+    # PAPER account capital is separate from the resettable trade-stat ledger.
+    # This preserves the account balance when /restats clears performance history.
+    paper_account_path = os.path.join(state_dir, "paper_account_smc_v83b.json")
+    paper_account = load_json(paper_account_path, None)
+    if not isinstance(paper_account, dict) or "starting_balance" not in paper_account:
+        starting_balance = max(0.0, float(os.getenv("PAPER_STARTING_BALANCE_USDT", "1000.0")))
+        migrated_realized = sum(
+            float(item.get("pnl", 0.0) or 0.0)
+            for item in trades if item.get("event") in {"PARTIAL", "CLOSE"}
+        )
+        paper_account = {
+            "starting_balance": starting_balance,
+            "realized_pnl": migrated_realized,
+            "created_at": time.time(),
+            "version": "adaptive-smc-v8.3b-paper-account-v1",
+        }
+        save_json(paper_account_path, paper_account)
+    else:
+        paper_account["starting_balance"] = max(0.0, float(paper_account.get("starting_balance", 1000.0) or 0.0))
+        paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0)
     latest_candles, prices = {}, {}
     latest_indicators: dict[str, dict] = {}
     last_position_monitor: dict[str, float] = {}
@@ -747,6 +793,10 @@ async def main() -> None:
             return
         trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8.3b-netrr"})
         save_json(ledger_path, trades[-2000:])
+        if paper and event.get("event") in {"PARTIAL", "CLOSE"}:
+            paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
+            paper_account["updated_at"] = time.time()
+            save_json(paper_account_path, paper_account)
  
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
     health_history = load_json(health_ledger_path, [])
@@ -862,7 +912,7 @@ async def main() -> None:
                 elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
-                        "text": stats_text(trades, bots, prices, paper, margin, stats_started_at),
+                        "text": stats_text(trades, bots, prices, paper, margin, stats_started_at, paper_account),
                     })
                 elif command == "/healthstats":
                     completed = [item for item in health_history if item.get("stage") == "EXIT"]
