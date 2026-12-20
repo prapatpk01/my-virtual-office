@@ -532,7 +532,7 @@ def bitget_readonly_account_diagnostic() -> None:
     })
     params = {"productType": os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").upper()}
     try:
-        logger.info("[BITGET READ-ONLY] Starting authenticated account check; order endpoints are not called")
+        logger.info("[BITGET READ-ONLY] Starting authenticated account check; PAPER_TRADING=true BITGET_LIVE_ARMED=false; GET endpoints only")
         balance = exchange.fetch_balance(params)
         usdt = balance.get("USDT") or {}
         logger.info(
@@ -579,6 +579,25 @@ def bitget_readonly_account_diagnostic() -> None:
             logger.info("[BITGET READ-ONLY] OPEN_ORDERS count=%d", len(orders or []))
         except Exception as exc:
             logger.error("[BITGET READ-ONLY] OPEN_ORDERS_READ_FAILED type=%s message=%s", type(exc).__name__, exc)
+        try:
+            response = exchange.privateMixGetV2MixOrderOrdersPlanPending({
+                **params, "planType": "profit_loss", "limit": "100",
+            })
+            data = response.get("data")
+            if not isinstance(data, dict):
+                raise RuntimeError("Unexpected plan response shape")
+            rows = data.get("entrustedList")
+            if rows is None:
+                rows = []
+            if not isinstance(rows, list):
+                raise RuntimeError("Unexpected plan list shape")
+            counts = {}
+            for row in rows:
+                kind = str(row.get("planType") or "unknown")
+                counts[kind] = counts.get(kind, 0) + 1
+            logger.info("[BITGET READ-ONLY] PROTECTION_PLANS count=%d types=%s", len(rows), counts)
+        except Exception as exc:
+            logger.error("[BITGET READ-ONLY] PROTECTION_PLANS_READ_FAILED type=%s", type(exc).__name__)
         logger.info("[BITGET READ-ONLY] Completed. No order creation, cancellation, leverage, or margin-setting methods were called.")
     except Exception as exc:
         logger.exception("[BITGET READ-ONLY] AUTH_OR_BALANCE_FAILED type=%s", type(exc).__name__)
@@ -610,6 +629,11 @@ async def main() -> None:
     # volume can preserve any position state through the strategy upgrade.
     state_dir = os.getenv("BOT_STATE_DIR", "/tmp/adaptive_momentum_v4_1")
     ledger_path = os.getenv("TRADE_LEDGER_FILE", os.path.join(state_dir, "trade_ledger_smc_v7.json"))
+    # Preserve the existing PAPER files; never load simulated positions or
+    # PnL into the authenticated execution process.
+    if not paper:
+        state_dir = os.path.join(state_dir, "live_" + os.getenv("EXCHANGE", "bitget").strip().lower())
+        ledger_path = os.path.join(state_dir, "trade_ledger_smc_v7.json")
     stats_meta_path = os.path.join(state_dir, "stats_meta_smc_v7.json")
     trades = load_json(ledger_path, [])
     stats_meta = load_json(stats_meta_path, {"started_at": time.time()})
@@ -1017,57 +1041,40 @@ async def main() -> None:
                 blocked_external.discard(symbol)
                 logger.warning("[%s] local position reconciled flat from exchange", symbol)
                 return True
-            # Recover SL algo id after restart when state had the position but
-            # not the exchange order id.
-            if not bot.position.sl_algo_id:
-                try:
-                    side = bot.position.direction.lower()
-                    attached = await asyncio.to_thread(live.fetch_attached_sl_tp, symbol, side)
-                    if attached and attached.get("algo_id"):
-                        bot.position.sl_algo_id = str(attached["algo_id"])
-                        bot.save_state()
-                except Exception:
-                    pass
+            if exchange_id != "bitget":
+                return False
+            # Recovery must not assume that a persisted order ID is still valid.
+            try:
+                side = bot.position.direction.lower()
+                actual_size = abs(float(pos.get("contracts") or 0)) * abs(float(pos.get("contractSize") or 1))
+                if str(pos.get("side") or "").lower() != side or abs(actual_size - bot.position.size) > max(1e-9, bot.position.size * 1e-6):
+                    raise RuntimeError("position direction/size differs from trusted state")
+                attached = await asyncio.to_thread(live.fetch_attached_sl_tp, symbol, side)
+                if not attached or not attached.get("sl") or not attached.get("algo_id"):
+                    raise RuntimeError("exchange SL not confirmed")
+                if abs(float(attached["sl"]) - bot.position.sl) > max(1e-9, abs(bot.position.sl) * 1e-6):
+                    raise RuntimeError("exchange SL differs from trusted state")
+                if bot.position.sl_algo_id != str(attached["algo_id"]):
+                    bot.position.sl_algo_id = str(attached["algo_id"])
+                    bot.save_state()
+            except Exception as error:
+                logger.error("[%s] recovery safety block: %s", symbol, error)
+                blocked_external.add(symbol)
+                return True
+            blocked_external.discard(symbol)
             return False
 
         if pos is None:
             blocked_external.discard(symbol)
             return False
 
-        # Exchange has a position but local state is absent (common after a
-        # Railway restart with ephemeral /tmp). Adopt only when a real exchange
-        # stop can be recovered; never fabricate risk on a live position.
-        side = str(pos.get("side") or "").lower()
-        if side not in {"long", "short"}:
-            blocked_external.add(symbol)
-            return True
-        try:
-            attached = await asyncio.to_thread(live.fetch_attached_sl_tp, symbol, side)
-        except Exception:
-            attached = None
-        if not attached or not attached.get("sl"):
-            if symbol not in blocked_external:
-                logger.error(
-                    "[%s] live %s exists but attached SL cannot be recovered — blocking new entries for this symbol",
-                    symbol, side,
-                )
-            blocked_external.add(symbol)
-            return True
-
-        contracts = abs(float(pos.get("contracts") or 0.0))
-        contract_size = abs(float(pos.get("contractSize") or 1.0))
-        size = contracts * contract_size
-        entry = float(pos.get("entryPrice") or pos.get("entry_price") or 0.0)
-        if entry <= 0 or size <= 0:
-            blocked_external.add(symbol)
-            return True
-        bot.adopt_exchange_position(
-            side.upper(), entry, size, float(attached["sl"]),
-            float(attached.get("tp") or 0.0), str(attached.get("algo_id") or ""),
-        )
-        blocked_external.discard(symbol)
-        logger.warning("[%s] adopted live exchange %s after restart: entry=%.4f size=%.6g", symbol, side, entry, size)
-        return False
+        # Without a trusted local journal, a stop/target alone cannot establish
+        # the original risk, whether TP1 already executed, or ownership.
+        # Quarantine instead of fabricating a new position or closing it.
+        if symbol not in blocked_external:
+            logger.error("[%s] exchange position without trusted local state; manual recovery required; new entries blocked", symbol)
+        blocked_external.add(symbol)
+        return True
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
