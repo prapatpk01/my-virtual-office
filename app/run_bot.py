@@ -487,10 +487,77 @@ def chart(candles, payload: dict, path: str) -> bool:
     return os.path.exists(path) and os.path.getsize(path) > 0
 
 
+def bitget_readonly_account_diagnostic() -> None:
+    """One-shot authenticated Bitget account check. Read endpoints only; never places or edits orders."""
+    if not env_bool("BITGET_READONLY_DIAGNOSTIC", False):
+        return
+    if not env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "live":
+        raise RuntimeError("READ-ONLY DIAGNOSTIC BLOCKED: PAPER_TRADING must remain true")
+    if env_bool("BITGET_LIVE_ARMED", False):
+        raise RuntimeError("READ-ONLY DIAGNOSTIC BLOCKED: BITGET_LIVE_ARMED must remain false")
+    key = os.getenv("BITGET_API_KEY", "").strip()
+    secret = os.getenv("BITGET_API_SECRET", "").strip()
+    passphrase = os.getenv("BITGET_API_PASSPHRASE", "").strip()
+    if not all((key, secret, passphrase)):
+        raise RuntimeError("Bitget read-only diagnostic blocked: one or more API credential variables are missing")
+    exchange = ccxt.bitget({
+        "apiKey": key, "secret": secret, "password": passphrase,
+        "enableRateLimit": True, "timeout": 30000,
+        "options": {"defaultType": "swap", "defaultSubType": "linear"},
+    })
+    params = {"productType": os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").upper()}
+    try:
+        logger.info("[BITGET READ-ONLY] Starting authenticated account check; order endpoints are not called")
+        balance = exchange.fetch_balance(params)
+        usdt = balance.get("USDT") or {}
+        logger.info(
+            "[BITGET READ-ONLY] AUTH=SUCCESS productType=%s USDT_free=%s USDT_used=%s USDT_total=%s",
+            params["productType"], usdt.get("free"), usdt.get("used"), usdt.get("total"),
+        )
+        info = balance.get("info") or {}
+        data = info.get("data") or {}
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        if isinstance(data, dict):
+            logger.info(
+                "[BITGET READ-ONLY] ACCOUNT_FIELDS available=%s equity=%s unrealizedPnL=%s",
+                data.get("available"), data.get("accountEquity") or data.get("equity"),
+                data.get("unrealizedPL") or data.get("unrealizedPnl"),
+            )
+        try:
+            positions = exchange.fetch_positions(None, {**params, "marginCoin": "USDT"})
+            active = []
+            for p in positions or []:
+                contracts = abs(float(p.get("contracts") or 0))
+                if contracts <= 0:
+                    continue
+                active.append({
+                    "symbol": p.get("symbol"), "side": p.get("side"),
+                    "contracts": contracts, "entry": p.get("entryPrice"),
+                    "mark": p.get("markPrice"), "unrealizedPnl": p.get("unrealizedPnl"),
+                    "leverage": p.get("leverage"),
+                })
+            logger.info("[BITGET READ-ONLY] OPEN_POSITIONS count=%d details=%s", len(active), active)
+        except Exception as exc:
+            logger.error("[BITGET READ-ONLY] POSITIONS_READ_FAILED type=%s message=%s", type(exc).__name__, exc)
+        try:
+            orders = exchange.fetch_open_orders(None, None, None, params)
+            logger.info("[BITGET READ-ONLY] OPEN_ORDERS count=%d", len(orders or []))
+        except Exception as exc:
+            logger.error("[BITGET READ-ONLY] OPEN_ORDERS_READ_FAILED type=%s message=%s", type(exc).__name__, exc)
+        logger.info("[BITGET READ-ONLY] Completed. No order creation, cancellation, leverage, or margin-setting methods were called.")
+    except Exception as exc:
+        logger.exception("[BITGET READ-ONLY] AUTH_OR_BALANCE_FAILED type=%s", type(exc).__name__)
+        raise
+    finally:
+        exchange.close()
+
+
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
     if not paper and not env_bool("BITGET_LIVE_ARMED", False):
         raise RuntimeError("LIVE EXECUTION LOCKED: set BITGET_LIVE_ARMED=true only after verifying the Bitget account and API key")
+    bitget_readonly_account_diagnostic()
     symbols = [s.strip() for s in os.getenv(
         "SYMBOLS", "XAU/USDT:USDT,SOL/USDT:USDT,XAG/USDT:USDT,XRP/USDT:USDT,HYPE/USDT:USDT,BTC/USDT:USDT"
     ).split(",") if s.strip()]
