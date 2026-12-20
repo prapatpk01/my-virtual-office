@@ -1,4 +1,3 @@
-186302 total
 """Adaptive SMC MTF V8.3 runner.
 
 Closed-candle decision pipeline:
