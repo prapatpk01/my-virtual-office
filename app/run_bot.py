@@ -512,6 +512,95 @@ def chart(candles, payload: dict, path: str) -> bool:
     return os.path.exists(path) and os.path.getsize(path) > 0
 
 
+def format_bitget_balance(balance: dict, paper: bool) -> str:
+    """Format only confirmed USDT-M account fields; absent data is not zero."""
+    from decimal import Decimal, InvalidOperation
+
+    def number(value):
+        try:
+            result = Decimal(str(value))
+            return result if result.is_finite() else None
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+
+    def first_number(*values):
+        for value in values:
+            result = number(value)
+            if result is not None:
+                return result
+        return None
+
+    def money(value):
+        return "N/A" if value is None else f"{value:,.4f} USDT"
+
+    info = balance.get("info")
+    data = info.get("data", info) if isinstance(info, dict) else info
+    rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+    usdt_rows = [
+        row for row in rows
+        if isinstance(row, dict) and str(row.get("marginCoin", "")).upper() == "USDT"
+    ]
+    if len(usdt_rows) > 1:
+        raise ValueError("Ambiguous USDT futures account response")
+    raw = usdt_rows[0] if usdt_rows else {}
+    usdt = balance.get("USDT")
+    usdt = usdt if isinstance(usdt, dict) else {}
+    available = first_number(raw.get("available"), usdt.get("free"))
+    equity = first_number(raw.get("accountEquity"), raw.get("usdtEquity"))
+    total = first_number(usdt.get("total"))
+    used = first_number(usdt.get("used"))
+    locked = first_number(raw.get("locked"))
+    pnl = first_number(raw.get("unrealizedPL"), raw.get("unrealizedPnl"))
+    if pnl is None:
+        cross = first_number(raw.get("crossedUnrealizedPL"))
+        isolated = first_number(raw.get("isolatedUnrealizedPL"))
+        if cross is not None and isolated is not None:
+            pnl = cross + isolated
+    if available is None and equity is None and total is None:
+        raise ValueError("No confirmed USDT futures balance returned")
+    return "\n".join([
+        "💰 Adaptive SMC — BITGET REAL BALANCE",
+        "Account: USDT-M Futures (Classic)",
+        f"Bot mode: {'PAPER' if paper else 'LIVE'}",
+        "Source: authenticated Bitget API · read-only",
+        "",
+        f"Account Equity : {money(equity)}",
+        f"Available      : {money(available)}",
+        f"Total (CCXT)   : {money(total)}",
+        f"Used (CCXT)    : {money(used)}",
+        f"Locked         : {money(locked)}",
+        f"Unrealized PnL : {money(pnl)}",
+        "",
+        f"Updated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC",
+        "Actual Futures account only; not PAPER, Spot or Funding balance.",
+    ])
+
+
+def bitget_real_balance_text(paper: bool) -> str:
+    """Independent real-account client: no order, transfer or account-setting calls."""
+    if os.getenv("EXCHANGE", "bitget").strip().lower() != "bitget":
+        raise RuntimeError("Bitget is not the configured exchange")
+    key = os.getenv("BITGET_API_KEY", "").strip()
+    secret = os.getenv("BITGET_API_SECRET", "").strip()
+    passphrase = os.getenv("BITGET_API_PASSPHRASE", "").strip()
+    if not all((key, secret, passphrase)):
+        raise RuntimeError("Bitget credentials not configured")
+    exchange = ccxt.bitget({
+        "apiKey": key, "secret": secret, "password": passphrase,
+        "enableRateLimit": True, "timeout": 10000,
+        "options": {"defaultType": "swap", "defaultSubType": "linear"},
+    })
+    try:
+        # Intentionally use the real endpoint, with no demo/paptrading header.
+        report = format_bitget_balance(
+            exchange.fetch_balance({"productType": "USDT-FUTURES"}), paper
+        )
+        logger.info("[BITGET BALANCE] read-only report formatted successfully")
+        return report
+    finally:
+        exchange.close()
+
+
 def bitget_readonly_account_diagnostic() -> None:
     """One-shot authenticated Bitget account check. Read endpoints only; never places or edits orders."""
     if not env_bool("BITGET_READONLY_DIAGNOSTIC", False):
@@ -534,6 +623,12 @@ def bitget_readonly_account_diagnostic() -> None:
     try:
         logger.info("[BITGET READ-ONLY] Starting authenticated account check; PAPER_TRADING=true BITGET_LIVE_ARMED=false; GET endpoints only")
         balance = exchange.fetch_balance(params)
+        if params["productType"] == "USDT-FUTURES":
+            try:
+                format_bitget_balance(balance, True)
+                logger.info("[BITGET BALANCE] startup formatter check passed")
+            except Exception as exc:
+                logger.warning("[BITGET BALANCE] startup formatter check failed: %s", type(exc).__name__)
         usdt = balance.get("USDT") or {}
         logger.info(
             "[BITGET READ-ONLY] AUTH=SUCCESS productType=%s USDT_free=%s USDT_used=%s USDT_total=%s",
@@ -917,6 +1012,7 @@ async def main() -> None:
                         "🤖 ADAPTIVE SMC — COMMAND GUIDE",
                         "",
                         "📊 PERFORMANCE & STATUS",
+                        "/balance — ยอดเงินจริง Bitget USDT-M Futures จาก API (แยกจาก PAPER)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
@@ -933,6 +1029,13 @@ async def main() -> None:
                         "คำสั่งรายงานเป็นการอ่านข้อมูล ไม่เปลี่ยน Logic หรือคำสั่งซื้อขาย",
                     ])
                     queue.put_nowait({"kind": "text", "text": help_text})
+                elif command == "/balance":
+                    try:
+                        report = await asyncio.to_thread(bitget_real_balance_text, paper)
+                    except Exception as exc:
+                        logger.warning("[BITGET BALANCE] lookup failed: %s", type(exc).__name__)
+                        report = "⚠️ Bitget REAL BALANCE unavailable — API read failed. ไม่สามารถยืนยันยอดเงินจริงได้ กรุณาตรวจสอบ API หรือการเชื่อมต่อ (ไม่ใช่ยอด 0 USDT)"
+                    queue.put_nowait({"kind": "text", "text": report})
                 elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
@@ -1101,7 +1204,7 @@ async def main() -> None:
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
             "R:R: Gross validates SL/TP structure; Net R includes actual exchange fees when fill data is complete.\n"
-            "Commands: /help · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
+            "Commands: /help · /balance · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
     # First live reconciliation before any scanner is allowed to open a trade.
