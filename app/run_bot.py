@@ -619,7 +619,7 @@ def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None 
     return "\n".join(lines)
 
 
-def format_bitget_rebalance(balance: dict, sub_response, funding_response, paper: bool) -> str:
+def format_bitget_rebalance(balance: dict, sub_response, spot_response, paper: bool) -> str:
     """Read-only treasury budget review. Never treats floating PnL as profit or moves funds."""
     from decimal import Decimal, InvalidOperation
 
@@ -652,25 +652,43 @@ def format_bitget_rebalance(balance: dict, sub_response, funding_response, paper
         return value
 
     target, low, high = Decimal(200), Decimal(180), Decimal(220)
-    main_target, reserve_target, reserve_floor = Decimal(400), Decimal(200), Decimal(100)
+    main_target, reserve_target, reserve_floor = Decimal(200), Decimal(150), Decimal(100)
     info = balance.get("info")
     data = info.get("data", info) if isinstance(info, dict) else info
     main = unique_asset(data if isinstance(data, list) else [data], "marginCoin")
     main_equity = num(main.get("accountEquity"), main.get("equity"), main.get("usdtEquity"))
-    reserve = num(unique_asset(rows(funding_response), "coin").get("available"))
+    spot_usdt = unique_asset(rows(spot_response), "coin")
+    reserve = num(spot_usdt.get("available"))
+    main_available = num(main.get("available"))
+    reserve_gap = max(Decimal(0), reserve_target - reserve) if reserve is not None and reserve >= 0 else None
     budget = max(Decimal(0), reserve - reserve_floor) if reserve is not None and reserve >= 0 else None
     lines = [
-        "⚖️ ADAPTIVE TREASURY — REBALANCE REVIEW",
+        "⚖️ ADAPTIVE TREASURY V1.1 — REBALANCE REVIEW",
         "READ-ONLY · no transfers or trading changes",
         f"Bot mode: {'PAPER' if paper else 'LIVE'}",
-        "Sub target: 200 | Low alert: 180 | Excess review: 220 USDT",
-        "Main Futures target: 400 | Funding reserve target: 200 | Reserve floor: 100 USDT",
+        "All three Futures accounts: 200 each | Low alert: 180 | Excess review: 220 USDT",
+        "Main Spot reserve target: 150 | Reserve floor: 100 USDT",
+        "Planned total capital: 750 USDT",
         "",
-        f"Main Futures equity: {money(main_equity)} / 400",
-        f"Main Funding available: {money(reserve)} / 200",
-        f"Funding above reserve floor: {money(budget)}",
-        "Funding above floor is not an approved transfer amount.",
+        f"Main Futures equity: {money(main_equity)} / 200",
+        f"Main Futures available: {money(main_available)}",
+        f"Main Spot available: {money(reserve)} / 150",
+        f"Spot reserve gap to target: {money(reserve_gap)}",
+        f"Spot above reserve floor: {money(budget)}",
+        "Spot above floor is not an approved transfer amount.",
     ]
+    main_gap = None
+    if main_equity is None:
+        lines.append("MAIN CAPITAL UNAVAILABLE — manual review.")
+    elif main_equity <= low:
+        main_gap = main_target - main_equity
+        lines.append(f"MAIN LOW CAPITAL — gap to target: {money(main_gap)}")
+    else:
+        main_gap = Decimal(0)
+        if main_equity >= high:
+            lines.append(f"MAIN CAPITAL EXCESS vs target: {money(main_equity-main_target)}; manual review.")
+        else:
+            lines.append("MAIN WITHIN REVIEW BAND")
     accounts = rows(sub_response)
     if accounts is None:
         lines += ["", "Sub-account API unavailable — no consolidated plan."]
@@ -723,8 +741,13 @@ def format_bitget_rebalance(balance: dict, sub_response, funding_response, paper
     if valid and len(seen) == 2:
         total_gap = sum(gaps, Decimal(0))
         lines.append(f"Total capital gap (low accounts): {money(total_gap)}")
-        if budget is not None:
-            lines.append(f"Unfunded gap after theoretical reserve headroom: {money(max(Decimal(0), total_gap - budget))}")
+        if main_gap is not None:
+            combined_gap = main_gap + total_gap
+            lines.append(f"All Futures capital gap (low accounts): {money(combined_gap)}")
+            if budget is not None:
+                lines.append(f"Unfunded Futures gap after theoretical spot headroom: {money(max(Decimal(0), combined_gap - budget))}")
+        else:
+            lines.append("All Futures capital gap: N/A")
     else:
         lines.append("Incomplete or unexpected account set; consolidated gap N/A.")
     lines += ["Manual review only. Verify live positions, realized PnL and transfer limits in Bitget.",
@@ -758,11 +781,11 @@ def bitget_real_balance_text(paper: bool, rebalance: bool = False) -> str:
             subs = None
         if rebalance:
             try:
-                funding = exchange.privateSpotGetV2AccountFundingAssets({"coin": "USDT"})
+                spot = exchange.privateSpotGetV2SpotAccountAssets({"coin": "USDT"})
             except Exception as exc:
-                logger.warning("[BITGET TREASURY] funding read failed: %s", type(exc).__name__)
-                funding = None
-            report = format_bitget_rebalance(main_balance, subs, funding, paper)
+                logger.warning("[BITGET TREASURY] spot read failed: %s", type(exc).__name__)
+                spot = None
+            report = format_bitget_rebalance(main_balance, subs, spot, paper)
         else:
             report = format_bitget_balance(main_balance, paper, subs)
         logger.info("[BITGET BALANCE] read-only report formatted successfully")
@@ -801,12 +824,12 @@ def bitget_readonly_account_diagnostic() -> None:
                 totals = [line for line in report.splitlines() if line.startswith(("Total Equity", "Total Available"))]
                 logger.info("[BITGET BALANCE] startup sub-account report count=%s totals=%s", count, "; ".join(totals))
                 try:
-                    funding = exchange.privateSpotGetV2AccountFundingAssets({"coin": "USDT"})
+                    spot = exchange.privateSpotGetV2SpotAccountAssets({"coin": "USDT"})
                 except Exception as exc:
-                    logger.warning("[BITGET TREASURY] startup funding read failed: %s", type(exc).__name__)
-                    funding = None
-                treasury = format_bitget_rebalance(balance, subs, funding, True)
-                summary = [line for line in treasury.splitlines() if line.startswith(("Main Funding available:", "Total capital gap", "Unfunded gap"))]
+                    logger.warning("[BITGET TREASURY] startup spot read failed: %s", type(exc).__name__)
+                    spot = None
+                treasury = format_bitget_rebalance(balance, subs, spot, True)
+                summary = [line for line in treasury.splitlines() if line.startswith(("Main Spot available:", "Main Futures equity:", "Total capital gap", "All Futures capital gap", "Unfunded Futures gap"))]
                 logger.info("[BITGET TREASURY] startup review formatted: %s", "; ".join(summary))
             except Exception as exc:
                 logger.warning("[BITGET BALANCE] startup formatter check failed: %s", type(exc).__name__)
@@ -1194,7 +1217,7 @@ async def main() -> None:
                         "",
                         "📊 PERFORMANCE & STATUS",
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
-                        "/rebalance — ตรวจสอบทุนเป้าหมาย 200 USDT ต่อ Sub-account และเงินสำรอง (ไม่โอนเงินจริง)",
+                        "/rebalance — ตรวจสอบทุนเป้าหมายทุกบัญชี Futures 200 USDT และ Main Spot Reserve 150 USDT (ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
