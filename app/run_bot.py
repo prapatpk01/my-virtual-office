@@ -619,7 +619,121 @@ def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None 
     return "\n".join(lines)
 
 
-def bitget_real_balance_text(paper: bool) -> str:
+def format_bitget_rebalance(balance: dict, sub_response, funding_response, paper: bool) -> str:
+    """Read-only treasury budget review. Never treats floating PnL as profit or moves funds."""
+    from decimal import Decimal, InvalidOperation
+
+    def num(*items):
+        for item in items:
+            try:
+                value = Decimal(str(item))
+                if value.is_finite():
+                    return value
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+        return None
+
+    def money(value):
+        return "N/A" if value is None else f"{value:,.2f} USDT"
+
+    def rows(response):
+        return response["data"] if isinstance(response, dict) and str(response.get("code")) == "00000" and isinstance(response.get("data"), list) else None
+
+    def unique_asset(items, field):
+        matches = [r for r in items if isinstance(r, dict) and str(r.get(field, "")).upper() == "USDT"] if isinstance(items, list) else []
+        return matches[0] if len(matches) == 1 else {}
+
+    def pnl(item):
+        value = num(item.get("unrealizedPL"), item.get("unrealizedPnl"))
+        if value is None:
+            cross, isolated = num(item.get("crossedUnrealizedPL")), num(item.get("isolatedUnrealizedPL"))
+            if cross is not None and isolated is not None:
+                value = cross + isolated
+        return value
+
+    target, low, high = Decimal(200), Decimal(180), Decimal(220)
+    main_target, reserve_target, reserve_floor = Decimal(400), Decimal(200), Decimal(100)
+    info = balance.get("info")
+    data = info.get("data", info) if isinstance(info, dict) else info
+    main = unique_asset(data if isinstance(data, list) else [data], "marginCoin")
+    main_equity = num(main.get("accountEquity"), main.get("equity"), main.get("usdtEquity"))
+    reserve = num(unique_asset(rows(funding_response), "coin").get("available"))
+    budget = max(Decimal(0), reserve - reserve_floor) if reserve is not None and reserve >= 0 else None
+    lines = [
+        "⚖️ ADAPTIVE TREASURY — REBALANCE REVIEW",
+        "READ-ONLY · no transfers or trading changes",
+        f"Bot mode: {'PAPER' if paper else 'LIVE'}",
+        "Sub target: 200 | Low alert: 180 | Excess review: 220 USDT",
+        "Main Futures target: 400 | Funding reserve target: 200 | Reserve floor: 100 USDT",
+        "",
+        f"Main Futures equity: {money(main_equity)} / 400",
+        f"Main Funding available: {money(reserve)} / 200",
+        f"Funding above reserve floor: {money(budget)}",
+        "Funding above floor is not an approved transfer amount.",
+    ]
+    accounts = rows(sub_response)
+    if accounts is None:
+        lines += ["", "Sub-account API unavailable — no consolidated plan."]
+        return "\n".join(lines)
+    seen = set()
+    gaps = []
+    valid = True
+    for account in accounts:
+        if not isinstance(account, dict):
+            valid = False
+            continue
+        uid = str(account.get("userId") or "")
+        if not uid.isdigit() or uid in seen:
+            valid = False
+            continue
+        seen.add(uid)
+        item = unique_asset(account.get("assetList"), "marginCoin")
+        equity = num(item.get("accountEquity"), item.get("equity"), item.get("usdtEquity"))
+        available = num(item.get("available"))
+        transferable = num(item.get("maxTransferOut"))
+        unrealized = pnl(item)
+        locked = num(item.get("locked"))
+        cross = num(item.get("crossedMargin"))
+        isolated = num(item.get("isolatedMargin"))
+        # Missing fields are not evidence of a flat account.
+        flat_indicators = all(v == 0 for v in (unrealized, locked, cross, isolated))
+        lines += ["", f"UID {uid}", f"Equity: {money(equity)} | Available: {money(available)}",
+                  f"Unrealized PnL: {money(unrealized)} | Max transfer-out: {money(transferable)}"]
+        if equity is None:
+            valid = False
+            lines.append("UNAVAILABLE — review account manually.")
+        elif equity <= low:
+            gap = target - equity
+            gaps.append(gap)
+            lines.append(f"LOW CAPITAL — gap to target: {money(gap)}")
+            lines.append("Review loss history and margin risk first; no automatic top-up.")
+            if not flat_indicators:
+                lines.append("Open exposure or incomplete margin data — no transfer proposal.")
+        elif equity >= high:
+            excess = equity - target
+            lines.append(f"CAPITAL EXCESS vs target: {money(excess)}")
+            if flat_indicators and available is not None and transferable is not None:
+                cap = max(Decimal(0), min(excess, available, transferable))
+                lines.append(f"Review ceiling only: {money(cap)}; realized profit and ownership not verified.")
+            else:
+                lines.append("Open exposure or incomplete margin data — no withdrawal proposal.")
+        else:
+            lines.append("WITHIN REVIEW BAND")
+    lines += ["", f"Sub-accounts returned: {len(seen)}"]
+    if valid and len(seen) == 2:
+        total_gap = sum(gaps, Decimal(0))
+        lines.append(f"Total capital gap (low accounts): {money(total_gap)}")
+        if budget is not None:
+            lines.append(f"Unfunded gap after theoretical reserve headroom: {money(max(Decimal(0), total_gap - budget))}")
+    else:
+        lines.append("Incomplete or unexpected account set; consolidated gap N/A.")
+    lines += ["Manual review only. Verify live positions, realized PnL and transfer limits in Bitget.",
+              "Risk/trading settings unchanged.",
+              f"Updated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC"]
+    return "\n".join(lines)
+
+
+def bitget_real_balance_text(paper: bool, rebalance: bool = False) -> str:
     """Independent real-account client: no order, transfer or account-setting calls."""
     if os.getenv("EXCHANGE", "bitget").strip().lower() != "bitget":
         raise RuntimeError("Bitget is not the configured exchange")
@@ -642,7 +756,15 @@ def bitget_real_balance_text(paper: bool) -> str:
         except Exception as exc:
             logger.warning("[BITGET BALANCE] sub-account read failed: %s", type(exc).__name__)
             subs = None
-        report = format_bitget_balance(main_balance, paper, subs)
+        if rebalance:
+            try:
+                funding = exchange.privateSpotGetV2AccountFundingAssets({"coin": "USDT"})
+            except Exception as exc:
+                logger.warning("[BITGET TREASURY] funding read failed: %s", type(exc).__name__)
+                funding = None
+            report = format_bitget_rebalance(main_balance, subs, funding, paper)
+        else:
+            report = format_bitget_balance(main_balance, paper, subs)
         logger.info("[BITGET BALANCE] read-only report formatted successfully")
         return report
     finally:
@@ -678,6 +800,14 @@ def bitget_readonly_account_diagnostic() -> None:
                 count = len(subs["data"]) if isinstance(subs, dict) and str(subs.get("code")) == "00000" and isinstance(subs.get("data"), list) else None
                 totals = [line for line in report.splitlines() if line.startswith(("Total Equity", "Total Available"))]
                 logger.info("[BITGET BALANCE] startup sub-account report count=%s totals=%s", count, "; ".join(totals))
+                try:
+                    funding = exchange.privateSpotGetV2AccountFundingAssets({"coin": "USDT"})
+                except Exception as exc:
+                    logger.warning("[BITGET TREASURY] startup funding read failed: %s", type(exc).__name__)
+                    funding = None
+                treasury = format_bitget_rebalance(balance, subs, funding, True)
+                summary = [line for line in treasury.splitlines() if line.startswith(("Main Funding available:", "Total capital gap", "Unfunded gap"))]
+                logger.info("[BITGET TREASURY] startup review formatted: %s", "; ".join(summary))
             except Exception as exc:
                 logger.warning("[BITGET BALANCE] startup formatter check failed: %s", type(exc).__name__)
         usdt = balance.get("USDT") or {}
@@ -1064,6 +1194,7 @@ async def main() -> None:
                         "",
                         "📊 PERFORMANCE & STATUS",
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
+                        "/rebalance — ตรวจสอบทุนเป้าหมาย 200 USDT ต่อ Sub-account และเงินสำรอง (ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
@@ -1080,9 +1211,9 @@ async def main() -> None:
                         "คำสั่งรายงานเป็นการอ่านข้อมูล ไม่เปลี่ยน Logic หรือคำสั่งซื้อขาย",
                     ])
                     queue.put_nowait({"kind": "text", "text": help_text})
-                elif command == "/balance":
+                elif command in {"/balance", "/rebalance"}:
                     try:
-                        report = await asyncio.to_thread(bitget_real_balance_text, paper)
+                        report = await asyncio.to_thread(bitget_real_balance_text, paper, command == "/rebalance")
                     except Exception as exc:
                         logger.warning("[BITGET BALANCE] lookup failed: %s", type(exc).__name__)
                         report = "⚠️ Bitget REAL BALANCE unavailable — API read failed. ไม่สามารถยืนยันยอดเงินจริงได้ กรุณาตรวจสอบ API หรือการเชื่อมต่อ (ไม่ใช่ยอด 0 USDT)"
@@ -1263,7 +1394,7 @@ async def main() -> None:
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
             "R:R: Gross validates SL/TP structure; Net R includes actual exchange fees when fill data is complete.\n"
-            "Commands: /help · /balance · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
+            "Commands: /help · /balance · /rebalance · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
     # First live reconciliation before any scanner is allowed to open a trade.
