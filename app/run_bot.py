@@ -712,8 +712,101 @@ async def _storage_retention_monitor(bot, telegram):
             pass
 
 
+async def bitget_readonly_account_diagnostic(config: dict) -> str:
+    """Check the real Bitget account once, independently of paper execution.
+
+    Based on Adaptive Trading's separate authenticated-account diagnostic.
+    Only the Classic V2 private GET account-list endpoint is called. Never
+    set leverage/margin/position mode, create/cancel orders, or modify paper
+    balance or journal; missing keys or an API failure do not stop paper scans.
+    """
+    if config.get("exchange") != "bitget":
+        return "SKIPPED"
+    if not _env_bool("BITGET_READONLY_DIAGNOSTIC", True):
+        return "SKIPPED"
+    if (
+        not config.get("paper")
+        or config.get("bitget_allow_live")
+        or config.get("bitget_demo")
+        or _env_bool("BITGET_LIVE_ARMED", False)
+        or _env_bool("BITGET_DEMO", False)
+        or os.getenv("TRADING_MODE", "").strip().lower() == "live"
+    ):
+        logger.info("[BITGET READ-ONLY] AUTH=NOT_TESTED reason=requires_paper_real_account_unarmed")
+        return "BLOCKED"
+
+    credentials = {
+        "BITGET_API_KEY": str(config.get("api_key") or "").strip(),
+        "BITGET_API_SECRET": str(config.get("api_secret") or "").strip(),
+        "BITGET_API_PASSPHRASE": str(config.get("api_passphrase") or "").strip(),
+    }
+    missing = [name for name, value in credentials.items() if not value]
+    if missing:
+        logger.info("[BITGET READ-ONLY] AUTH=NOT_TESTED missing=%s", ",".join(missing))
+        return "MISSING"
+
+    from decimal import Decimal, InvalidOperation
+    import ccxt.async_support as ccxt
+
+    def amount(value):
+        # Preserve a true zero; never report zero for missing/invalid fields.
+        try:
+            number = Decimal(str(value))
+            return str(number) if number.is_finite() else "unavailable"
+        except (InvalidOperation, ValueError, TypeError):
+            return "unavailable"
+
+    account = None
+    try:
+        # Separate session: production endpoint, no sandbox/paptrading header,
+        # no trading connector setup, no access to the strategy's paper state.
+        account = ccxt.bitget({
+            "apiKey": credentials["BITGET_API_KEY"],
+            "secret": credentials["BITGET_API_SECRET"],
+            "password": credentials["BITGET_API_PASSPHRASE"],
+            "enableRateLimit": True,
+            "timeout": 15000,
+            "options": {"defaultType": "swap", "defaultSubType": "linear"},
+        })
+        response = await account.request(
+            "v2/mix/account/accounts", "privateMix", "GET",
+            {"productType": "USDT-FUTURES"},
+        )
+        if (
+            not isinstance(response, dict)
+            or str(response.get("code")) != "00000"
+            or not isinstance(response.get("data"), list)
+        ):
+            logger.warning("[BITGET READ-ONLY] AUTH=FAILED reason=unexpected_account_response")
+            return "FAILED"
+        usdt = next(
+            (row for row in response["data"] if isinstance(row, dict)
+             and str(row.get("marginCoin", "")).upper() == "USDT"),
+            None,
+        )
+        if usdt is None:
+            logger.info("[BITGET READ-ONLY] AUTH=SUCCESS account=REAL productType=USDT-FUTURES USDT_account=NOT_RETURNED")
+        else:
+            logger.info(
+                "[BITGET READ-ONLY] AUTH=SUCCESS account=REAL productType=USDT-FUTURES available=%s equity=%s",
+                amount(usdt.get("available")), amount(usdt.get("accountEquity")),
+            )
+        return "SUCCESS"
+    except Exception as exc:
+        # Do not log raw HTTP/CCXT errors, headers, bodies or credentials.
+        logger.warning("[BITGET READ-ONLY] AUTH=FAILED type=%s", type(exc).__name__)
+        return "FAILED"
+    finally:
+        if account is not None:
+            try:
+                await account.close()
+            except Exception:
+                logger.warning("[BITGET READ-ONLY] diagnostic session close failed")
+
+
 async def main():
     config = build_config()
+    await bitget_readonly_account_diagnostic(config)
     if config.get("strategy_mode") == "trend_confirm":
         old_tf = os.environ.get("CANDLE_TF", "15m")
         if old_tf != "15m":
