@@ -359,7 +359,7 @@ class SignalState:
         self._save()
 
     def record_paper_partial(self, symbol: str, exit_price: float,
-                             close_frac: float, strategy: str = "", *, filled_amount=None, reason="") -> dict | None:
+                             close_frac: float, strategy: str = "", *, filled_amount=None, reason="", new_sl=None) -> dict | None:
         """Book a partial close (e.g. TP1 taking 50%) into the paper account.
         Returns {pnl_usd, pnl_pct, balance_after} for the notifier, or None if
         no paper position is tracked (e.g. reconciled/legacy positions)."""
@@ -380,10 +380,11 @@ class SignalState:
         base  = self._paper_balance
         self._paper_balance += pnl
         pp["realized"] += pnl
-        if pp.get("ledger_version") == 2:
-            pp["partial_count"] += 1
-            pp["fees"] += fees
-            pp["tp1_hit"] = pp["tp1_hit"] or "tp1" in reason.lower() or (pp["partial_count"] == 1 and bool(pp.get("tp1")))
+        pp["partial_count"] = int(pp.get("partial_count") or 0) + 1
+        pp["fees"] = float(pp.get("fees") or 0) + fees
+        pp["tp1_hit"] = bool(pp.get("tp1_hit")) or "tp1" in reason.lower()
+        if new_sl is not None:
+            pp["sl"] = float(new_sl)
         pp["amount"]   -= amt
         self._save()
         return {
@@ -391,6 +392,12 @@ class SignalState:
             "pnl_pct": round((pnl / base * 100) if base else 0.0, 2),
             "balance_after": round(self._paper_balance, 2),
         }
+
+    def persist_paper_stop(self, symbol, strategy, new_sl):
+        pp = self._paper_positions.get(self._paper_key(symbol, strategy))
+        if pp and pp.get("paper_mode") and new_sl is not None:
+            pp["sl"] = float(new_sl)
+            self._save()
 
     def record_outcome(self, symbol: str, side: str, entry: float,
                        exit_price: float, sl, tp, reason: str, strategy: str = "",
@@ -464,7 +471,8 @@ class SignalState:
             "paper_mode": mode,
             "ledger_version": pp.get("ledger_version", 1) if pp else 0,
             "module": pp.get("module", "UNKNOWN") if pp else "UNKNOWN",
-            "tp1_hit": pp.get("tp1_hit") if pp and pp.get("ledger_version") == 2 else None,
+            "tp1_hit": pp.get("tp1_hit") if pp else None,
+            "tp1": pp.get("tp1") if pp else None,
             "partial_realized": pp.get("realized", 0.0) if pp else None,
             "fees": pp.get("fees", 0.0) + fees if pp and pp.get("ledger_version") == 2 else None,
             "ts":           int(time.time() * 1000),

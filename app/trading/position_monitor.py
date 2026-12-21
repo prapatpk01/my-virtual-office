@@ -117,6 +117,15 @@ class PositionMonitor:
         self._tp1_seen.discard(key)
         self._event("ENTRY", {"symbol": symbol, "strategy": strategy, "side": side, "entry": _num(entry), "amount": _num(amount), "sl": _num(stop_loss, None), "tp1": _num(tp1, None), "tp2": _num(tp2, None), "setup": setup, "module": module, "confidence": _num(confidence, None), "mode": "PAPER" if paper else "LIVE"})
 
+    def restore(self, symbol, strategy, saved):
+        """Restore metadata without emitting a second ENTRY or TP1 event."""
+        key = self._key(symbol, strategy)
+        self._entry_meta[key] = {"tp1": _num(saved.get("tp1"), None),
+                                 "tp2": _num(saved.get("tp"), None),
+                                 "module": saved.get("module")}
+        if saved.get("tp1_hit"):
+            self._tp1_seen.add(key)
+
     def _health(self, side, strategy_inst, mark, entry, sl):
         analysis = getattr(strategy_inst, "_latest_analysis", {}) or {}
         h1 = analysis.get("htf_1h", {}) if isinstance(analysis, dict) else {}
@@ -175,3 +184,4 @@ class PositionMonitor:
         self._tp1_seen.discard(key)
         self._entry_meta.pop(key, None)
         self._last_health.pop(key, None)
+

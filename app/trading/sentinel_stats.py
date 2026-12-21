@@ -1,6 +1,6 @@
 """Read-only PAPER reporting, using one closed-round-trip ledger.
 
-Legacy ledger amounts and outcomes are preserved, never reconstructed.
+Unaudited legacy values are explicitly identified; audited repair retains originals.
 All performance sections use the same time window and signed net PnL.
 """
 import asyncio
@@ -59,6 +59,15 @@ def symbol_name(row):
     return str(row.get("symbol") or "UNKNOWN").split("/")[0].split("-")[0].upper()
 
 
+MODULES = ("TREND", "RANGE", "BREAKOUT", "SMC_ICT")
+
+def module_name(row):
+    for value in (row.get("module"), row.get("setup_engine"), (row.get("engine_context") or {}).get("setup_engine")):
+        if value in MODULES:
+            return value
+    return "UNKNOWN"
+
+
 def exit_kind(row):
     reason = str(row.get("reason") or "").lower()
     if "reconcile" in reason or "exchange_sl_tp" in reason:
@@ -70,9 +79,13 @@ def exit_kind(row):
     if any(x in reason for x in ("break_even", "break-even", "be+", "locked", "trail")):
         return "locked_sl"
     if any(x in reason for x in ("stop_loss", "stop loss", "hard_sl")):
+        entry, sl = number(row.get("entry")), number(row.get("sl"))
+        if row.get("tp1_hit") is True and entry is not None and sl is not None:
+            if (row.get("side") in ("long","buy") and sl >= entry) or (row.get("side") in ("short","sell") and sl <= entry):
+                return "locked_sl"
         return "sl"
     if any(x in reason for x in ("take_profit", "take profit", "hard_tp")):
-        return "target"
+        return "tp2" if row.get("tp1_hit") is True and row.get("tp") is not None else "target"
     return "other"
 
 
@@ -88,7 +101,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
         by_strategy=group(rows, lambda r: str(r.get("strategy") or "UNKNOWN")),
-        by_module=group(rows, lambda r: str(r.get("module") or "UNKNOWN")),
+        by_module={**{m:metrics([]) for m in MODULES}, **group(rows,module_name)},
         per_symbol=group(rows, symbol_name), last5=list(reversed(rows[-5:])),
         signals_fired=len(signals), legacy=sum(r.get("ledger_version") != 2 for r in rows),
         tp1=sum(r.get("tp1_hit") is True for r in rows),
@@ -143,7 +156,7 @@ async def build_paper_snapshot(bot):
                               tp1=pp.get("tp1") if pp else None,
                               tp1_hit=pp.get("tp1_hit") if pp and not legacy else None,
                               tp2=p.get("take_profit"), legacy=legacy,
-                              module=pp.get("module","UNKNOWN") if pp else "UNKNOWN",
+                              module=module_name(pp) if pp else "UNKNOWN",
                               ts=pp.get("ts") if pp else None))
     def complete_sum(key):
         return sum(p[key] for p in positions) if all(p[key] is not None for p in positions) else None

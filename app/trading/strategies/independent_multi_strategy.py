@@ -32,6 +32,16 @@ def _ohlc(candles):
     )
 
 
+def _bar_start_ms(candle):
+    ts = int(candle.timestamp)
+    return ts * 1000 if 1_000_000_000 <= ts < 100_000_000_000 else ts
+
+
+def _after_closed_15m(c5, c15_bar):
+    end = _bar_start_ms(c15_bar) + 900_000
+    return [i for i, c in enumerate(c5) if _bar_start_ms(c) >= end]
+
+
 class _Module:
     name = "BASE"
     weight_env = "MS_WEIGHT_BASE"
@@ -43,9 +53,10 @@ class _Module:
     def evaluate(self, ctx):
         raise NotImplementedError
 
-    def candidate(self, ctx, direction, confidence, setup, trigger, rr, evidence, stop=None):
+    def candidate(self, ctx, direction, confidence, setup, trigger, rr, evidence, stop=None, risk_atr=None):
         c5, price, atr5 = ctx["c5"], ctx["price"], ctx["atr5"]
         if len(c5) < 12 or atr5 <= 0:
+            self.last_diagnostic = "REJECTED_INVALID_RISK_INPUT"
             return None
         op, hi, lo, cl, vol = _ohlc(c5)
         explicit_structure_stop = stop is not None
@@ -58,15 +69,20 @@ class _Module:
         # Preserve explicit structural invalidation levels. Never pull a
         # structure stop closer merely to fit the generic ATR envelope.
         min_risk = max(0.90 * atr5, 0.0040 * price)
-        max_risk = 2.20 * atr5
+        max_risk = 2.20 * (risk_atr if risk_atr is not None else atr5)
+        # A 15m range invalidation is measured in 15m volatility, not 5m.
+        # Bound this exception to a 1% stop; other modules keep the existing envelope.
+        if risk_atr is not None:
+            max_risk = min(max_risk, 0.01 * price)
         if min_risk > max_risk or risk <= 0:
+            self.last_diagnostic = f"RISK_ENVELOPE_EMPTY min={min_risk:.6g} max={max_risk:.6g}"
             return None
-        if direction == "long" and stop >= price:
-            return None
-        if direction == "short" and stop <= price:
+        if (direction == "long" and stop >= price) or (direction == "short" and stop <= price):
+            self.last_diagnostic = "RISK_STOP_WRONG_SIDE"
             return None
         if risk < min_risk or risk > max_risk:
             if explicit_structure_stop:
+                self.last_diagnostic = f"STRUCTURE_STOP_OUTSIDE_ENVELOPE risk={risk:.6g} min={min_risk:.6g} max={max_risk:.6g}"
                 return None
             risk = min(max(risk, min_risk), max_risk)
             stop = price - risk if direction == "long" else price + risk
@@ -237,113 +253,86 @@ class RangeStrategyModule(_Module):
     name, weight_env, default_weight = "RANGE", "MS_WEIGHT_RANGE", 0.9
 
     def evaluate(self, ctx):
+        self.last_diagnostic = "INSUFFICIENT_CLOSED_CANDLES"
         c15, c5, h1 = ctx["c15"], ctx["c5"], ctx["h1"]
         if len(c15) < 40 or len(c5) < 30 or len(h1) < 30:
             return None
-        op15, hi15, lo15, cl15, _ = _ohlc(c15)
-        op, hi, lo, cl, vol = _ohlc(c5)
+        _, hi15, lo15, cl15, _ = _ohlc(c15)
+        op, hi, lo, cl, _ = _ohlc(c5)
         hclose = _ohlc(h1)[3]
         atr15, atr5 = ctx["atr15"], ctx["atr5"]
         if atr15 <= 0 or atr5 <= 0:
+            self.last_diagnostic = "INVALID_ATR"
             return None
-
-        # Define the range from completed 15m bars, excluding the active bar.
-        # Exclude the most recent sweep-detection bars from the range boundary,
-        # otherwise a sweep below/above the boundary is mathematically impossible.
         top, bottom = max(hi15[-37:-5]), min(lo15[-37:-5])
         width = top - bottom
         width_atr = width / atr15
         if width <= 0 or not (2.0 <= width_atr <= 7.0):
+            self.last_diagnostic = f"RANGE_WIDTH_OUTSIDE_2_7_ATR width={width_atr:.2f}"
             return None
         location = (ctx["price"] - bottom) / width
         if not (0.0 <= location <= 1.0):
+            self.last_diagnostic = "PRICE_OUTSIDE_RANGE"
             return None
-
-        # Do not fade a strong 1H directional market. A mild/neutral bias is
-        # permitted only when the oscillator is no longer accelerating away.
+        if 0.30 < location < 0.70:
+            self.last_diagnostic = f"WAIT_RANGE_EDGE location={location:.2f}"
+            return None
         e8, e13 = self_ema(hclose, 8), self_ema(hclose, 13)
         rsi = self_rsi(hclose, 14)
         rsi_ma = self_sma(rsi, 7)
         if not all(np.isfinite(x) for x in (e8[-1], e13[-1], rsi[-1], rsi_ma[-1])):
+            self.last_diagnostic = "INVALID_1H_INDICATORS"
             return None
-        h1_bull = e8[-1] > e13[-1]
-        h1_bear = e8[-1] < e13[-1]
-        long_htf_ok = not (h1_bear and rsi[-1] < 46 and rsi[-1] < rsi_ma[-1])
-        short_htf_ok = not (h1_bull and rsi[-1] > 54 and rsi[-1] > rsi_ma[-1])
-
-        # Require a recent 15m liquidity raid and a confirmed close back inside
-        # the range, followed by a 15m change-of-character through local structure.
-        sweep_lookback = 4
-        long_sweep = any(
-            lo15[i] < bottom and cl15[i] > bottom
-            for i in range(max(1, len(c15) - sweep_lookback), len(c15))
-        )
-        short_sweep = any(
-            hi15[i] > top and cl15[i] < top
-            for i in range(max(1, len(c15) - sweep_lookback), len(c15))
-        )
-        m15_choch_long = cl15[-1] > max(hi15[-5:-1])
-        m15_choch_short = cl15[-1] < min(lo15[-5:-1])
-
-        # 5m confirmation: micro-BOS must occur after the raid, then the latest
-        # closed candle must retest/reclaim the broken level with rejection.
-        micro_high = max(hi[-5:-1])
-        micro_low = min(lo[-5:-1])
-        bull_bos = cl[-2] > max(hi[-6:-2]) or cl[-1] > micro_high
-        bear_bos = cl[-2] < min(lo[-6:-2]) or cl[-1] < micro_low
-        bull_retest = (
-            lo[-1] <= micro_high + 0.12 * atr5
-            and cl[-1] > micro_high and cl[-1] > op[-1]
-            and cl[-1] >= lo[-1] + 0.60 * max(hi[-1] - lo[-1], 1e-12)
-        )
-        bear_retest = (
-            hi[-1] >= micro_low - 0.12 * atr5
-            and cl[-1] < micro_low and cl[-1] < op[-1]
-            and cl[-1] <= lo[-1] + 0.40 * max(hi[-1] - lo[-1], 1e-12)
-        )
-
-        long_ok = (
-            location <= 0.30 and long_htf_ok and long_sweep
-            and m15_choch_long and bull_bos and bull_retest
-        )
-        short_ok = (
-            location >= 0.70 and short_htf_ok and short_sweep
-            and m15_choch_short and bear_bos and bear_retest
-        )
-        if long_ok:
-            conf = 0.78 + (0.04 if h1_bull else 0.0)
-            return self.candidate(
-                ctx, "long", conf, "RANGE_LOW_SWEEP_CHOCH_RETEST",
-                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 2.0,
-                {
-                    "range_width_atr": round(width_atr, 2),
-                    "location": round(location, 3),
-                    "15m_sweep": "sell_side_reclaimed",
-                    "15m_choch": "bullish",
-                    "5m_micro_bos": "confirmed",
-                    "5m_retest": "reclaimed",
-                    "1h_bias": "BULLISH" if h1_bull else "BEARISH" if h1_bear else "FLAT",
-                    "1h_rsi": round(float(rsi[-1]), 2),
-                },
-                stop=bottom - 0.15 * atr15,
-            )
-        if short_ok:
-            conf = 0.78 + (0.04 if h1_bear else 0.0)
-            return self.candidate(
-                ctx, "short", conf, "RANGE_HIGH_SWEEP_CHOCH_RETEST",
-                "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 2.0,
-                {
-                    "range_width_atr": round(width_atr, 2),
-                    "location": round(location, 3),
-                    "15m_sweep": "buy_side_reclaimed",
-                    "15m_choch": "bearish",
-                    "5m_micro_bos": "confirmed",
-                    "5m_retest": "rejected",
-                    "1h_bias": "BULLISH" if h1_bull else "BEARISH" if h1_bear else "FLAT",
-                    "1h_rsi": round(float(rsi[-1]), 2),
-                },
-                stop=top + 0.15 * atr15,
-            )
+        direction = "long" if location <= 0.30 else "short"
+        long = direction == "long"
+        h1_bull, h1_bear = e8[-1] > e13[-1], e8[-1] < e13[-1]
+        if (long and h1_bear and rsi[-1] < 46 and rsi[-1] < rsi_ma[-1]) or (
+                not long and h1_bull and rsi[-1] > 54 and rsi[-1] > rsi_ma[-1]):
+            self.last_diagnostic = "REJECTED_STRONG_OPPOSING_1H"
+            return None
+        # Freeze the pre-raid structure, then find a later closed CHOCH.
+        raids = [i for i in range(len(c15)-4, len(c15)-1)
+                 if (lo15[i] < bottom < cl15[i] if long else hi15[i] > top > cl15[i])]
+        if not raids:
+            self.last_diagnostic = "WAIT_15M_LIQUIDITY_SWEEP"
+            return None
+        self.last_diagnostic = "WAIT_15M_CHOCH_AFTER_SWEEP"
+        # Search all recent raids rather than letting the latest incomplete raid
+        # mask an earlier complete setup.
+        for raid in reversed(raids):
+            level = max(hi15[raid-3:raid]) if long else min(lo15[raid-3:raid])
+            choch = next((i for i in range(raid+1, len(c15))
+                          if (cl15[i] > level if long else cl15[i] < level)), None)
+            if choch is None:
+                continue
+            self.last_diagnostic = "WAIT_5M_BOS_AFTER_15M_CHOCH"
+            for j in reversed(_after_closed_15m(c5, c15[choch])):
+                if j < 4 or j >= len(c5)-1:
+                    continue
+                micro = max(hi[j-4:j]) if long else min(lo[j-4:j])
+                if not (cl[j] > micro if long else cl[j] < micro):
+                    continue
+                self.last_diagnostic = "WAIT_5M_RETEST_AFTER_BOS"
+                candle_range = max(hi[-1]-lo[-1], 1e-12)
+                retest = (lo[-1] <= micro + .12*atr5 and cl[-1] > micro
+                          and cl[-1] > op[-1] and cl[-1] >= lo[-1]+.60*candle_range) if long else (
+                          hi[-1] >= micro-.12*atr5 and cl[-1] < micro
+                          and cl[-1] < op[-1] and cl[-1] <= lo[-1]+.40*candle_range)
+                # No intervening invalidation through the frozen BOS level.
+                if not retest or any((cl[k] <= micro if long else cl[k] >= micro)
+                                     for k in range(j+1, len(c5)-1)):
+                    continue
+                stop = min(bottom, lo15[raid])-.15*atr15 if long else max(top, hi15[raid])+.15*atr15
+                self.last_diagnostic = f"READY_{direction.upper()}_RANGE"
+                return self.candidate(
+                    ctx, direction, .78 + .04*int(h1_bull if long else h1_bear),
+                    "RANGE_LOW_SWEEP_CHOCH_RETEST" if long else "RANGE_HIGH_SWEEP_CHOCH_RETEST",
+                    "15M_SWEEP_CHOCH_5M_MICRO_BOS_RETEST", 2.0,
+                    {"range_width_atr": round(width_atr,2), "location": round(location,3),
+                     "sweep_bar": raid, "choch_bar": choch, "micro_bos_bar": j,
+                     "micro_level": micro, "1h_rsi": round(float(rsi[-1]),2)},
+                    stop=stop, risk_atr=atr15,
+                )
         return None
 
 
@@ -405,8 +394,7 @@ class BreakoutStrategyModule(_Module):
         # completed 15m bars since the breakout. Require the retest on an
         # earlier closed 5m candle and continuation on the latest closed bar.
         bars_since = max(0, len(c15) - 1 - breakout_i)
-        segment_start = max(1, len(c5) - (bars_since + 1) * 3 - 3)
-        retest_indices = range(segment_start, len(c5) - 1)
+        retest_indices = [j for j in _after_closed_15m(c5, c15[breakout_i]) if j < len(c5)-1]
         tol = retest_buffer * atr5
         retest_i = None
         if direction == "long":
@@ -496,18 +484,13 @@ class SMCICTStrategyModule(_Module):
 
         # A single chronological setup is required: accumulation -> sweep ->
         # displacement/MSS -> flipped FVG -> first retest/rejection.
-        acc_hi, acc_lo = max(hi[-20:-8]), min(lo[-20:-8])
-        accumulation_atr = (acc_hi - acc_lo) / atr
-        if accumulation_atr > _env_float("MS_SMC_ACCUMULATION_ATR", 4.0):
-            self.last_diagnostic = "REJECTED_NO_PRE_SWEEP_ACCUMULATION"
-            return None
+        self.last_diagnostic = "WAIT_SWEEP_AFTER_ACCUMULATION"
 
-        first_sweep = max(8, len(c5) - 12)
-        last_sweep = len(c5) - 5
+        first_sweep = max(12, len(c5) - 12)
+        last_sweep = len(c5) - 3
         setups = []
         for direction in ("long", "short"):
-            sweep_i = None
-            sweep_level = None
+            sweeps = []
             for i in range(first_sweep, last_sweep):
                 left = max(0, i - 8)
                 if direction == "long":
@@ -517,89 +500,95 @@ class SMCICTStrategyModule(_Module):
                     level = max(hi[left:i]) if i > left else hi[i]
                     swept = hi[i] > level and cl[i] < level
                 if swept:
-                    sweep_i, sweep_level = i, float(level)
+                    sweeps.append(i)
 
-            if sweep_i is None:
-                continue
+            for sweep_i in reversed(sweeps):
+                accumulation_atr = (max(hi[sweep_i-12:sweep_i]) - min(lo[sweep_i-12:sweep_i])) / atr
+                if accumulation_atr > _env_float("MS_SMC_ACCUMULATION_ATR", 4.0):
+                    self.last_diagnostic = "REJECTED_NO_PRE_SWEEP_ACCUMULATION"
+                    continue
+                self.last_diagnostic = "WAIT_MSS_DISPLACEMENT_AFTER_SWEEP"
 
-            # Displacement must occur AFTER this exact sweep and must break
-            # the pre-sweep local structure (MSS), not merely coexist nearby.
-            pivot_left = max(0, sweep_i - 8)
-            pivot_right = sweep_i
-            if pivot_right <= pivot_left:
-                continue
-            mss_level = max(hi[pivot_left:pivot_right]) if direction == "long" else min(lo[pivot_left:pivot_right])
-            displacement_i = None
-            for i in range(sweep_i + 1, len(c5) - 2):
-                candle_range = max(hi[i] - lo[i], 1e-12)
-                if direction == "long":
-                    displacement = (
-                        cl[i] > op[i] and cl[i] - op[i] >= 0.60 * atr
-                        and cl[i] >= lo[i] + 0.75 * candle_range
-                        and cl[i] > mss_level
-                    )
-                else:
-                    displacement = (
-                        cl[i] < op[i] and op[i] - cl[i] >= 0.60 * atr
-                        and cl[i] <= lo[i] + 0.25 * candle_range
-                        and cl[i] < mss_level
-                    )
-                if displacement:
-                    displacement_i = i
-                    break
-            if displacement_i is None:
-                continue
-
-            # Find an opposite-direction FVG formed after the sweep and
-            # reclaimed by the displacement. This defines the iFVG zone.
-            zone = None
-            for i in range(sweep_i + 2, displacement_i):
-                if direction == "long":
-                    gap_low, gap_high = float(hi[i]), float(lo[i - 2])
-                    flipped = gap_high > gap_low and cl[displacement_i] > gap_high
-                else:
-                    gap_low, gap_high = float(hi[i - 2]), float(lo[i])
-                    flipped = gap_high > gap_low and cl[displacement_i] < gap_low
-                if flipped:
-                    zone = (gap_low, gap_high, i)
-            if zone is None:
-                continue
-
-            gap_low, gap_high, gap_i = zone
-            # Zone must be fresh: no intervening candle may have traded into
-            # it between the flip and the current (first) retest candle.
-            if displacement_i + 1 < len(c5) - 1:
-                intervening = range(displacement_i + 1, len(c5) - 1)
-                if direction == "long":
-                    stale = any(lo[j] <= gap_high and hi[j] >= gap_low for j in intervening)
-                else:
-                    stale = any(hi[j] >= gap_low and lo[j] <= gap_high for j in intervening)
-                if stale:
+                # Displacement must occur AFTER this exact sweep and must break
+                # the pre-sweep local structure (MSS), not merely coexist nearby.
+                pivot_left = max(0, sweep_i - 8)
+                pivot_right = sweep_i
+                if pivot_right <= pivot_left:
+                    continue
+                mss_level = max(hi[pivot_left:pivot_right]) if direction == "long" else min(lo[pivot_left:pivot_right])
+                displacement_i = None
+                for i in range(sweep_i + 1, len(c5) - 1):
+                    candle_range = max(hi[i] - lo[i], 1e-12)
+                    if direction == "long":
+                        displacement = (
+                            cl[i] > op[i] and cl[i] - op[i] >= 0.60 * atr
+                            and cl[i] >= lo[i] + 0.75 * candle_range
+                            and cl[i] > mss_level
+                        )
+                    else:
+                        displacement = (
+                            cl[i] < op[i] and op[i] - cl[i] >= 0.60 * atr
+                            and cl[i] <= lo[i] + 0.25 * candle_range
+                            and cl[i] < mss_level
+                        )
+                    if displacement:
+                        displacement_i = i
+                        break
+                if displacement_i is None:
                     continue
 
-            candle_range = max(hi[-1] - lo[-1], 1e-12)
-            if direction == "long":
-                retest = (
-                    lo[-1] <= gap_high + 0.12 * atr
-                    and lo[-1] >= gap_low - 0.25 * atr
-                    and cl[-1] > gap_high and cl[-1] > op[-1]
-                    and cl[-1] >= lo[-1] + 0.60 * candle_range
-                )
-            else:
-                retest = (
-                    hi[-1] >= gap_low - 0.12 * atr
-                    and hi[-1] <= gap_high + 0.25 * atr
-                    and cl[-1] < gap_low and cl[-1] < op[-1]
-                    and cl[-1] <= lo[-1] + 0.40 * candle_range
-                )
-            if retest:
-                setups.append((direction, sweep_i, displacement_i, gap_low, gap_high, gap_i, mss_level))
+                self.last_diagnostic = "WAIT_OPPOSITE_FVG_FLIP"
+                # Find an opposite-direction FVG formed after the sweep and
+                # reclaimed by the displacement. This defines the iFVG zone.
+                zone = None
+                for i in range(sweep_i, displacement_i):
+                    if direction == "long":
+                        gap_low, gap_high = float(hi[i]), float(lo[i - 2])
+                        flipped = gap_high > gap_low and cl[displacement_i] > gap_high
+                    else:
+                        gap_low, gap_high = float(hi[i - 2]), float(lo[i])
+                        flipped = gap_high > gap_low and cl[displacement_i] < gap_low
+                    if flipped:
+                        zone = (gap_low, gap_high, i)
+                if zone is None:
+                    continue
+
+                self.last_diagnostic = "WAIT_FRESH_IFVG_RETEST"
+                gap_low, gap_high, gap_i = zone
+                # Zone must be fresh: no intervening candle may have traded into
+                # it between the flip and the current (first) retest candle.
+                if displacement_i + 1 < len(c5) - 1:
+                    intervening = range(displacement_i + 1, len(c5) - 1)
+                    if direction == "long":
+                        stale = any(lo[j] <= gap_high and hi[j] >= gap_low for j in intervening)
+                    else:
+                        stale = any(hi[j] >= gap_low and lo[j] <= gap_high for j in intervening)
+                    if stale:
+                        self.last_diagnostic = "REJECTED_STALE_IFVG"
+                        continue
+
+                candle_range = max(hi[-1] - lo[-1], 1e-12)
+                if direction == "long":
+                    retest = (
+                        lo[-1] <= gap_high + 0.12 * atr
+                        and lo[-1] >= gap_low - 0.25 * atr
+                        and cl[-1] > gap_high and cl[-1] > op[-1]
+                        and cl[-1] >= lo[-1] + 0.60 * candle_range
+                    )
+                else:
+                    retest = (
+                        hi[-1] >= gap_low - 0.12 * atr
+                        and hi[-1] <= gap_high + 0.25 * atr
+                        and cl[-1] < gap_low and cl[-1] < op[-1]
+                        and cl[-1] <= lo[-1] + 0.40 * candle_range
+                    )
+                if retest:
+                    setups.append((direction, sweep_i, displacement_i, gap_low, gap_high, gap_i, mss_level, accumulation_atr))
 
         if not setups:
-            self.last_diagnostic = "WAITING_CHRONOLOGICAL_SWEEP_MSS_IFVG_FRESH_RETEST"
             return None
 
-        direction, sweep_i, displacement_i, gap_low, gap_high, gap_i, mss_level = setups[-1]
+        direction, sweep_i, displacement_i, gap_low, gap_high, gap_i, mss_level, accumulation_atr = max(setups, key=lambda x: (x[2], x[1]))
         self.last_diagnostic = f"READY_{direction.upper()}_SWEEP_MSS_IFVG_FIRST_RETEST"
         return self.candidate(
             ctx, direction, 0.82, "SMC_SWEEP_MSS_IFVG_FIRST_RETEST",
@@ -819,14 +808,16 @@ def self_rsi(values, period=14):
         if i > period:
             ag = (ag * (period-1) + gains[i-1]) / period
             al = (al * (period-1) + losses[i-1]) / period
-        rs = ag / al if al > 1e-12 else 100.0
-        out[i] = 100.0 - 100.0 / (1.0 + rs)
+        if al <= 1e-12:
+            out[i] = 100.0 if ag > 1e-12 else 50.0
+        else:
+            out[i] = 100.0 - 100.0 / (1.0 + ag / al)
     return out
 
 
 class IndependentMultiStrategy(SentinelV9Strategy):
     """One symbol-level strategy wrapper; four modules vote independently."""
-    VERSION = "MS1.1"
+    VERSION = "MS1.2"
     entry_tf = "5m"
 
     def __init__(self, symbol: str, **kwargs):
@@ -899,8 +890,8 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         px = _f(current_price)
 
         warmup = {"1h": len(c1h), "15m": len(c15), "5m": len(c5),
-                  "required": {"1h": 30, "15m": 55, "5m": 35}}
-        if len(c15) < 55 or len(c5) < 35 or len(c1h) < 30:
+                  "required": {"1h": 40, "15m": 55, "5m": 35}}
+        if len(c15) < 55 or len(c5) < 35 or len(c1h) < 40:
             return self._ms_hold(px, "WARMUP_INSUFFICIENT_CLOSED_CANDLES",
                                  extra={"warmup": warmup})
 
@@ -1052,3 +1043,4 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             f"SL={risk / max(entry, 1e-12) * 100:.2f}% TP={rr:.2f}R"
         )
         return Signal(sig_type, self.symbol, entry, 0.0, reason, confidence, meta)
+

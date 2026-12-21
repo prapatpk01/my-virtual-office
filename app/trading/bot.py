@@ -416,6 +416,8 @@ class TradingBot:
         # PAPER has no exchange-side position store. Rebuild from durable state
         # before the first scan so open paper trades continue to be managed.
         if self.connector.paper:
+            from .paper_recovery_audit import repair_audited_paper_ledger, prepare_recovery
+            repair_audited_paper_ledger(self._sig)
             restored = 0
             for key, saved in list(getattr(self._sig, "_paper_positions", {}).items()):
                 try:
@@ -429,6 +431,8 @@ class TradingBot:
                     if entry <= 0 or amount <= 0:
                         continue
                     side = str(saved.get("side") or "long")
+                    if prepare_recovery(saved, strategy_inst):
+                        self._sig._save()
                     sl, tp = saved.get("sl"), saved.get("tp")
                     self.risk.open_position(symbol, side, entry, amount, strategy=strategy_name,
                                             stop_loss=sl, take_profit=tp)
@@ -440,6 +444,11 @@ class TradingBot:
                     )
                     if hasattr(strategy_inst, "attach_existing_position"):
                         strategy_inst.attach_existing_position(side, entry, sl, tp)
+                        if hasattr(strategy_inst, "_initial_risk") and saved.get("risk_price"):
+                            strategy_inst._initial_risk = float(saved["risk_price"])
+                        if hasattr(strategy_inst, "_tp1_done") and saved.get("tp1_hit") is not None:
+                            strategy_inst._tp1_done = bool(saved["tp1_hit"])
+                    self.position_monitor.restore(symbol, strategy_name, saved)
                     restored += 1
                     logger.warning("[Reconcile-PAPER] Restored %s %s entry=%.6f amount=%.8f SL=%s TP=%s",
                                    side.upper(), symbol, entry, amount, sl, tp)
@@ -701,6 +710,11 @@ class TradingBot:
                 except Exception as e:
                     logger.error("tick_open_position error [%s %s]: %s", strategy_name, sym, e)
 
+            # Position actions may have reduced size or moved SL in this tick.
+            pos_info = next((p for p in self.risk.get_positions()
+                             if p["symbol"] == sym and p.get("strategy", "") == strategy_name), None)
+            if pos_info is None:
+                continue
             # Read-only position status and health snapshot, every five minutes.
             try:
                 self.position_monitor.observe(pos_info, price, strategy_inst)
@@ -1012,6 +1026,8 @@ class TradingBot:
         if update.action in ("break_even", "trail"):
             if update.new_sl:
                 self.risk.update_stop_loss(sym, update.new_sl, strategy=strategy_name)
+                if self.connector.paper:
+                    self._sig.persist_paper_stop(sym, strategy_name, update.new_sl)
                 logger.info(
                     "[%s] %s %s → SL=%.4f | %s",
                     strategy_name, update.action.upper(), sym, update.new_sl, update.reason,
@@ -1024,6 +1040,8 @@ class TradingBot:
             # the bot is offline. Position stays open (rides to the cross-back).
             if update.new_sl:
                 self.risk.update_stop_loss(sym, update.new_sl, strategy=strategy_name)
+                if self.connector.paper:
+                    self._sig.persist_paper_stop(sym, strategy_name, update.new_sl)
                 logger.info("[%s] MOVE_SL %s → SL=%.4f | %s",
                             strategy_name, sym, update.new_sl, update.reason)
                 try:
@@ -1071,6 +1089,11 @@ class TradingBot:
                             if pos_info["side"] == "long"
                             else (pos_info["entry"] - exit_px) * close_amt))
                     self.risk.reduce_position(sym, fill["exit_sz"], strategy=strategy_name)
+                    self._sig.record_paper_partial(
+                        sym, exit_px, update.close_pct, strategy=strategy_name,
+                        filled_amount=fill["exit_sz"], reason=update.reason or "",
+                        new_sl=update.new_sl if self.connector.paper else None,
+                    )
                     # Move SL to break-even when TP1 fires (new_sl is entry price)
                     protection_update_error = None
                     remaining = max(0.0, pos_info["amount"] - fill["exit_sz"])
@@ -1103,11 +1126,6 @@ class TradingBot:
                         fill["entry_fee_alloc"], fill["exit_fee"], update.reason,
                     )
                     self._check_cooldown_trigger(pnl, sym)
-                    # Book the partial into the paper account (fixed entry-size).
-                    self._sig.record_paper_partial(
-                        sym, exit_px, update.close_pct, strategy=strategy_name,
-                        filled_amount=fill["exit_sz"], reason=update.reason or "",
-                    )
                     if self.telegram:
                         try:
                             sign = "+" if pnl >= 0 else "-"
@@ -1129,6 +1147,9 @@ class TradingBot:
                         )
                 except Exception as e:
                     logger.error("Partial TP failed [%s %s]: %s", strategy_name, sym, e)
+                    if self.connector.paper and hasattr(strategy_inst, "_tp1_done"):
+                        saved = self._sig._paper_positions.get(f"{sym}||{strategy_name}") or {}
+                        strategy_inst._tp1_done = bool(saved.get("tp1_hit"))
             return False
 
         if update.action == "close":

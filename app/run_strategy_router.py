@@ -185,6 +185,8 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
             f"{name}={modules.get(name, 'NOT_EVALUATED')}"
             for name in ("TREND", "RANGE", "BREAKOUT", "SMC_ICT")
         )
+        diagnostics = a.get("module_diagnostics") or {}
+        diagnostic_line = " ".join(f"{n}:{diagnostics.get(n, 'NOT_EVALUATED')}" for n in ("TREND", "RANGE", "BREAKOUT", "SMC_ICT"))
         arb = a.get("arbiter") or {}
         scores = arb.get("scores") or {}
         selected = meta.get("selected_strategy") or a.get("selected_setup") or "-"
@@ -212,14 +214,14 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
             "[SCAN INDEPENDENT MULTI-STRATEGY] %s px=%.4f sig=%s | %s | "
             "15M structure=%s | modules[%s] | candidates=%s | "
             "Arbiter=%s L/S=%.3f/%.3f threshold=%.2f | selected=%s score=%s | "
-            "state=%s | %s",
+            "state=%s | regime=%s | diagnostics[%s] | %s",
             symbol, price, getattr(getattr(signal, "type", None), "value", "hold").upper(),
             h1_text, a.get("structure", "WARMUP"), module_line, cand_text,
             a.get("arbiter_reason", arb.get("reason", "NOT_EVALUATED")),
             float(scores.get("long", 0.0) or 0.0), float(scores.get("short", 0.0) or 0.0),
             float(a.get("score_threshold", 0.0) or 0.0), selected, score_text,
             meta.get("hold_reason", "SIGNAL_SELECTED" if selected != "-" else "HOLD"),
-            reason[:180],
+            a.get("market_regime", "UNKNOWN"), diagnostic_line, reason[:180],
         )
         return
 
@@ -340,6 +342,12 @@ async def _sentinel_execute_signal(self, signal, strategy_name: str, direction: 
         exact_tp = entry + rr * actual_risk if direction == "long" else entry - rr * actual_risk
         exact_tp1 = entry + SentinelV9Strategy.TP1_R * actual_risk if direction == "long" else entry - SentinelV9Strategy.TP1_R * actual_risk
         pos_obj.take_profit = exact_tp
+        if self.connector.paper:
+            saved = self._sig._paper_positions.get(key)
+            if saved is not None:
+                saved.update(sl=sl, tp=exact_tp, tp1=exact_tp1, risk_price=actual_risk)
+                self._sig._save()
+                self.position_monitor.restore(signal.symbol, strategy_name, saved)
         meta["take_profit"] = exact_tp
         meta["tp1_price"] = exact_tp1
         meta["rr_ratio"] = rr
@@ -380,6 +388,8 @@ def _sentinel_record_outcome(self, *args, **kwargs):
     outcome = _ORIGINAL_RECORD_OUTCOME(self, *args, **kwargs)
     if ctx:
         outcome["engine_context"] = dict(ctx)
+        if outcome.get("module") in (None, "UNKNOWN") and ctx.get("setup_engine") in ("TREND","RANGE","BREAKOUT","SMC_ICT"):
+            outcome["module"] = ctx["setup_engine"]
         for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score", "market_regime", "selected_module_confidence"):
             outcome[field] = ctx.get(field)
         try:
@@ -396,12 +406,12 @@ def _sentinel_summary(self):
     data = _ORIGINAL_SUMMARY(self)
     groups: dict[str, dict] = {}
     for o in getattr(self, "_outcomes", []):
-        if not str(o.get("strategy") or "").startswith("SentinelV9"):
+        if o.get("virtual") or not str(o.get("strategy") or "").startswith("SentinelV9"):
             continue
         setup = o.get("setup_engine") or (o.get("engine_context") or {}).get("setup_engine") or "UNKNOWN"
         d = groups.setdefault(setup, {"trades": 0, "wins": 0, "losses": 0, "total_r": 0.0, "pnl_usd": 0.0})
         d["trades"] += 1
-        won = bool(o.get("won", o.get("pnl_r", 0) > 0))
+        won = float(o.get("pnl_usd") or 0) > 0
         d["wins" if won else "losses"] += 1
         d["total_r"] += float(o.get("pnl_r") or 0.0)
         d["pnl_usd"] += float(o.get("pnl_usd") or 0.0)
@@ -415,13 +425,13 @@ def _sentinel_summary(self):
     # Keep this independent from module attribution to isolate environment effects.
     regimes: dict[str, dict] = {}
     for o in getattr(self, "_outcomes", []):
-        if not str(o.get("strategy") or "").startswith("SentinelV9"):
+        if o.get("virtual") or not str(o.get("strategy") or "").startswith("SentinelV9"):
             continue
         ctx = o.get("engine_context") or {}
         regime = str(o.get("market_regime") or ctx.get("market_regime") or "UNKNOWN")
         d = regimes.setdefault(regime, {"trades": 0, "wins": 0, "losses": 0, "total_r": 0.0, "pnl_usd": 0.0})
         d["trades"] += 1
-        won = bool(o.get("won", o.get("pnl_r", 0) > 0))
+        won = float(o.get("pnl_usd") or 0) > 0
         d["wins" if won else "losses"] += 1
         d["total_r"] += float(o.get("pnl_r") or 0.0)
         d["pnl_usd"] += float(o.get("pnl_usd") or 0.0)
@@ -494,7 +504,7 @@ def _sentinel_notify_trade_closed(self, symbol: str, outcome: dict, stats: dict)
     pnl_r = float(outcome.get("pnl_r") or 0.0)
     pnl_usd = float(outcome.get("pnl_usd") or 0.0)
     fill = outcome.get("fill") or {}
-    if fill.get("net_pnl") is not None:
+    if outcome.get("paper_mode") is not True and fill.get("net_pnl") is not None:
         pnl_usd = float(fill.get("net_pnl") or 0.0)
     sign = "+" if pnl_usd >= 0 else "-"
     lines = [
@@ -606,7 +616,7 @@ async def _sentinel_tick_hard_stop_first(self):
                 outcome = self._sig.record_outcome(
                     symbol=sym, side=pos_info["side"], entry=pos_info["entry"], exit_price=exit_px,
                     sl=pos_info.get("stop_loss"), tp=pos_info.get("take_profit"), reason=trigger,
-                    strategy=strategy_name, fill=fill,
+                    strategy=strategy_name, fill=fill, paper_mode=True,
                 )
                 self._sig.unlock_strategy(sym, strategy_name)
                 self.risk.close_position(sym, strategy=strategy_name)
@@ -656,3 +666,4 @@ if __name__ == "__main__":
         asyncio.run(run_bot.main())
     except KeyboardInterrupt:
         pass
+
