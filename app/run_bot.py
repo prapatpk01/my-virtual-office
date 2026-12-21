@@ -203,6 +203,13 @@ def position_health(position, indicators: dict) -> dict:
             "adx_state": context_state, "opposing_choch": opposing_choch}
 
 
+def position_health_badge(health: dict) -> str:
+    """Green for HEALTHY; orange for CAUTION/WEAK; retain exact health label."""
+    label = health["label"]
+    icon = "🟢" if label == "HEALTHY" else "🟠"
+    return f"{icon} {label} {health['score']}/100"
+
+
 def position_monitor_text(symbol: str, position, mark_price: float, indicators: dict) -> str:
     """Build one-line, read-only Railway log snapshot; does not influence order management."""
     mark = float(mark_price or position.entry)
@@ -222,7 +229,7 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
     health = position_health(position, indicators or {})
     health_detail = ", ".join(health["reasons"])
     parts = [
-        "[{}] POSITION MONITOR".format(symbol),
+        "{} [{}] POSITION MONITOR".format(position_health_badge(health), symbol),
         "{} {}".format(position.direction, position.style),
         "Entry={:,.5f}".format(position.entry),
         "Mark={:,.5f}".format(mark),
@@ -1190,8 +1197,8 @@ async def main() -> None:
         del health_history[:-5000]
         save_json(health_ledger_path, health_history)
         logger.info(
-            "[%s] POSITION HEALTH HISTORY stage=%s score=%s label=%s trade_pnl=$%+.2f",
-            symbol, stage, health["score"], health["label"], record["trade_pnl_at_snapshot"],
+            "%s [%s] POSITION HEALTH HISTORY stage=%s score=%s label=%s trade_pnl=$%+.2f",
+            position_health_badge(health), symbol, stage, health["score"], health["label"], record["trade_pnl_at_snapshot"],
         )
 
     async def poll_commands():
