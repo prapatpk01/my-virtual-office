@@ -204,9 +204,9 @@ def position_health(position, indicators: dict) -> dict:
 
 
 def position_health_badge(health: dict) -> str:
-    """Green for HEALTHY; orange for CAUTION/WEAK; retain exact health label."""
+    """Green for HEALTHY, orange for CAUTION, red for WEAK."""
     label = health["label"]
-    icon = "🟢" if label == "HEALTHY" else "🟠"
+    icon = {"HEALTHY": "🟢", "CAUTION": "🟠", "WEAK": "🔴"}.get(label, "🔴")
     return f"{icon} {label} {health['score']}/100"
 
 
