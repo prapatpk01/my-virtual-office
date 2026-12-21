@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 
 import pandas as pd
+from adaptive_v2 import record_version
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -220,26 +221,9 @@ class Bot(base.Bot):
         return reset_ms
 
     def _initialize_stats_v2(self) -> None:
-        """One-time destructive migration: clear old stats journal, never touch live positions."""
-        version = 0
-        try:
-            with open(self._ema_stats_reset_path, encoding="utf-8") as f:
-                version = int((json.load(f) or {}).get("schema_version") or 0)
-        except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
-            version = 0
-        if version >= 2:
-            return
-        os.makedirs(self.cfg.state_dir, exist_ok=True)
-        tmp_path = self._ema_journal_path + ".v2-reset.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, self._ema_journal_path)
-        deleted = len(self.ema_journal)
-        self.ema_journal = []
-        reset_ms = self._reset_ema_stats()
-        _LOG.warning("[RESTATS] automatic v2 migration cleared %d legacy records; positions and pending orders preserved; reset_ms=%d",
-                     deleted, reset_ms)
+        """Preserve V1/V2 history; a deploy must never implicitly reset the journal."""
+        _LOG.info("[EMA STATS] preserved %d journal records; baseline=%d",
+                  len(self.ema_journal), self._ema_stats_reset_ms)
 
     def _load_ema_journal(self) -> list[dict]:
         rows: list[dict] = []
@@ -333,6 +317,9 @@ class Bot(base.Bot):
             "side": str(pos.get("side") or "").lower(),
             "engine": self._engine_from_record(pos),
             "strategy_id": str(pos.get("strategy_id") or self._engine_from_record(pos)),
+            "strategy_version": record_version(pos),
+            "entry_score": pos.get("entry_score"),
+            "entry_trigger": pos.get("entry_trigger"),
             "setup": setup_key,
             "trigger": trigger,
             "arbitration": str(pos.get("arbitration") or "UNKNOWN"),
@@ -862,6 +849,7 @@ class Bot(base.Bot):
             return output
 
         all_m, month_m = metrics(rows), metrics(month_rows)
+        version_rows = [dict(r, strategy_version=record_version(r)) for r in rows]
         since_label = datetime.fromtimestamp(since_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if since_ms else "ALL"
         open_positions, pending_orders = [], []
         for symbol in self.cfg.symbols:
@@ -908,7 +896,7 @@ class Bot(base.Bot):
                 tp1_done = bool(pos.get("tp1_done"))
                 tp1_status = "DONE — SL LOCKED" if tp1_done else "WAITING"
                 open_positions.extend([
-                    f"{direction_icon} {symbol.split('/')[0]} {side_label} | Engine: {engine}",
+                    f"{direction_icon} {symbol.split('/')[0]} {side_label} | Engine: {engine} | {record_version(pos)}",
                     f"   Entry: {entry:.8g} | Mark: {mark:.8g}" if mark > 0 else f"   Entry: {entry:.8g} | Mark: N/A",
                     f"   Unrealized PnL: {unrealized:+.4f} USDT (gross, estimate)" if unrealized is not None else "   Unrealized PnL: N/A (quote unavailable)",
                     f"   Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
@@ -938,6 +926,7 @@ class Bot(base.Bot):
             "" , sep, "SINCE RESET", summary_line("ALL", all_m),
             f"Net winners ${all_m['net_win']:.2f} | Net losers ${all_m['net_loss']:.2f} | Fees ${all_m['fees']:.4f} | Expectancy ${all_m['avg']:+.3f}/trade",
             f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | Realized PnL DD ${all_m['max_dd']:.2f} | Avg hold {all_m['avg_duration']:.0f}m",
+            "", sep, "BY STRATEGY VERSION", *group_lines("strategy_version", version_rows),
             "", sep, "BY ENGINE", *group_lines("engine", rows),
             "", sep, "BY SYMBOL", *group_lines("symbol", rows),
         ]
@@ -1023,13 +1012,18 @@ class Bot(base.Bot):
                 "*ENTRY ENGINE — MA_CROSS MARKET*\n"
                 "MA_CROSS is the ONLY order-entry trigger; SMC_ICT is context/direction filter only.\n"
                 "*1) MA_CROSS — PRIMARY ENTRY*\n"
-                "15M: EMA5/9 + HMA16/32 + WMA10/20 directional alignment (3/3); fresh crossover is NOT required.\n"
-                "1H quality: RSI14 vs RSI-SMA14 + ADX14 >20 + CHOP14 <58 + directional DI confirmation.\n"
+                + (("V2: 1H HMA16/32 bias; 15M EMA5/9 cross <=3 bars or pullback rejection.\n"
+                    "Score 0–100: trend/structure/momentum/entry. SMC confirmed >=60, neutral >=70; opposite/unavailable blocked.\n"
+                    "Chase <=0.8 ATR, candle <=1.8 ATR, structural SL 0.35–1%, <=2 ATR.\n")
+                   if self.strat.strategy_version == "V2" else
+                   ("V1: 15M EMA5/9 + HMA16/32 + WMA10/20 directional alignment (3/3).\n"
+                    "1H quality: RSI14 vs RSI-SMA14 + ADX14 >20 + CHOP14 <58 + directional DI confirmation.\n")) +
+
                 "Valid MA_CROSS signal -> MARKET ENTRY; SL from confirmed 15M swing structure.\n"
                 "*2) SMC_ICT — CONTEXT / DIRECTION FILTER*\n"
                 "15M structure + liquidity sweep/MSS + fresh OB/FVG + OTE 62–79% analysis. SMC_ICT does NOT place orders independently.\n"
                 "*ENTRY ARBITRATION*\n"
-                "MA + SMC same direction: allow MA market entry | MA + SMC neutral: allow MA market entry.\n"
+                "MA + SMC same direction or neutral: apply active version entry gates.\n"
                 "MA + SMC opposite: BLOCK | SMC-only: WAIT for MA_CROSS trigger.\n"
                 "TIMEFRAMES: 15M Entry/SMC Analysis + 1H MA Quality Context. No 5M, 1M, 4H or Daily strategy feeds.\n"
                 "SHARED POSITION MANAGEMENT\n"

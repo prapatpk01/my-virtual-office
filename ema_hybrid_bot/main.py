@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import main_core as core
 import strategy as strategy_module
 from entry_alert_guard import EntryAlertGuardMixin
+from adaptive_v2 import paper_required, quote_ok, strategy_version
 from fx_session import fx_entry_session, format_next_open
 
 _LOG = core._LOG
@@ -192,7 +193,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     }
 
     def __init__(self):
+        paper_required()
+        version = strategy_version()
         super().__init__()
+        _LOG.info("[PAPER GUARD] strategy=%s mode=PAPER exchange=%s leverage=x%s", version, self.cfg.exchange_id, self.cfg.leverage)
         # Keep the MA_CROSS-entry / SMC_ICT-context router created by main_core.Bot.
         _LOG.info("[EMA HYBRID ROUTER] ACTIVE | MA_CROSS MARKET ENTRY + SMC_ICT CONTEXT")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
@@ -273,9 +277,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def _send_pretrade_watch_alert(self, symbol: str, st: dict, df15, engine_status: dict):
         """Send one chart-backed Telegram alert per closed 15M bar while consensus is pending."""
         arbitration = str(engine_status.get("arbitration") or "")
-        if arbitration not in {"NEUTRAL_WAIT_CONFIRMATION", "CONFLICT_BLOCK"}:
+        if arbitration not in {"NEUTRAL_WAIT_CONFIRMATION", "CONFLICT_BLOCK", "WAIT_SCORE"}:
             return
-        direction = str(engine_status.get("pending_direction") or "").upper()
+        direction = str(engine_status.get("pending_direction") or engine_status.get("direction") or "").upper()
         if direction not in {"LONG", "SHORT"}:
             if arbitration == "CONFLICT_BLOCK":
                 smc_side = str(engine_status.get("smc") or "").upper()
@@ -305,6 +309,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if arbitration == "NEUTRAL_WAIT_CONFIRMATION":
             state = "WAIT CONFIRMATION"
             status_line = f"รอยืนยัน: {elapsed}/{window} แท่ง 15M | เหลือ {remaining} แท่ง"
+        elif arbitration == "WAIT_SCORE":
+            state = "WATCH"
+            status_line = f"V2 score {engine_status.get('score')}/{engine_status.get('threshold')} — WAIT"
         else:
             state = "WATCH"
             status_line = "สัญญาณขัดแย้งกัน — เฝ้าดูเท่านั้น ยังไม่อนุญาตให้เข้าเทรด"
@@ -336,6 +343,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         except Exception as exc:
             _LOG.warning("[%s] pre-trade Telegram alert failed: %s", symbol, exc)
     async def _scan_active_engines(self, symbol: str, st: dict):
+        if not self.cfg.paper or not self.client.paper:
+            raise RuntimeError("EMA Hybrid order scan requires PAPER")
         if st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
             self._view[symbol] = "SMC_ICT LIMIT PENDING" if st.get("pending") else f"POSITION LIMIT {self.cfg.max_positions}"
             return
@@ -343,15 +352,23 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if min(len(df15), len(df1h)) < 60:
             self._view[symbol] = f"WARMUP | 15M={len(df15)} 1H={len(df1h)}"
             return
-        self._set_view_v3(symbol, df15, df15, df1h, df1h)
         bar_key = df15.index[-1].isoformat()
         if st.get("last_bar") == bar_key:
+            # V2 diagnostic is already persisted in the current view; avoid rerunning SMC on every poll.
+            if self.strat.strategy_version == "V1" or self._view.get(symbol) == "starting…":
+                self._set_view_v3(symbol, df15, df15, df1h, df1h)
             return
         st["last_bar"] = bar_key
         self._save_state()
         sig = self.strat.generate_entry(df1h, df1h, df15, df15, has_open_position=False)
+        engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
+        version = engine_status.get("strategy_version", self.strat.strategy_version)
+        if version == "V2":
+            _LOG.info("[%s] EMA V2 decision %s", symbol, engine_status)
+            self._view[symbol] = f"15M | V2 | {engine_status}"
+        else:
+            self._set_view_v3(symbol, df15, df15, df1h, df1h)
         if sig is None:
-            engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
             await self._send_pretrade_watch_alert(symbol, st, df15, engine_status)
             return
         guard = getattr(self.strat, "correlation_guard", None)
@@ -364,7 +381,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         ticker = await self.client.fetch_ticker(symbol)
         market_px = float((ticker or {}).get("last") or 0.0)
         signal_entry, signal_sl, signal_tp = float(sig.entry_price), float(sig.stop_loss), float(sig.take_profit)
-        atr = float(getattr(sig, "atr", 0.0) or 0.0)
+        atr = float(getattr(sig, "atr15", getattr(sig, "atr", 0.0)) or 0.0)
         entry, sl, tp = signal_entry, signal_sl, signal_tp
         if engine == "SMC_ICT":
             if market_px <= 0 or not ((direction == "long" and entry < market_px) or (direction == "short" and entry > market_px)):
@@ -373,10 +390,18 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         elif engine == "MA_CROSS":
             if market_px <= 0:
                 return
-            sl_dist, tp_dist = abs(signal_entry-signal_sl), abs(signal_tp-signal_entry)
-            entry = market_px
-            sl = entry-sl_dist if direction == "long" else entry+sl_dist
-            tp = entry+tp_dist if direction == "long" else entry-tp_dist
+            if version == "V2":
+                if not quote_ok(market_px, signal_entry, float(engine_status["ema9"]), atr, signal_sl, direction):
+                    self._view[symbol] = "V2 BLOCK — live quote chase / structural risk"
+                    _LOG.info("[%s] V2 QUOTE_BLOCK px=%s SL=%s ATR=%s", symbol, market_px, signal_sl, atr)
+                    return
+                entry, sl = market_px, signal_sl
+                tp = entry + (1 if direction == "long" else -1)*1.68*abs(entry-sl)
+            else:
+                sl_dist, tp_dist = abs(signal_entry-signal_sl), abs(signal_tp-signal_entry)
+                entry = market_px
+                sl = entry-sl_dist if direction == "long" else entry+sl_dist
+                tp = entry+tp_dist if direction == "long" else entry-tp_dist
         else:
             _LOG.error("[%s] unsupported engine selected: %s", symbol, engine)
             return
@@ -440,12 +465,14 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "opened_ms": int(time.time()*1000), "exit_bar": None, "best_price": fill, "lock_stage": 0,
             "setup": str(getattr(sig.setup, "value", sig.setup)), "q_1h": 0.0, "room_pct": 0.0,
             "trigger": str(sig.trigger), "strategy_id": "MA_CROSS", "engine": "MA_CROSS",
+            "strategy_version": version, "entry_score": engine_status.get("score"),
+            "entry_trigger": engine_status.get("trigger"),
             "arbitration": arbitration, "entry_tf": "15m", "context_tf": "1h",
             "initial_amount": float(getattr(order, "amount", 0.0) or amount),
             "tp1_net_pnl": 0.0, "tp1_gross_pnl": 0.0, "tp1_fees": 0.0}
         self._save_state()
         caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
-            f"Engine: `MA_CROSS` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
+            f"Engine: `MA_CROSS` | Strategy: `{version}` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
         chart = None
         try:
             if core.ema_build_entry_chart is not None:
@@ -729,7 +756,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | entry=MA_CROSS_MARKET | context=SMC_ICT")
+        _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | entry=MA_CROSS_MARKET | context=SMC_ICT | mode=PAPER", self.strat.strategy_version)
         return await super().start()
 
 

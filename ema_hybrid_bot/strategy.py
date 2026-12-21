@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from typing import Callable, Optional
 import strategy_v12 as base
+from adaptive_v2 import AdaptiveV2Router, strategy_version
 
 Side = base.Side
 EntrySignal = base.EntrySignal
@@ -21,6 +22,7 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         self.correlation_guard: Optional[Callable] = None
         self.last_engine_status = {"selected": None}
         self._multi_engine_router = None
+        self.strategy_version = strategy_version()
 
     def _entry_schedule_open(self):
         return True
@@ -36,13 +38,14 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
             return None
         from multi_engine import MultiEngineRouter
         if self._multi_engine_router is None:
-            self._multi_engine_router = MultiEngineRouter(self)
+            self._multi_engine_router = (AdaptiveV2Router if self.strategy_version == "V2" else MultiEngineRouter)(self)
         sig = self._multi_engine_router.generate(df1h, df15)
         self.last_engine_status = dict(self._multi_engine_router.strategy.last_engine_status)
+        self.last_engine_status["strategy_version"] = self.strategy_version
         return sig
 
     def entry_status(self, df4h, df1h, df15, df5, daily=None, df1m=None):
         from multi_engine import MultiEngineRouter
         if self._multi_engine_router is None:
-            self._multi_engine_router = MultiEngineRouter(self)
-        return "ENGINE MONITOR | " + self._multi_engine_router.status_text(df1h, df15)
+            self._multi_engine_router = (AdaptiveV2Router if self.strategy_version == "V2" else MultiEngineRouter)(self)
+        return f"ENGINE MONITOR | {self.strategy_version} | " + self._multi_engine_router.status_text(df1h, df15)

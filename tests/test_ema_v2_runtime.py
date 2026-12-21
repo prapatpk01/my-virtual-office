@@ -1,0 +1,83 @@
+"""Production-import smoke test and real scan path through an offline fake exchange."""
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_production_runtime_paper_and_journal(self):
+        code = r'''
+import asyncio, importlib.util, json, os, sys, tempfile, types
+from pathlib import Path
+from unittest.mock import AsyncMock
+import pandas as pd
+ccxt = types.ModuleType("ccxt"); ccxt.__path__ = []
+a = types.ModuleType("ccxt.async_support")
+class Fake:
+    calls = 0
+    def __init__(self, config): Fake.calls += 1
+a.bitget = a.okx = Fake; ccxt.async_support = a
+sys.modules.update({"ccxt": ccxt, "ccxt.async_support": a})
+spec = importlib.util.spec_from_file_location("ema_runtime", "ema_hybrid_bot/main.py")
+m = importlib.util.module_from_spec(spec); sys.modules[spec.name] = m
+spec.loader.exec_module(m)
+os.environ.update(PAPER_TRADING="false", EXCHANGE_ID="bitget", LEVERAGE="20")
+try: m.Bot()
+except RuntimeError: pass
+else: raise AssertionError("LIVE boot accepted")
+assert Fake.calls == 0, "LIVE initialized exchange"
+with tempfile.TemporaryDirectory() as state:
+    p = Path(state)/"ema_hybrid_trades.jsonl"
+    old = json.dumps({"trigger":"MA_CROSS|ENGINE_TP2","close_ms":1,"pnl":1})+"\n"
+    p.write_text(old)
+    os.environ.update(PAPER_TRADING="true", STATE_DIR=state, EMA_STRATEGY_VERSION="V2", SYMBOLS="BTC/USDT:USDT")
+    bot = m.Bot()
+    assert bot.cfg.paper and bot.client.paper and bot.cfg.leverage == 20
+    assert (bot.TP1_R,bot.TP1_TRIM_PCT,bot.TP1_LOCK_R)==(1.22,0.7,0.15)
+    assert p.read_text()==old and len(bot.ema_journal)==1
+    # Test the actual market order scan path with a fixture signal and mocked order transport.
+    async def scan():
+        symbol=bot.cfg.symbols[0]
+        idx=pd.date_range("2026-01-01",periods=100,freq="15min",tz="UTC")
+        df=pd.DataFrame({"open":100., "high":100.2,"low":99.5,"close":100.},index=idx)
+        bot._entry_frames=AsyncMock(return_value=(df,df,df,df))
+        bot._active_slot_count=lambda:0
+        from multi_engine import MultiEngineRouter
+        sig=MultiEngineRouter(bot.strat)._signal("long",100,99.5,100.84,"MA_CROSS|V2",0.5,"fixture",df)
+        bot.strat.last_engine_status={"strategy_version":"V2","selected":"MA_CROSS","arbitration":"MA_TRIGGER_SMC_CONFIRMED","ema9":100,"score":80,"trigger":"FRESH_EMA_CROSS"}
+        bot.strat.generate_entry=lambda *args,**kwargs:sig
+        bot.strat.correlation_guard=lambda *args:False
+        bot.client.fetch_ticker=AsyncMock(return_value={"last":100})
+        bot.client.fetch_balance_usdt=AsyncMock(return_value=10000)
+        bot.client.create_order=AsyncMock(return_value=types.SimpleNamespace(avg_price=100,amount=4))
+        bot.tg.send_text=AsyncMock()
+        m.core.ema_build_entry_chart=None
+        st={}
+        await bot._scan_active_engines(symbol,st)
+        assert bot.client.create_order.await_count==1
+        assert st["pos"]["strategy_version"]=="V2"
+        assert st["pos"]["leverage"]==20
+        assert abs(st["pos"]["tp1_price"]-100.61)<1e-9
+        assert abs(st["pos"]["tp"]-100.84)<1e-9
+        await bot._scan_active_engines(symbol,st)
+        assert bot.client.create_order.await_count==1, "duplicate closed candle"
+        bot.client.fetch_ticker.return_value={"last":101}
+        await bot._scan_active_engines(symbol,{})
+        assert bot.client.create_order.await_count==1, "quote chase not blocked"
+        bot.client.paper=False
+        try: await bot._scan_active_engines(symbol,{})
+        except RuntimeError: pass
+        else: raise AssertionError("non-PAPER scan accepted")
+    asyncio.run(scan())
+'''
+        env=dict(os.environ, PYTHONPATH="ema_hybrid_bot", EMA_ADV_TP1_LOCK_R="0.15")
+        result=subprocess.run([sys.executable,"-c",code],cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
