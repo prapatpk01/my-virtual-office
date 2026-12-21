@@ -697,6 +697,7 @@ class TradingBot:
                     logger.warning("15M exit-cache refresh failed [%s %s]: %s", strategy_name, sym, e)
 
             # Strategy position management (BE / cross-back / partials when enabled)
+            adaptive_allowed = True
             if hasattr(strategy_inst, "tick_open_position"):
                 try:
                     pos_update = strategy_inst.tick_open_position(
@@ -704,10 +705,12 @@ class TradingBot:
                         position_key=f"{sym}||{strategy_name}",
                     )
                     if pos_update and pos_update.action != "hold":
+                        adaptive_allowed = False
                         closed = await self._handle_pos_update(pos_info, pos_update, price, strategy_inst)
                         if closed:
                             continue  # position fully closed; skip SL/TP check below
                 except Exception as e:
+                    adaptive_allowed = False
                     logger.error("tick_open_position error [%s %s]: %s", strategy_name, sym, e)
 
             # Position actions may have reduced size or moved SL in this tick.
@@ -715,7 +718,18 @@ class TradingBot:
                              if p["symbol"] == sym and p.get("strategy", "") == strategy_name), None)
             if pos_info is None:
                 continue
-            # Read-only position status and health snapshot, every five minutes.
+            # Adaptive exits follow existing manager and hard stops. LIVE is shadow-only.
+            adaptive = getattr(strategy_inst, "adaptive_position_update", None)
+            if adaptive_allowed and callable(adaptive) and not self.risk.check_stops(sym, price, strategy=strategy_name):
+                try:
+                    update = adaptive(pos_info, paper=self.connector.paper)
+                    if update and update.action == "close" and self.connector.paper:
+                        self.position_monitor.observe(pos_info, price, strategy_inst, force=True)
+                        if await self._handle_pos_update(pos_info, update, price, strategy_inst):
+                            continue
+                except Exception as e:
+                    logger.warning("[ADAPTIVE POSITION] update failed [%s %s]: %s", strategy_name, sym, e)
+            # Position status and health snapshot, every five minutes.
             try:
                 self.position_monitor.observe(pos_info, price, strategy_inst)
             except Exception as e:

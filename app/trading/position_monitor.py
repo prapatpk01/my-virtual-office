@@ -71,6 +71,7 @@ class PositionMonitor:
             health = payload.get("health") or {}
             components = health.get("components") or {}
             label = health.get("label", "UNKNOWN")
+            weights = health.get("weights") or {"trend": 30, "structure": 25, "momentum": 25, "risk": 20}
             header = f"{self._health_icon(label)} {label} | {header}"
             lines += [
                 f"   Side        : {payload.get('side', 'N/A')}",
@@ -82,12 +83,17 @@ class PositionMonitor:
                 f"   TP2         : {_price(payload.get('tp2'))} | {_distance(payload.get('distance_tp2'))} | {payload.get('tp2_status', 'N/A')}",
                 "   POSITION HEALTH",
                 f"   Score       : {health.get('score', 'N/A')}/100",
-                f"   Trend       : {health.get('trend', 'UNKNOWN')} ({components.get('trend', 0)}/30)",
-                f"   Structure   : {health.get('structure', 'UNKNOWN')} ({components.get('structure', 0)}/25)",
-                f"   Momentum    : {health.get('momentum', 'UNKNOWN')} ({components.get('momentum', 0)}/25)",
-                f"   Risk        : {components.get('risk', 0)}/20",
+                f"   Trend       : {health.get('trend', 'UNKNOWN')} ({components.get('trend', 'N/A')}/{weights['trend']})",
+                f"   Structure   : {health.get('structure', 'UNKNOWN')} ({components.get('structure', 'N/A')}/{weights['structure']})",
+                f"   Momentum    : {health.get('momentum', 'UNKNOWN')} ({components.get('momentum', 'N/A')}/{weights['momentum']})",
+                f"   Risk        : {components.get('risk', 'N/A')}/{weights['risk']}",
                 f"   Next Target : {payload.get('next_target', 'N/A')}",
             ]
+            if health.get("model"):
+                lines += [
+                    f"   Opposite    : {components.get('opposite', 'N/A')}/15 | {','.join(health.get('opposing_modules', [])) or 'NONE'}",
+                    f"   Adaptive    : {health.get('decision', 'WAIT_DATA')} | Confirm {health.get('confirmation', 0)}/2",
+                ]
         elif event == "TP1":
             lines += [
                 f"   TP1 Price   : {_price(payload.get('price'))} | Target: {_price(payload.get('tp1'))}",
@@ -151,10 +157,10 @@ class PositionMonitor:
         label = "HEALTHY" if score >= 75 else "CAUTION" if score >= 50 else "WEAK" if score >= 25 else "CRITICAL"
         return {"score": score, "label": label, "trend": bias, "structure": structure, "momentum": momentum, "components": {"trend": trend_score, "structure": structure_score, "momentum": momentum_score, "risk": risk_score}}
 
-    def observe(self, position, mark_price, strategy_inst=None):
+    def observe(self, position, mark_price, strategy_inst=None, force=False):
         symbol, strategy = position.get("symbol", ""), position.get("strategy", "")
         key, now = self._key(symbol, strategy), time.time()
-        if now - self._last_emit.get(key, 0) < self.interval_seconds: return
+        if not force and now - self._last_emit.get(key, 0) < self.interval_seconds: return
         side = str(position.get("side", "")).lower()
         entry, amount, mark = _num(position.get("entry")), _num(position.get("amount")), _num(mark_price)
         sl = _num(position.get("stop_loss"), None)
@@ -173,7 +179,15 @@ class PositionMonitor:
             if target is None or not mark: return None
             d = abs(target - mark)
             return {"price": round(d, 8), "pct": round(d / mark * 100, 4)}
-        health = self._health(side, strategy_inst, mark, entry, sl)
+        if hasattr(strategy_inst, "adaptive_position_update"):
+            snapshot = getattr(strategy_inst, "_adaptive_health", {})
+            health = snapshot if (snapshot.get("ready") and snapshot.get("side") == side
+                and snapshot.get("entry") == entry and 0 <= now*1000-snapshot.get("bar5_close_ms", 0) <= 360_000) else {
+                    "model": "ADAPTIVE_MS1.3", "score": "N/A", "label": "UNKNOWN",
+                    "weights": {"trend":25, "structure":25, "momentum":20, "risk":15},
+                    "decision": "WAIT_DATA"}
+        else:
+            health = self._health(side, strategy_inst, mark, entry, sl)
         self._event("MONITOR", {"symbol": symbol, "strategy": strategy, "side": side.upper(), "entry": round(entry, 8), "mark": round(mark, 8), "sl": round(sl, 8) if sl else None, "tp1": round(tp1, 8) if tp1 else None, "tp2": round(tp2, 8) if tp2 else None, "tp1_status": status(tp1, tp1_done), "tp2_status": status(tp2, False), "distance_tp1": distance(tp1), "distance_tp2": distance(tp2), "unrealized_pnl_gross": round(pnl, 6), "pnl_pct_on_notional": round(pnl / max(entry * amount, 1e-12) * 100, 4), "health": health, "next_target": "TP1" if tp1 and not tp1_done else "TP2" if tp2 else "NONE"})
         self._last_emit[key], self._last_health[key] = now, health
 

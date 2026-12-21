@@ -45,6 +45,8 @@ def classify_exit_reason(reason: str, won: bool) -> tuple[str, str]:
     text and returns what actually happened.
     """
     r = (reason or "").lower()
+    if "adaptive_position_exit" in r:
+        return ("Adaptive Position Exit", "↩️")
     if "partial" in r or "tp1" in r:
         return ("Partial Take-Profit", "💰")
     if "take_profit" in r or "tp2" in r or "hard_tp" in r or "take profit" in r:

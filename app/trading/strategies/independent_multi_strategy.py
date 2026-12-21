@@ -12,6 +12,8 @@ import numpy as np
 
 from .sentinel_v9_strategy import SentinelV9Strategy
 from .base import Signal, SignalType
+from ..engines.adaptive_position_intelligence import AdaptivePositionIntelligence
+from ..engines.position_manager import PositionUpdate
 
 
 def _f(value, default=0.0):
@@ -817,7 +819,7 @@ def self_rsi(values, period=14):
 
 class IndependentMultiStrategy(SentinelV9Strategy):
     """One symbol-level strategy wrapper; four modules vote independently."""
-    VERSION = "MS1.2"
+    VERSION = "MS1.3"
     entry_tf = "5m"
 
     def __init__(self, symbol: str, **kwargs):
@@ -833,6 +835,31 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         ]
         self.arbiter = Arbiter()
         self._latest_analysis = {}
+        self._adaptive_engine = AdaptivePositionIntelligence()
+        self._adaptive_health = {}
+
+    def attach_existing_position(self, *args, **kwargs):
+        super().attach_existing_position(*args, **kwargs)
+        self._adaptive_engine.reset()
+        self._adaptive_health = {}
+
+    def record_closed_trade(self, *args, **kwargs):
+        super().record_closed_trade(*args, **kwargs)
+        self._adaptive_engine.reset()
+        self._adaptive_health = {}
+
+    def adaptive_position_update(self, position, *, paper, now_ms=None):
+        if self._pending_entry or self._open_position != position.get("side"):
+            self._adaptive_health = {}
+            return None
+        health = self._adaptive_engine.evaluate(
+            self._latest_analysis, position, self._initial_risk, paper=paper, now_ms=now_ms)
+        self._adaptive_health = health
+        if paper and health["decision"] == "EARLY_EXIT":
+            return PositionUpdate(action="close", close_pct=1.0,
+                reason=f"ADAPTIVE_POSITION_EXIT score={health['score']}/100 confirms=2/2 opposing={','.join(health['opposing_modules'])}",
+                exit_score=100-health['score'])
+        return None
 
     def cancel_pending_entry(self, reason: str = ""):
         """Rollback the optimistic entry state when no order was opened."""
@@ -892,6 +919,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
         warmup = {"1h": len(c1h), "15m": len(c15), "5m": len(c5),
                   "required": {"1h": 40, "15m": 55, "5m": 35}}
         if len(c15) < 55 or len(c5) < 35 or len(c1h) < 40:
+            self._latest_analysis = {}
             return self._ms_hold(px, "WARMUP_INSUFFICIENT_CLOSED_CANDLES",
                                  extra={"warmup": warmup})
 
@@ -900,14 +928,15 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             return self._ms_hold(px, "SAME_CLOSED_5M_BAR_CACHED")
         self._last_5m_evaluated_ts = bar5_ts
         bar15_ts = int(self._bar_ts(c15[-1]))
-        if self._last_entry_15m_ts == bar15_ts:
+        if self._open_position is None and self._last_entry_15m_ts == bar15_ts:
             return self._ms_hold(px, "ONE_ENTRY_PER_CLOSED_15M_BAR")
-        if self._last_exit_5m_ts is not None and bar5_ts - self._last_exit_5m_ts < self.EXIT_COOLDOWN_5M_BARS * self.FIVE_MIN_MS:
+        if self._open_position is None and self._last_exit_5m_ts is not None and bar5_ts - self._last_exit_5m_ts < self.EXIT_COOLDOWN_5M_BARS * self.FIVE_MIN_MS:
             return self._ms_hold(px, "POST_EXIT_5M_COOLDOWN")
 
         atr15 = self.atr(c15, 14)
         atr5 = self.atr(c5, 14)
         if not (np.isfinite(atr15[-1]) and np.isfinite(atr5[-1])):
+            self._latest_analysis = {}
             return self._ms_hold(px, "ATR_WARMUP")
         structure = self._structure_snapshot(c15)
         hclose = _ohlc(c1h)[3]
@@ -963,8 +992,18 @@ class IndependentMultiStrategy(SentinelV9Strategy):
                 module_status[module.name] = f"ERROR:{str(exc)[:100]}"
                 module_diagnostics[module.name] = f"EXCEPTION:{str(exc)[:160]}"
         selected, arb = self.arbiter.choose(candidates, regime=regime)
+        close5 = _ohlc(c5)[3]
+        e9, e20 = self_ema(close5, 9)[-1], self_ema(close5, 20)[-1]
+        moves = (close5[-1]-e9, e9-e20, close5[-1]-close5[-4])
+        momentum = "long" if sum(m > 0 for m in moves) >= 2 else "short" if sum(m < 0 for m in moves) >= 2 else "neutral"
         analysis = {
             "ready": True,
+            "bar5_close_ms": _bar_start_ms(c5[-1]) + 300_000,
+            "bar15_close_ms": _bar_start_ms(c15[-1]) + 900_000,
+            "bar1h_close_ms": _bar_start_ms(c1h[-1]) + 3_600_000,
+            "closed_price": signal_price,
+            "structure_direction": structure["direction"],
+            "momentum_direction": momentum,
             "direction": selected["direction"] if selected else "neutral",
             "selected_setup": selected["setup"] if selected else None,
             "selected_score": round(selected["arbiter_confidence"], 3) if selected else None,
@@ -993,8 +1032,7 @@ class IndependentMultiStrategy(SentinelV9Strategy):
             "atr": {"15m": float(atr15[-1]), "5m": float(atr5[-1])},
         }
         self._latest_analysis = analysis
-        # Refresh read-only health diagnostics while a position is open; never
-        # emit a new entry signal or alter the existing position manager.
+        # Refresh closed-bar diagnostics while open; never emit a new entry.
         if self._open_position is not None:
             return self._ms_hold(px, f"managing open {self._open_position} position", analysis)
         if not selected:

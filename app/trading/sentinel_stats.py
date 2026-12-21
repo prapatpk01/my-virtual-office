@@ -72,6 +72,8 @@ def exit_kind(row):
     reason = str(row.get("reason") or "").lower()
     if "reconcile" in reason or "exchange_sl_tp" in reason:
         return "reconcile"
+    if "adaptive_position_exit" in reason:
+        return "adaptive"
     if "runner" in reason:
         return "runner"
     if "tp2" in reason:
@@ -107,7 +109,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
         tp1=sum(r.get("tp1_hit") is True for r in rows),
         tp1_unknown=sum(r.get("tp1_hit") is None for r in rows),
         exit_counts={k: sum(exit_kind(r)==k for r in rows)
-                     for k in ("tp2", "target", "sl", "locked_sl", "runner", "reconcile", "other")},
+                     for k in ("tp2", "target", "sl", "locked_sl", "runner", "adaptive", "reconcile", "other")},
     )
     return out
 
@@ -219,6 +221,7 @@ def render_paper_stats(s):
               f"TP2: {s['exit_counts']['tp2']} | Other target: {s['exit_counts']['target']}",
               f"SL: {s['exit_counts']['sl']} | Locked SL: {s['exit_counts']['locked_sl']}",
               f"Runner exits: {s['exit_counts']['runner']} | Reconciles: {s['exit_counts']['reconcile']} | Other: {s['exit_counts']['other']}",
+              f"Adaptive early exits: {s['exit_counts'].get('adaptive', 0)}",
               f"Signals: {s['signals_fired']} | Pending: {s['pending']}",
               f"Legacy closes: {s['legacy']} (historical sizing/R may be estimated)",
               "Account realized includes open partials and all prior history.",
