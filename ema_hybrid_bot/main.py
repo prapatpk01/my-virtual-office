@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import pandas as pd
 import signal
 import time
 
@@ -353,7 +354,13 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             self._view[symbol] = f"WARMUP | 15M={len(df15)} 1H={len(df1h)}"
             return
         bar_key = df15.index[-1].isoformat()
-        if st.get("last_bar") == bar_key:
+        last_bar = st.get("last_bar")
+        # Never replay an older bar after restart or timestamp-resolution fix.
+        try:
+            already_processed = bool(last_bar and pd.Timestamp(last_bar) >= df15.index[-1])
+        except (ValueError, TypeError):
+            already_processed = last_bar == bar_key
+        if already_processed:
             # V2 diagnostic is already persisted in the current view; avoid rerunning SMC on every poll.
             if self.strat.strategy_version == "V1" or self._view.get(symbol) == "starting…":
                 self._set_view_v3(symbol, df15, df15, df1h, df1h)

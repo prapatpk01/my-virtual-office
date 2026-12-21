@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class RuntimeTests(unittest.TestCase):
     def test_production_runtime_paper_and_journal(self):
         code = r'''
-import asyncio, importlib.util, json, os, sys, tempfile, types
+import asyncio, importlib.util, json, os, sys, tempfile, types, time
 from pathlib import Path
 from unittest.mock import AsyncMock
 import pandas as pd
@@ -42,6 +42,22 @@ with tempfile.TemporaryDirectory() as state:
     # Test the actual market order scan path with a fixture signal and mocked order transport.
     async def scan():
         symbol=bot.cfg.symbols[0]
+        # Provider OHLCV timestamps represent opening times. Verify open candles
+        # are dropped at both nanosecond and microsecond datetime resolutions.
+        now=1797834900000
+        raw=[[now-900000,100,101,99,100,1],[now,100,101,99,100,1]]
+        bot.client.fetch_ohlcv=AsyncMock(return_value=raw)
+        from unittest.mock import patch
+        original=m.core._ohlcv_to_df
+        for unit in ("ns","us"):
+            def convert(rows):
+                d=original(rows)
+                d.index=d.index.as_unit(unit)
+                return d
+            bot._ohlcv_cache.clear()
+            with patch.object(m.core,"_ohlcv_to_df",convert), patch.object(m.core.time,"time",return_value=now/1000):
+                closed=await bot._frame(symbol,"15m",15)
+            assert len(closed)==1 and closed.index[-1]==pd.Timestamp(now-900000,unit="ms",tz="UTC")
         idx=pd.date_range("2026-01-01",periods=100,freq="15min",tz="UTC")
         df=pd.DataFrame({"open":100., "high":100.2,"low":99.5,"close":100.},index=idx)
         bot._entry_frames=AsyncMock(return_value=(df,df,df,df))
@@ -65,6 +81,8 @@ with tempfile.TemporaryDirectory() as state:
         assert abs(st["pos"]["tp"]-100.84)<1e-9
         await bot._scan_active_engines(symbol,st)
         assert bot.client.create_order.await_count==1, "duplicate closed candle"
+        await bot._scan_active_engines(symbol,{"last_bar": (idx[-1]+pd.Timedelta(minutes=15)).isoformat()})
+        assert bot.client.create_order.await_count==1, "older candle replay"
         bot.client.fetch_ticker.return_value={"last":101}
         await bot._scan_active_engines(symbol,{})
         assert bot.client.create_order.await_count==1, "quote chase not blocked"

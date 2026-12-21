@@ -432,8 +432,10 @@ class Bot(base.Bot):
 
         df = _ohlcv_to_df(raw)
         if not df.empty:
-            close_ms = (df.index.astype("int64") // 1_000_000) + minutes * 60_000
-            df = df[close_ms <= now_ms]
+            # Compare timezone-aware datetimes directly: pandas 3 can use
+            # microsecond resolution, so integer division by 1e6 is unsafe.
+            closes = df.index + pd.Timedelta(minutes=minutes)
+            df = df[closes <= pd.Timestamp(now_ms, unit="ms", tz="UTC")]
 
         # Keep cache bounded and store only fully closed candles. Return copies
         # so downstream indicators cannot mutate the shared cached DataFrame.
