@@ -539,7 +539,7 @@ class SignalState:
         total_fired = len(self._fired)
 
         def _won(o):
-            return o.get("won", o.get("pnl_r", 0) > 0)
+            return float(o.get("pnl_usd", 0) or 0) > 0
 
         if not out:
             return {
