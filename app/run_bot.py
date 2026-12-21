@@ -1196,10 +1196,12 @@ async def main() -> None:
         health_history.append(record)
         del health_history[:-5000]
         save_json(health_ledger_path, health_history)
-        logger.info(
-            "%s [%s] POSITION HEALTH HISTORY stage=%s score=%s label=%s trade_pnl=$%+.2f",
-            position_health_badge(health), symbol, stage, health["score"], health["label"], record["trade_pnl_at_snapshot"],
-        )
+        # MONITOR already emits the full POSITION MONITOR log; retain its ledger snapshot only.
+        if stage != "MONITOR":
+            logger.info(
+                "%s [%s] POSITION HEALTH HISTORY stage=%s score=%s label=%s trade_pnl=$%+.2f",
+                position_health_badge(health), symbol, stage, health["score"], health["label"], record["trade_pnl_at_snapshot"],
+            )
 
     async def poll_commands():
         nonlocal update_offset, stats_started_at
