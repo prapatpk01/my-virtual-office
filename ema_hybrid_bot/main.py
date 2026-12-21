@@ -666,6 +666,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             health_label = "CAUTION"
         else:
             health_label = "WEAK"
+        # Keep all existing health thresholds; the icon is display-only.
+        health_icon = {
+            "STRONG": "🟢", "HEALTHY": "🟢",
+            "CAUTION": "🟠", "WEAK": "🔴", "N/A": "⚪",
+        }[health_label]
         alignment = ",".join(f"{name}:{'+' if ok else '-'}" for _, _, name, ok in checks) or "data unavailable"
 
         tp1_touched = tp1 > 0 and (price >= tp1 if side == "long" else price <= tp1)
@@ -676,7 +681,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         target_text = f"{next_name} in {target_gap:.2f}%" if target_gap is not None else f"{next_name} N/A"
         engine = str(pos.get("strategy_id") or self._engine_from_record(pos))
         return (
-            f"{symbol.split('/')[0]} OPEN {side.upper()} | Engine={engine} | "
+            f"{health_icon} {symbol.split('/')[0]} OPEN {side.upper()} | Engine={engine} | "
             f"Entry={entry:.8g} Mark={price:.8g} | "
             f"uPnL={unrealized:+.4f} USDT ({pnl_pct:+.2f}% price, {margin_roi:+.2f}% margin ROI) "
             f"[gross, excl. fees/funding] | R={progress_r:+.2f} | "
