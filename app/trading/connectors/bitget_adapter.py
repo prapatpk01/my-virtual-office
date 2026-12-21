@@ -168,11 +168,15 @@ class BitgetAdapter(BaseConnector):
     def _extract_fee(self, order: dict) -> dict:
         info = order.get("info") or {}
         fee_info = order.get("fee") or {}
-        fee = abs(float(fee_info.get("cost") or info.get("fee") or info.get("fillFee") or 0))
+        raw_fee = fee_info.get("cost")
+        if raw_fee is None:
+            raw_fee = info.get("fee", info.get("fillFee"))
+        fee = abs(float(raw_fee)) if raw_fee not in (None, "") else None
         currency = str(fee_info.get("currency") or info.get("feeCoin") or info.get("feeCurrency") or "").upper()
         pnl = info.get("profit")
         if pnl is None:
             pnl = info.get("realizedPnl")
+        if fee is None: currency = ""
         return {"avg_px": float(order.get("average") or order.get("price") or 0),
                 "fill_sz": float(order.get("filled") or 0),
                 "fee": fee, "fee_ccy": currency,
@@ -189,7 +193,7 @@ class BitgetAdapter(BaseConnector):
                 return {}
             currencies = {str((t.get("fee") or {}).get("currency") or "").upper()
                           for t in matched if (t.get("fee") or {}).get("currency")}
-            fee_known = bool(currencies) and len(currencies) == 1
+            fee_known = bool(currencies) and len(currencies) == 1 and all((t.get("fee") or {}).get("cost") is not None and (t.get("fee") or {}).get("currency") for t in matched)
             return {
                 "fee": sum(abs(float((t.get("fee") or {}).get("cost") or 0)) for t in matched),
                 "fee_ccy": next(iter(currencies)) if fee_known else "",
@@ -208,9 +212,9 @@ class BitgetAdapter(BaseConnector):
                 order = self._call(self._ex.fetch_order, order_id, symbol)
                 filled = float(order.get("filled") or 0)
                 status = str(order.get("status") or "")
-                if filled > 0 or status == "closed":
+                if filled > 0 and status in {"closed", "canceled", "expired"}:
                     fields = self._extract_fee(order)
-                    if not fields.get("fee_ccy"):
+                    if not fields.get("fee_ccy") or fields.get("fee") is None:
                         fallback = self._fetch_fill_fees(symbol, order_id, int(order.get("timestamp") or 0))
                         if fallback.get("fee_ccy"):
                             fields.update(fallback)
@@ -451,6 +455,40 @@ class BitgetAdapter(BaseConnector):
         if free is None:
             raise RuntimeError("Bitget available USDT balance missing")
         return float(free)
+
+    def fetch_confirmed_round_trip(self, symbol, direction, opened_at, initial_size, entry_price):
+        """Classic v2 exchange position history; only unique full-size matching record."""
+        start_ms = int(opened_at * 1000)
+        response = self._call(self._ex.privateMixGetV2MixPositionHistoryPosition, {
+            "productType": PRODUCT_TYPE, "symbol": self._market_id(symbol),
+            "startTime": str(max(0, start_ms-120000)), "limit": "100",
+        })
+        if str(response.get("code")) != "00000":
+            raise RuntimeError("Bitget history response incomplete")
+        data = response.get("data") or {}
+        rows = data.get("list") or []
+        candidates = []
+        for row in rows:
+            try:
+                if str(row.get("symbol","")).upper()!=self._market_id(symbol) or str(row.get("holdSide","")).upper()!=direction.upper() or row.get("marginCoin")!="USDT":
+                    continue
+                if abs(int(row["ctime"])-start_ms)>120000 or not row.get("positionId"):
+                    continue
+                if not math.isclose(float(row["openTotalPos"]),initial_size,rel_tol=1e-6,abs_tol=1e-9) or not math.isclose(float(row["closeTotalPos"]),initial_size,rel_tol=1e-6,abs_tol=1e-9):
+                    continue
+                if not math.isclose(float(row["openAvgPrice"]),entry_price,rel_tol=1e-5,abs_tol=1e-8):
+                    continue
+                gross, net, funding, ofee, cfee, close = [float(row[k]) for k in ("pnl","netProfit","totalFunding","openFee","closeFee","closeAvgPrice")]
+                if not all(math.isfinite(x) for x in (gross,net,funding,ofee,cfee,close)) or close<=0:
+                    continue
+                if not math.isclose(net,gross+funding+ofee+cfee,rel_tol=1e-6,abs_tol=0.0001):
+                    continue
+                candidates.append({"exchange_position_id":str(row["positionId"]),"gross_pnl":gross,
+                                   "net_pnl":net,"funding_usdt":funding,"fees_usdt":-(ofee+cfee),
+                                   "close_price":close})
+            except (TypeError,ValueError,KeyError):
+                continue
+        return candidates[0] if len(candidates)==1 else None
 
     def fetch_closed_positions_history(self, since_ms: Optional[int] = None,
                                         symbols: Optional[List[str]] = None) -> List[Dict[str, Any]]:

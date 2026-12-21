@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields
 from typing import Callable, Dict, Optional
 import json
+import math
 import logging
 import os
 import sys
@@ -71,6 +72,12 @@ class Position:
     fee_data_complete: bool = False
     actual_entry_price: float = 0.0
     initial_risk_usdt: float = 0.0
+    accounting_version: str = "legacy"
+    paper_fee_rate: float = 0.0
+    paper_slippage: float = 0.0
+    paper_funding_rate: float = 0.0
+    funding_cursor: float = 0.0
+    funding_total: float = 0.0
 
 
 class TradingBot:
@@ -102,7 +109,7 @@ class TradingBot:
             if runner is not None and hasattr(runner, "logger"):
                 runner.logger = logging.getLogger("adaptive_smc_v8_0")
             if runner is not None and hasattr(runner, "BUILD_ID"):
-                runner.BUILD_ID = "adaptive-smc-v8.3b-netrr-2026-12-19"
+                pass  # runner owns build identity
         except Exception:
             pass
 
@@ -220,6 +227,20 @@ class TradingBot:
         if changed:
             self.save_state()
 
+    def _paper_costs(self, p, price, qty):
+        """Cost model only; signal/stop/target logic uses original market levels."""
+        if not self.paper or p.accounting_version != "paper_v9":
+            return price, 0.0, 0.0
+        fill = price * (1 - p.paper_slippage if p.direction == "LONG" else 1 + p.paper_slippage)
+        # Configurable fixed 8-hour funding scenario, allocated at UTC boundaries.
+        now = time.time()
+        cursor = p.funding_cursor or p.opened_at
+        periods = max(0, int(now // 28800) - int(cursor // 28800))
+        funding = periods * p.size * price * p.paper_funding_rate * (-1 if p.direction == "LONG" else 1)
+        p.funding_cursor = now
+        p.funding_total += funding
+        return fill, fill * qty * p.paper_fee_rate, funding
+
     def _close(self, price: float, reason: str):
         p=self.position; assert p
         self._update_excursions(price)
@@ -227,6 +248,7 @@ class TradingBot:
         accounting_entry=p.actual_entry_price or p.entry
         gross_pnl=(actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty
         exit_fee=0.0; exit_fee_known=self.paper
+        funding=0.0
         result=self.execution_callback("CLOSE_"+p.direction,{"symbol":self.symbol,"direction":p.direction,"price":price,
             "entry":p.entry,"size":p.size,"reason":reason}) if self.execution_callback else None
         if isinstance(result,dict):
@@ -248,11 +270,16 @@ class TradingBot:
                     exit_fee_known=True
         elif self.paper:
             exit_fee_known=True
+        if self.paper:
+            actual_price, exit_fee, funding = self._paper_costs(p, actual_price, actual_qty)
+            gross_pnl=(actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty
+        if not self.paper and isinstance(result,dict) and (result.get("_already_flat") or actual_qty < p.size-1e-9):
+            raise RuntimeError("Close requires exchange reconciliation; local position retained")
         entry_fee_alloc=(p.entry_fee_remaining_usdt if actual_qty>=p.size-1e-12 else
                          p.entry_fee_usdt*actual_qty/max(p.initial_size,1e-12))
         entry_fee_alloc=min(p.entry_fee_remaining_usdt,entry_fee_alloc)
         total_fees=entry_fee_alloc+exit_fee
-        net_pnl=gross_pnl-total_fees
+        net_pnl=gross_pnl-total_fees+funding
         initial_risk=p.initial_risk_usdt or (abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12))
         gross_r=gross_pnl/initial_risk if initial_risk else 0.0
         net_r=net_pnl/initial_risk if initial_risk else 0.0
@@ -264,6 +291,8 @@ class TradingBot:
                  "sl":p.sl,"initial_sl":p.initial_sl,"tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":actual_qty,"initial_size":p.initial_size,"strategy":p.strategy,
                  "trigger":p.trigger,"reason":reason,"pnl":net_pnl,"gross_pnl":gross_pnl,"fees_usdt":total_fees,
                  "entry_fee_usdt":entry_fee_alloc,"exit_fee_usdt":exit_fee,"fee_data_complete":p.fee_data_complete,
+                 "funding_usdt":funding,"accounting_version":p.accounting_version if self.paper else "live_provisional","opened_at":p.opened_at,
+                 "actual_entry_price":accounting_entry,"initial_risk_usdt":initial_risk,
                  "r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,"amd_cycle_id":p.amd_cycle_id,
                  "quality_score":p.quality_score,"position_id":self._position_id(p),
                  "entry_health_score":int(p.entry_health_score),"mae_price":float(p.mae_price),
@@ -301,7 +330,11 @@ class TradingBot:
         if isinstance(result,dict) and "_exit_fee" in result and exit_fee_ccy in {"USDT"}:
             exit_fee=abs(float(result.get("_exit_fee") or 0.0)); exit_fee_known=True
         entry_fee_alloc=min(p.entry_fee_remaining_usdt,p.entry_fee_usdt*actual_qty/max(p.initial_size,1e-12))
-        total_fees=entry_fee_alloc+exit_fee; net_pnl=gross_pnl-total_fees
+        funding=0.0
+        if self.paper:
+            actual_price,exit_fee,funding=self._paper_costs(p,actual_price,actual_qty)
+            gross_pnl=(actual_price-accounting_entry)*actual_qty if p.direction=="LONG" else (accounting_entry-actual_price)*actual_qty
+        total_fees=entry_fee_alloc+exit_fee; net_pnl=gross_pnl-total_fees+funding
         initial_risk=p.initial_risk_usdt or (abs(p.entry-p.initial_sl)*max(p.initial_size,1e-12))
         gross_r=gross_pnl/initial_risk if initial_risk else r_multiple
         net_r=net_pnl/initial_risk if initial_risk else r_multiple
@@ -312,6 +345,8 @@ class TradingBot:
         payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":actual_price,"entry":p.entry,
                  "size":actual_qty,"initial_size":p.initial_size,"trigger":p.trigger,"reason":reason,"pnl":net_pnl,
                  "gross_pnl":gross_pnl,"fees_usdt":total_fees,"entry_fee_usdt":entry_fee_alloc,"exit_fee_usdt":exit_fee,
+                 "funding_usdt":funding,"accounting_version":p.accounting_version if self.paper else "live_provisional","opened_at":p.opened_at,
+                 "actual_entry_price":accounting_entry,"initial_risk_usdt":initial_risk,
                  "fee_data_complete":p.fee_data_complete,"r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,
                  "position_id":self._position_id(p),"entry_health_score":int(p.entry_health_score),
                  "mae_price":float(p.mae_price),"mfe_price":float(p.mfe_price),
@@ -354,7 +389,7 @@ class TradingBot:
     def reconcile_flat(self,price:float,reason:str="EXCHANGE_CLOSED"):
         return self.reconcile_exchange_closed(price,reason) if self.position else None
 
-    def reconcile_exchange_closed(self,price:float,reason:str="EXCHANGE_CLOSED"):
+    def reconcile_exchange_closed(self,price:float,reason:str="EXCHANGE_CLOSED",confirmed:Optional[Dict]=None):
         p=self.position
         if not p:return None
         px=float(price or p.entry); accounting_entry=p.actual_entry_price or p.entry
@@ -363,6 +398,18 @@ class TradingBot:
         payload={"symbol":self.symbol,"direction":p.direction,"style":p.style,"price":px,"entry":p.entry,"sl":p.sl,
                  "tp":p.tp2,"tp1":p.tp1,"tp2":p.tp2,"size":p.size,"strategy":p.strategy,"trigger":p.trigger,
                  "reason":reason,"pnl":pnl,"r_multiple":rr}
+        if confirmed is not None:
+            px=float(confirmed["close_price"])
+            pnl=float(confirmed["net_pnl"])-p.realized_pnl
+            payload.update(price=px,pnl=pnl,r_multiple=pnl/ir if ir else 0.0,
+                           exchange_round_trip=confirmed,accounting_version="live_verified",
+                           position_id=self._position_id(p),initial_risk_usdt=ir,opened_at=p.opened_at,
+                           actual_entry_price=accounting_entry,initial_size=p.initial_size,
+                           fee_data_complete=True)
+        else:
+            payload.update(position_id=self._position_id(p),fee_data_complete=False,
+                           accounting_version="live_provisional",opened_at=p.opened_at,
+                           actual_entry_price=accounting_entry,initial_size=p.initial_size,initial_risk_usdt=ir)
         self._record_outcome(p.realized_pnl+pnl)
         self.position=None; self.save_state(); self.last_signal=f"RECONCILED {reason} @ {px:.4f}"; return {"event":"CLOSE",**payload}
 
@@ -439,6 +486,17 @@ class TradingBot:
         entry_fee_usdt=entry_fee_raw if entry_fee_ccy in {"USDT"} else 0.0
         fee_data_complete=bool(not self.paper and isinstance(result,dict) and entry_fee_ccy in {"USDT"})
         actual_entry_price=float(result.get("_entry_avg_px") or payload["entry"]) if isinstance(result,dict) else float(payload["entry"])
+        accounting_version="live_provisional" if not self.paper else "paper_v9"
+        paper_fee=paper_slip=paper_funding=0.0
+        if self.paper:
+            paper_fee=float(os.getenv("PAPER_FEE_RATE","0.0006"))
+            paper_slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
+            paper_funding=float(os.getenv("PAPER_FUNDING_RATE_8H","0"))
+            if not all(math.isfinite(v) for v in (paper_fee,paper_slip,paper_funding)) or not (0<=paper_fee<=0.01 and 0<=paper_slip<=0.01 and abs(paper_funding)<=0.01):
+                raise ValueError("Invalid PAPER cost assumptions")
+            actual_entry_price=payload["entry"]*(1+paper_slip if direction=="LONG" else 1-paper_slip)
+            entry_fee_usdt=actual_entry_price*actual_size*paper_fee
+            fee_data_complete=True
         initial_risk_usdt=abs(actual_entry_price-float(payload["sl"]))*max(actual_size,1e-12)
         self.position=Position(direction=direction,entry=payload["entry"],sl=payload["sl"],initial_sl=payload["sl"],tp=payload["tp2"],
                                tp1=payload["tp1"],tp2=payload["tp2"],size=actual_size,initial_size=actual_size,strategy=payload["strategy"],
@@ -448,9 +506,12 @@ class TradingBot:
                                quality_score=payload["quality_score"],sl_algo_id=(str(result.get("_sl_algo_id") or "") if isinstance(result,dict) else ""),
                                entry_fee_usdt=entry_fee_usdt,entry_fee_remaining_usdt=entry_fee_usdt,
                                fees_paid_usdt=entry_fee_usdt,fee_data_complete=fee_data_complete,
-                               actual_entry_price=actual_entry_price,initial_risk_usdt=initial_risk_usdt)
+                               actual_entry_price=actual_entry_price,initial_risk_usdt=initial_risk_usdt,
+                               accounting_version=accounting_version,paper_fee_rate=paper_fee,paper_slippage=paper_slip,
+                               paper_funding_rate=paper_funding,funding_cursor=time.time())
         self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"
         return {"event":"OPEN",**payload,"position_id":self._position_id(self.position),
                 "entry_fee_usdt":entry_fee_usdt,"fee_data_complete":fee_data_complete,
                 "gross_rr_tp1":TP1_R,"gross_rr_tp2":TP2_R,
-                "actual_entry_price":actual_entry_price,"initial_risk_usdt":initial_risk_usdt}
+                "actual_entry_price":actual_entry_price,"initial_risk_usdt":initial_risk_usdt,
+                "accounting_version":accounting_version,"opened_at":self.position.opened_at}

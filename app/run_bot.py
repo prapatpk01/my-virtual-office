@@ -31,7 +31,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 
-BUILD_ID = "adaptive-smc-v8.3b-bitget-2026-12-20"
+BUILD_ID = "adaptive-smc-v9.0-bitget-accounting"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -260,9 +260,13 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
 def _trade_analytics(trades):
     """Rebuild round trips and keep gross metrics separate from fee-complete net metrics."""
     groups, pending = {}, {}
+    seen_events = set()
     for event in sorted(trades, key=lambda item: float(item.get("timestamp", 0) or 0)):
         kind = str(event.get("event", "")).upper()
         if kind not in {"OPEN", "PARTIAL", "CLOSE"}: continue
+        event_id=event.get("event_id")
+        if event_id and event_id in seen_events: continue
+        if event_id: seen_events.add(event_id)
         symbol, direction = str(event.get("symbol", "UNKNOWN")), str(event.get("direction", ""))
         entry = float(event.get("entry", 0) or 0); position_id = str(event.get("position_id") or "")
         if not position_id:
@@ -273,16 +277,19 @@ def _trade_analytics(trades):
                 position_id = next((candidate for candidate in reversed(pending.get(key, [])) if not groups.get(candidate, {}).get("close")), "")
                 if not position_id: position_id = "legacy-exit:{}:{}:{}:{}".format(symbol, direction, entry, int(float(event.get("timestamp", 0) or 0) * 1000))
         row = groups.setdefault(position_id, {"position_id": position_id, "symbol": symbol, "direction": direction, "entry": entry,
-            "pnl": 0.0, "gross_pnl": 0.0, "fees_usdt": 0.0, "r": 0.0, "gross_r": 0.0,
+            "pnl": 0.0, "gross_pnl": 0.0, "fees_usdt": 0.0, "funding_usdt": 0.0, "accounting_version":"legacy", "has_open":False, "r": 0.0, "gross_r": 0.0,
             "fee_data_complete": bool(event.get("fee_data_complete", False)), "partials": [], "close": None,
             "entry_health_score": int(event.get("entry_health_score", 0) or 0),
             "mae_price": None, "mfe_price": None, "mae_r": None, "mfe_r": None})
+        if kind == "OPEN": row["has_open"] = True
+        if event.get("accounting_version"): row["accounting_version"] = event["accounting_version"]
         if event.get("entry_health_score"): row["entry_health_score"] = int(event.get("entry_health_score") or 0)
         if kind in {"PARTIAL", "CLOSE"}:
             row["fee_data_complete"] = bool(row["fee_data_complete"] and event.get("fee_data_complete", False))
             row["pnl"] += float(event.get("pnl", 0) or 0)
             row["gross_pnl"] += float(event.get("gross_pnl", event.get("pnl", 0)) or 0)
             row["fees_usdt"] += float(event.get("fees_usdt", 0) or 0)
+            row["funding_usdt"] += float(event.get("funding_usdt", 0) or 0)
             row["r"] += float(event.get("net_r_multiple", event.get("r_multiple", 0)) or 0)
             row["gross_r"] += float(event.get("gross_r_multiple", event.get("r_multiple", 0)) or 0)
         if kind == "PARTIAL": row["partials"].append(event)
@@ -293,8 +300,18 @@ def _trade_analytics(trades):
             if event.get("entry_health_score"): row["entry_health_score"] = int(event.get("entry_health_score") or 0)
     rows = [row for row in groups.values() if row.get("close")]
     for row in rows:
-        row["net_pnl"] = row["pnl"] if row["fee_data_complete"] else None
-        row["net_r"] = row["r"] if row["fee_data_complete"] else None
+        verified=row["close"].get("exchange_round_trip")
+        if verified:
+            ir=float(row["close"].get("initial_risk_usdt") or 0)
+            row.update(pnl=float(verified["net_pnl"]),gross_pnl=float(verified["gross_pnl"]),
+                       fees_usdt=float(verified["fees_usdt"]),funding_usdt=float(verified["funding_usdt"]),
+                       accounting_version="live_verified",fee_data_complete=True)
+            row["r"]=row["pnl"]/ir if ir else 0.0
+            row["gross_r"]=row["gross_pnl"]/ir if ir else 0.0
+        complete=row["accounting_version"] in {"live_verified","paper_v9"} and row["fee_data_complete"] and (row["has_open"] or verified)
+        row["net_pnl"]=row["pnl"] if complete else None
+        row["net_r"]=row["r"] if complete else None
+        row["fee_data_complete"]=bool(complete)
     return rows
 
 
@@ -340,12 +357,17 @@ def _performance_report(rows, heading):
 def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float, paper_account: dict | None = None) -> str:
     closed = [t for t in trades if t.get("event") == "CLOSE"]
     partials = [t for t in trades if t.get("event") == "PARTIAL"]
-    wins = [t for t in closed if float(t.get("pnl", 0)) > 0]
-    net = sum(float(t.get("pnl", 0)) for t in closed + partials)
+    rows=sorted(_trade_analytics(trades),key=lambda row:float(row["close"].get("timestamp",0)))
+    eligible=[row for row in rows if paper or row.get("accounting_version")=="live_verified"]
+    wins=[row for row in eligible if row["pnl"]>1e-9]
+    losses=[row for row in eligible if row["pnl"]< -1e-9]
+    breakeven=len(eligible)-len(wins)-len(losses)
+    net=sum(row["pnl"] for row in eligible)
+    metrics=_performance_metrics(eligible)
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V8.3b Net R:R Stats", "",
+        "📊 Adaptive SMC MTF V9.0 · Accounting Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
@@ -362,14 +384,19 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
 
     count = 0
     floating = 0.0
+    used_margin=0.0
+    unallocated_fees=0.0
     for symbol, bot in bots.items():
         p = bot.position
         if not p:
             continue
         count += 1
         current = float(prices.get(symbol, p.entry))
-        pnl = (current - p.entry) * p.size if p.direction == "LONG" else (p.entry - current) * p.size
-        floating += pnl
+        actual_entry=getattr(p,"actual_entry_price",0) or p.entry
+        pnl=(current-actual_entry)*p.size if p.direction=="LONG" else (actual_entry-current)*p.size
+        floating+=pnl
+        used_margin+=actual_entry*p.size/max(float(getattr(bot,"leverage",20)),1)
+        unallocated_fees+=float(getattr(p,"entry_fee_remaining_usdt",0) or 0)
         lines += [
             f"{'🟢' if p.direction == 'LONG' else '🔴'} {symbol.split('/')[0]} {p.style} {p.direction}",
             f"Entry : {p.entry:,.4f}",
@@ -386,13 +413,12 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     if not count:
         lines += ["No open positions", ""]
 
-    wr = 100 * len(wins) / len(closed) if closed else 0.0
+    wr = 100 * len(wins) / len(eligible) if eligible else 0.0
     if paper:
         account = paper_account or {}
         starting_balance = float(account.get("starting_balance", 1000.0) or 1000.0)
         realized_balance_pnl = float(account.get("realized_pnl", 0.0) or 0.0)
-        used_margin = count * margin
-        equity = starting_balance + realized_balance_pnl + floating
+        equity = starting_balance + realized_balance_pnl + floating - unallocated_fees
         available_balance = equity - used_margin
         roi = ((equity - starting_balance) / starting_balance * 100.0) if starting_balance else 0.0
         lines += [
@@ -417,9 +443,10 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"Margin Target : ${count * margin:.2f}",
         f"Floating PnL  : ${floating:+.2f}", "",
         "OVERALL", "――――――――――――――――",
-        f"Trades   : {len(closed)} ({len(wins)}W / {len(closed)-len(wins)}L)",
+        f"Trades   : {len(eligible)} ({len(wins)}W / {len(losses)}L / {breakeven}BE)",
+        f"Pending/Unverified LIVE: {len(rows)-len(eligible)}",
         f"Win rate : {wr:.0f}%",
-        f"TP1 hit  : {sum(t.get('reason') == 'TP1' for t in partials)}",
+        f"TP1 hit  : {sum(t.get('reason') == 'TP1' for t in partials) + sum(t.get('reason') == 'TP1_EXCHANGE_FULL' for t in closed)}",
         f"TP2 hit  : {sum(t.get('reason') == 'TP2' for t in closed)}",
         f"SL hit   : {sum(t.get('reason') == 'SL' for t in closed)}",
         f"Locked SL: {sum(t.get('reason') == 'LOCKED_SL' for t in closed)}",
@@ -427,31 +454,27 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"M5 opposite-distribution exits: {sum(t.get('reason') == 'RUNNER_M5_OPPOSITE_DISTRIBUTION' for t in closed)}",
         f"SMC runner exits total: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT', 'RUNNER_M5_OPPOSITE_DISTRIBUTION'} for t in closed)}",
         f"Exchange reconciles: {sum(str(t.get('reason','')).startswith('EXCHANGE_') for t in closed)}",
-        f"Ledger PnL (LIVE fee-aware where complete; PAPER/legacy gross): ${net:+.2f}", "",
+        f"Completed Position PnL (legacy mixed): ${net:+.2f}",
+        f"Gross PnL: ${metrics['gross_pnl']:+.2f}",
+        f"Net PnL (cost-complete subset): ${metrics['net_pnl']:+.2f}" if metrics["net_pnl"] is not None else "Net PnL (cost-complete): N/A",
+        f"Fees (closed): ${sum(row['fees_usdt'] for row in eligible):.4f} | Funding: ${sum(row['funding_usdt'] for row in eligible):+.4f}",
+        f"Gross PF: {_format_pf(metrics['profit_factor'])} | Gross expectancy: {metrics['expectancy_r']:+.3f}R",
+        f"Net PF: {_format_pf(metrics['net_profit_factor'])} | Net expectancy: {metrics['net_expectancy_r']:+.3f}R" if metrics["net_trades"] else "Net PF/expectancy: N/A",
+        f"Legacy/unknown: {sum(row['accounting_version']=='legacy' for row in rows)} | Paper model: {sum(row['accounting_version']=='paper_v9' for row in rows)}",
+        "Paper costs are estimates; legacy records retained.", "",
         "BY STRATEGY", "――――――――――――――――",
     ]
 
-    current_closed = [t for t in closed if t.get("style") in {"SMC_MTF_V1", "SMC_MTF_V2"}]
-    current_partials = [t for t in partials if t.get("style") in {"SMC_MTF_V1", "SMC_MTF_V2"}]
-    current_wins = sum(float(t.get("pnl", 0)) > 0 for t in current_closed)
-    current_wr = 100 * current_wins / len(current_closed) if current_closed else 0.0
-    current_pnl = sum(float(t.get("pnl", 0)) for t in current_closed + current_partials)
-    lines.append(f"SMC_MTF_V2 {len(current_closed):>2} closes · {current_wr:.0f}%WR · ${current_pnl:+.2f}")
-
-    old = [t for t in closed + partials if t.get("style") not in {"SMC_MTF_V1", "SMC_MTF_V2"}]
-    if old:
-        old_closed = [t for t in closed if t.get("style") not in {"SMC_MTF_V1", "SMC_MTF_V2"}]
-        old_pnl = sum(float(t.get("pnl", 0)) for t in old)
-        lines += ["", f"PRESERVED/RECOVERED: {len(old_closed)} closes · ${old_pnl:+.2f}"]
-
-    if closed:
-        lines += ["", "LAST 5 CLOSES", "――――――――――――――――"]
-        for idx, trade in enumerate(reversed(closed[-5:]), 1):
-            pnl = float(trade.get("pnl", 0))
-            lines.append(
-                f"{idx}. {'✅' if pnl > 0 else '❌'} {str(trade.get('symbol','')).split('/')[0]} "
-                f"{trade.get('style','')} {trade.get('direction','')} ${pnl:+.2f} — {trade.get('reason','')}"
-            )
+    current=[row for row in eligible if row["close"].get("style") in {"SMC_MTF_V1","SMC_MTF_V2"}]
+    current_wr=100*sum(row["pnl"]>1e-9 for row in current)/len(current) if current else 0.0
+    lines.append(f"SMC_MTF_V2 {len(current)} closes · {current_wr:.0f}%WR · ${sum(row['pnl'] for row in current):+.2f}")
+    if rows:
+        lines += ["", "LAST 5 COMPLETED POSITIONS", "――――――――――――――――"]
+        for idx,row in enumerate(reversed(rows[-5:]),1):
+            trade=row["close"]; pnl=row["pnl"]
+            label="PENDING" if not paper and row["accounting_version"]!="live_verified" else ("✅" if pnl>1e-9 else "❌" if pnl < -1e-9 else "➖")
+            amount="N/A" if label=="PENDING" else f"${pnl:+.2f}"
+            lines.append(f"{idx}. {label} {row['symbol'].split('/')[0]} {row['direction']} {amount} — {trade.get('reason','')}")
     return "\n".join(lines)
 
 
@@ -1135,7 +1158,10 @@ async def main() -> None:
     def record_event(event: dict | None) -> None:
         if not event:
             return
-        trades.append({**event, "timestamp": time.time(), "version": "adaptive-smc-v8.3b-netrr"})
+        pid=event.get("position_id")
+        event_id=f"{pid}:{event.get('event')}:{event.get('reason','')}" if pid else uuid.uuid4().hex
+        if any(item.get("event_id")==event_id for item in trades): return
+        trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":time.time(),"version":"adaptive-smc-v9.0-accounting"})
         save_json(ledger_path, trades[-2000:])
         if paper and event.get("event") in {"PARTIAL", "CLOSE"}:
             paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
@@ -1340,8 +1366,9 @@ async def main() -> None:
                     report = ["📐 MAE / MFE ANALYSIS", "Completed trades with excursion data: {}".format(len(rows)), "Average MAE: {:.4f}R".format(avg_mae), "Average MFE: {:.4f}R".format(avg_mfe), "MAE/MFE sampled from observed mark prices while positions are open.", "Legacy trades without excursion tracking are excluded."]
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/restats":
-                    trades.clear()
-                    save_json(ledger_path, [])
+                    open_ids={b._position_id() for b in bots.values() if b.position_open}
+                    trades[:]=[t for t in trades if t.get("position_id") in open_ids]
+                    save_json(ledger_path, trades)
                     stats_started_at = time.time()
                     save_json(stats_meta_path, {"started_at": stats_started_at})
                     queue.put_nowait({
@@ -1352,6 +1379,23 @@ async def main() -> None:
             logger.warning("Telegram polling: %s", error)
 
     blocked_external: set[str] = set()
+    last_history_sync=0.0
+
+    async def sync_closed_history():
+        nonlocal last_history_sync
+        if paper or exchange_id!="bitget" or live is None or time.monotonic()-last_history_sync<60:
+            return
+        last_history_sync=time.monotonic()
+        pending=[t for t in trades if t.get("event")=="CLOSE" and t.get("accounting_version")=="live_provisional" and not t.get("exchange_round_trip")]
+        for event in pending[-4:]:
+            try:
+                data=await asyncio.to_thread(live.fetch_confirmed_round_trip,event["symbol"],event["direction"],event["opened_at"],event["initial_size"],event["actual_entry_price"])
+                if data and not any((t.get("exchange_round_trip") or {}).get("exchange_position_id")==data["exchange_position_id"] for t in trades):
+                    event["exchange_round_trip"]=data
+                    event["accounting_version"]="live_verified"
+                    save_json(ledger_path,trades[-2000:])
+            except Exception as exc:
+                logger.warning("Bitget history sync pending: %s",type(exc).__name__)
 
     async def reconcile_live_position(symbol: str, bot: TradingBot, live_price: float = 0.0) -> bool:
         """Reconcile local state against the selected exchange; returns True if this cycle should stop."""
@@ -1371,7 +1415,18 @@ async def main() -> None:
         if bot.position_open:
             if pos is None:
                 position_before_reconcile = bot.position
-                event = bot.reconcile_exchange_closed(live_price, "EXCHANGE_CLOSED")
+                confirmed=None
+                if exchange_id=="bitget":
+                    p=bot.position
+                    try:
+                        confirmed=await asyncio.to_thread(live.fetch_confirmed_round_trip,symbol,p.direction,p.opened_at,p.initial_size,p.actual_entry_price or p.entry)
+                    except Exception as exc:
+                        logger.warning("[%s] history lookup unavailable: %s",symbol,type(exc).__name__)
+                    if confirmed is None or any((t.get("exchange_round_trip") or {}).get("exchange_position_id")==confirmed.get("exchange_position_id") for t in trades):
+                        logger.warning("[%s] PENDING RECONCILIATION — waiting for confirmed exchange history",symbol)
+                        blocked_external.add(symbol)
+                        return True
+                event = bot.reconcile_exchange_closed(live_price, "EXCHANGE_CLOSED", confirmed)
                 record_event(event)
                 record_position_health(
                     symbol, position_before_reconcile, live_price,
@@ -1391,6 +1446,8 @@ async def main() -> None:
                 attached = await asyncio.to_thread(live.fetch_attached_sl_tp, symbol, side)
                 if not attached or not attached.get("sl") or not attached.get("algo_id"):
                     raise RuntimeError("exchange SL not confirmed")
+                if not attached.get("tp") or abs(float(attached["tp"])-bot.position.tp2)>max(1e-9,abs(bot.position.tp2)*1e-6):
+                    raise RuntimeError("exchange TP2 differs from trusted state or is missing")
                 if abs(float(attached["sl"]) - bot.position.sl) > max(1e-9, abs(bot.position.sl) * 1e-6):
                     raise RuntimeError("exchange SL differs from trusted state")
                 if bot.position.sl_algo_id != str(attached["algo_id"]):
@@ -1492,6 +1549,7 @@ async def main() -> None:
     try:
         while not stop.is_set():
             await poll_commands()
+            await sync_closed_history()
             now_utc = datetime.now(timezone.utc)
 
             for symbol in symbols:
@@ -1514,7 +1572,7 @@ async def main() -> None:
 
                     # Reconcile and manage existing positions on every poll, not only on a new M5 close.
                     reconciled = await reconcile_live_position(symbol, bot, live_price)
-                    if reconciled and not bot.position_open:
+                    if reconciled:
                         continue
                     if bot.position_open and live_price:
                         position_before_check = bot.position
