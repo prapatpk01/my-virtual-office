@@ -23,6 +23,7 @@ import main_core as core
 import strategy as strategy_module
 from entry_alert_guard import EntryAlertGuardMixin
 from adaptive_v2 import paper_required, quote_ok, strategy_version
+from accounting_v21 import account_snapshot, entry_size, fill_metadata, VERSION
 from fx_session import fx_entry_session, format_next_open
 
 _LOG = core._LOG
@@ -71,6 +72,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — แยกยอด PAPER และบัญชี Bitget จริง (read-only)\n"
                 "/stats — สรุปผลเทรด\n"
+                "/bitgetledger — ประวัติปิด Position บัญชี Bitget 7 วัน (read-only)\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
@@ -117,8 +119,30 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 await self.tg.send_text(f"💰 {label} Balance: {balance:.2f} USDT")
             return
 
+        if cmd == "/bitgetledger":
+            from bitget_preflight import read_position_ledger
+            result = await read_position_ledger() if self.cfg.exchange_id == "bitget" else {"status":"skipped","detail":"Bitget only"}
+            if result["status"] in {"ok","incomplete"}:
+                label = "DEMO" if result["demo"] else "REAL"
+                await self.tg.send_text(
+                    f"BITGET {label} — history GET only ({result['days']} days)\n"
+                    f"Coverage: {result['status']} | Closed positions: {result['count']}\n"
+                    f"Exchange-reported net: {result['net']:+.4f} USDT\n"
+                    "Account-wide (may include manual trades). Not merged with PAPER. No orders sent.")
+            else:
+                await self.tg.send_text(f"BITGET ledger unavailable: {result.get('detail','unknown')}")
+            return
+
         if cmd == "/stats":
-            await self.tg.send_text(await self._build_stats_report())
+            report = await self._build_stats_report()
+            chunk = ""
+            for line in report.splitlines():
+                if chunk and len(chunk)+len(line)+1 > 3500:
+                    await self.tg.send_text(chunk)
+                    chunk = ""
+                chunk += ("\n" if chunk else "") + line
+            if chunk:
+                await self.tg.send_text(chunk)
             return
 
         if cmd == "/restats":
@@ -416,14 +440,20 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if not (entry > 0 and risk > 0 and ((direction == "long" and sl < entry < tp) or (direction == "short" and tp < entry < sl))):
             self._view[symbol] = "ENTRY BLOCKED — invalid Entry/SL/TP geometry"
             return
-        balance = await self.client.fetch_balance_usdt()
+        account = await account_snapshot(self)
         margin = float(self.cfg.margin_per_position_usd)
-        if balance < margin:
-            self._view[symbol] = f"INSUFFICIENT BALANCE ${balance:.2f}"
-            return
         notional = margin*float(self.cfg.leverage)
-        amount = notional/entry
-        if amount <= 0 or amount*entry < 5:
+        try:
+            amount = await entry_size(self, symbol, notional/entry, entry)
+        except Exception:
+            self._view[symbol] = "PAPER BLOCK — contract metadata unavailable"
+            return
+        if amount <= 0:
+            self._view[symbol] = "PAPER BLOCK — below exchange minimum"
+            return
+        required = amount*entry/self.cfg.leverage + amount*entry*self.cfg.fee_rate
+        if account["available"] is None or account["available"] < required:
+            self._view[symbol] = "PAPER BLOCK — insufficient or unavailable estimated margin"
             return
         side = "buy" if direction == "long" else "sell"
         if engine == "SMC_ICT":
@@ -477,6 +507,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "arbitration": arbitration, "entry_tf": "15m", "context_tf": "1h",
             "initial_amount": float(getattr(order, "amount", 0.0) or amount),
             "tp1_net_pnl": 0.0, "tp1_gross_pnl": 0.0, "tp1_fees": 0.0}
+        st["pos"].update(fill_metadata(order, fill, st["pos"]["initial_amount"], self.cfg.leverage,
+                                       self.cfg.exchange_id, self.cfg.fee_rate))
         self._save_state()
         caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
             f"Engine: `MA_CROSS` | Strategy: `{version}` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
@@ -531,6 +563,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "engine":"SMC_ICT", "arbitration":str(pending.get("arbitration") or "SMC_ONLY"),
             "entry_tf":"15m", "context_tf":"1h", "initial_amount":amount,
             "tp1_net_pnl":0.0, "tp1_gross_pnl":0.0, "tp1_fees":0.0}
+        from types import SimpleNamespace
+        st["pos"].update(fill_metadata(SimpleNamespace(fee_cost=order.get("fee")), fill, amount,
+                                       self.cfg.leverage, self.cfg.exchange_id, self.cfg.fee_rate))
         st["pending"]=None; self._save_state()
         await self.tg.send_text(f"🟢 *{symbol.split('/')[0]} SMC_ICT LIMIT FILLED* `{fill:.8g}`\nSL `{pending['sl']:.8g}` | TP1 `{tp1:.8g}` | TP2 `{pending['tp']:.8g}`")
 

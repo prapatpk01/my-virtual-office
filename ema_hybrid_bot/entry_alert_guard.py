@@ -107,7 +107,7 @@ class EntryAlertGuardMixin:
             pass
 
         positions: dict[str, dict] = {}
-        fee_rate = float(getattr(self.cfg, "fee_rate", 0.0) or 0.0)
+        fee_rate = float(getattr(self, "accounting_legacy_fee", 0.0005))
         for symbol in getattr(self.cfg, "symbols", []):
             pos = ((getattr(self, "state", {}) or {}).get(symbol) or {}).get("pos") or {}
             side = str(pos.get("side") or "").lower()
@@ -122,7 +122,8 @@ class EntryAlertGuardMixin:
                 "sl": float(pos.get("sl") or 0.0) or None,
             }
             initial_amount = float(pos.get("initial_amount") or amount)
-            balance -= initial_amount * entry * fee_rate
+            balance -= float(pos.get("open_fee", initial_amount * entry * fee_rate))
+            balance -= float(pos.get("funding_fee") or 0.0)
             balance += float(pos.get("tp1_net_pnl") or 0.0)
         return balance, positions
 

@@ -213,3 +213,66 @@ async def _main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(asyncio.run(_main()))
+
+
+async def read_position_ledger(env=None, *, factory=None, days=7, now_ms=None):
+    """Explicit operator request, Classic USDT futures history GET only.
+    Never merges real account history into PAPER journal.
+    """
+    import time
+    env = os.environ if env is None else env
+    if env.get("PAPER_TRADING", "").strip().lower() not in {"1", "true", "yes"}:
+        return {"status": "skipped", "detail": "PAPER required"}
+    if env.get("BITGET_PRODUCT_TYPE", PRODUCT).strip().upper() != PRODUCT:
+        return {"status": "skipped", "detail": "USDT-FUTURES required"}
+    demo = env.get("BITGET_DEMO", "false").strip().lower()
+    if demo not in {"0", "false", "no", "off", "1", "true", "yes", "on"}:
+        return {"status": "skipped", "detail": "invalid demo flag"}
+    values = [env.get(k, "") for k in KEYS]
+    if any(not v.strip() for v in values):
+        return {"status": "skipped", "detail": "missing credentials"}
+    exchange = None
+    try:
+        exchange = (factory or _new_client)({
+            "apiKey": values[0], "secret": values[1], "password": values[2],
+            "enableRateLimit": True, "timeout": 4000, "verbose": False,
+            "options": {"defaultType": "swap", "defaultSubType": "linear"},
+            **({"headers": {"paptrading": "1"}} if demo in {"1","true","yes","on"} else {}),
+        })
+        end = int(now_ms if now_ms is not None else time.time()*1000)
+        start = end - min(max(int(days), 1), 30)*86_400_000
+        by_id = {}
+        cursor = None
+        complete = False
+        async with asyncio.timeout(15):
+            for _ in range(5):
+                response = await exchange.privateMixGetV2MixPositionHistoryPosition({
+                    "productType": PRODUCT, "startTime": str(start), "endTime": str(end),
+                    "limit": "100", **({"idLessThan": cursor} if cursor else {}),
+                })
+                rows = _rows(response, "list")
+                for row in rows:
+                    if row.get("marginCoin") != "USDT":
+                        raise ValueError("unexpected currency")
+                    pid = str(row.get("positionId") or "")
+                    if not pid:
+                        raise ValueError("missing position id")
+                    by_id[pid] = _numeric(row.get("netProfit"))
+                if len(rows) < 100:
+                    complete = True
+                    break
+                nxt = str(response["data"].get("endId") or "")
+                if not nxt or nxt == cursor:
+                    break
+                cursor = nxt
+        return {"status": "ok" if complete else "incomplete", "count": len(by_id),
+                "net": sum(by_id.values(), Decimal(0)),
+                "demo": demo in {"1","true","yes","on"}, "days": min(max(int(days),1),30)}
+    except Exception as exc:
+        return {"status": "failed", "detail": type(exc).__name__}
+    finally:
+        if exchange is not None:
+            try:
+                await asyncio.wait_for(exchange.close(), timeout=3)
+            except Exception:
+                pass

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 from adaptive_v2 import record_version
+from accounting_v21 import VERSION, LEGACY_RATE, fee_schedule, account_snapshot, mark_from_ticker, settle_funding, record_size_change
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -151,6 +152,10 @@ class Bot(base.Bot):
 
     def __init__(self):
         super().__init__()
+        self.accounting_legacy_fee = float(self.cfg.fee_rate)
+        self.cfg.fee_rate, self.paper_maker_fee = fee_schedule(self.cfg.exchange_id)
+        self.client._fee_rate = self.cfg.fee_rate
+        _LOG.info("[EMA ACCOUNTING] version=%s exchange=%s PAPER taker=%.6f maker-reference=%.6f", VERSION, self.cfg.exchange_id, self.cfg.fee_rate, self.paper_maker_fee)
         self.strat = EMAHybridProStrategy(self.cfg.strategy_config())
         self._okx_reconnect_lock = asyncio.Lock()
         # Short-lived closed-candle cache avoids repeated identical OKX OHLCV
@@ -292,7 +297,7 @@ class Bot(base.Bot):
         open_fee = (
             float(stored_open_fee)
             if stored_open_fee is not None
-            else initial_amount * entry * float(getattr(self.cfg, "fee_rate", 0.0) or 0.0)
+            else initial_amount * entry * float(pos.get("fee_rate", LEGACY_RATE))
         )
         open_fee_source = str(pos.get("open_fee_source") or (
             "CONFIG_ESTIMATE_LEGACY" if stored_open_fee is None else "RECORDED_FILL"
@@ -300,15 +305,21 @@ class Bot(base.Bot):
         gross = tp1_gross + final_gross
         # fee_cost is signed: positive = charged, negative = rebate.
         fees = tp1_fees + final_fee + open_fee
-        net = gross - fees
-        risk = float(pos.get("risk") or abs(entry - float(pos.get("initial_sl") or pos.get("sl") or 0.0)))
+        funding = float(pos.get("funding_fee") or 0.0)
+        net = gross - fees - funding
+        initial_stop = float(pos.get("initial_sl") or 0.0)
+        risk = abs(entry-initial_stop) if initial_stop > 0 else float(pos.get("risk") or 0.0)
         risk_usd = risk * initial_amount
         open_ms = int(pos.get("opened_ms") or 0)
         close_ms = int(time.time() * 1000)
         trigger = str(pos.get("trigger") or "")
         setup_key = _setup_key_from_trigger(trigger)
         row = {
-            "schema_version": 2,
+            "schema_version": 3,
+            "exchange_id": pos.get("exchange_id", "LEGACY/UNKNOWN"),
+            "accounting_version": pos.get("accounting_version", "LEGACY"),
+            "fee_model_version": pos.get("fee_model_version", "LEGACY"),
+            "fee_rate": pos.get("fee_rate"),
             "trade_id": f"{symbol}:{open_ms}:{close_ms}",
             "open_ms": open_ms,
             "close_ms": close_ms,
@@ -346,7 +357,11 @@ class Bot(base.Bot):
             "final_fee": round(final_fee, 8),
             "open_fee": round(open_fee, 8),
             "open_fee_source": open_fee_source,
-            "funding_fee": 0.0,
+            "funding_fee": round(funding, 8),
+            "funding_source": pos.get("funding_source", "NOT_MODELED"),
+            "funding_event_count": pos.get("funding_event_count", 0),
+            "tp1_actual_pct": round(100*float(pos.get("tp1_trimmed") or 0.0)/initial_amount, 4) if initial_amount else None,
+            "margin_roi_pct": round(100*net/float(pos["margin_usd"]), 4) if float(pos.get("margin_usd") or 0.0)>0 else None,
             "gross_pnl": round(gross, 8),
             "total_fees": round(fees, 8),
             "net_pnl": round(net, 8),
@@ -486,6 +501,7 @@ class Bot(base.Bot):
         if amount <= 0:
             return await super()._close_market(symbol, st, why)
 
+        await settle_funding(self, symbol, pos, force=True)
         order = await self.client.create_order(
             symbol, close_side, amount, pos_side=side, reduce_only=True
         )
@@ -530,6 +546,7 @@ class Bot(base.Bot):
         if price <= 0:
             return await super()._manage(symbol, st)
 
+        await settle_funding(self, symbol, pos)
         active_sl = float(pos.get("sl") or 0.0)
         trigger_tag = str(pos.get("trigger") or "").upper()
         # Only a target explicitly tagged from a confirmed 15M swing may close a position.
@@ -592,6 +609,7 @@ class Bot(base.Bot):
 
                 if trim_contracts > 0 and rem_contracts > 0 and trim_base < live_amount:
                     close_side = "sell" if side == "long" else "buy"
+                    await settle_funding(self, symbol, pos, force=True)
                     order = await self.client.create_order(symbol, close_side, trim_base, pos_side=side, reduce_only=True)
                     trimmed = float(order.amount or trim_base)
                     tp1_gross = float(order.realized_pnl or 0.0)
@@ -599,6 +617,7 @@ class Bot(base.Bot):
                     tp1_net = tp1_gross - tp1_fee
                     await asyncio.sleep(0.15)
                     live_amount = await self.client.fetch_position_amount(symbol, side)
+                    record_size_change(self, symbol, pos, live_amount)
                 else:
                     # Position cannot be split into two valid OKX contract orders.
                     # Keep the full position, but still apply the TP1 profit-lock SL;
@@ -651,6 +670,7 @@ class Bot(base.Bot):
             if live_amount <= 0:
                 return await self._report_close(symbol, st)
             close_side = "sell" if side == "long" else "buy"
+            await settle_funding(self, symbol, pos, force=True)
             final_order = await self.client.create_order(symbol, close_side, live_amount, pos_side=side, reduce_only=True)
             exit_reason = "TP2" if tp2_hit else ("TP1_LOCK" if pos.get("tp1_done") else "SL")
             row = self._paper_trade_finalize(symbol, pos, final_order, exit_reason) if self.cfg.paper else None
@@ -766,7 +786,8 @@ class Bot(base.Bot):
                 lines = lines[1:]
             return "📊 EMA Hybrid Advanced Stats — LIVE (Exchange data)\n" + "\n".join(lines)
 
-        balance = await self.client.fetch_balance_usdt()
+        account = await account_snapshot(self)
+        balance = account["wallet"]
         now = datetime.now(timezone.utc)
         month_start = int(datetime(now.year, now.month, 1, tzinfo=timezone.utc).timestamp() * 1000)
         configured_since = int(self.cfg.stats_since_ms() or 0)
@@ -789,12 +810,15 @@ class Bot(base.Bot):
             wins = [x for x in pnls if x > 1e-10]
             losses = [x for x in pnls if x < -1e-10]
             net_win, net_loss = sum(wins), abs(sum(losses))
-            gross_realized = sum(val(r, "gross_pnl", val(r, "net_pnl", val(r, "pnl"))) for r in block)
+            gross_values = [val(r, "gross_pnl", val(r, "net_pnl", val(r, "pnl"))) for r in block]
+            gross_realized = sum(gross_values)
+            gross_winners = sum(x for x in gross_values if x > 0)
             net = sum(pnls)
             pf = net_win / net_loss if net_loss > 1e-12 else (float("inf") if net_win > 0 else 0.0)
             rs = [val(r, "realized_r", float("nan")) for r in block]
             rs = [x for x in rs if x == x]
             fees = sum(val(r, "total_fees") for r in block)
+            funding = sum(val(r, "funding_fee") for r in block)
             peak = equity = max_dd = 0.0
             for pnl in pnls:
                 equity += pnl
@@ -813,12 +837,12 @@ class Bot(base.Bot):
             return {
                 "n": len(block), "w": len(wins), "l": len(losses),
                 "wr": len(wins) / len(block) * 100 if block else 0.0,
-                "net_win": net_win, "net_loss": net_loss, "gross_realized": gross_realized, "net": net,
+                "net_win": net_win, "net_loss": net_loss, "gross_realized": gross_realized, "gross_winners": gross_winners, "net": net,
                 "pf": pf, "avg": net / len(block) if block else 0.0,
                 "avg_win": sum(wins) / len(wins) if wins else 0.0,
                 "avg_loss": sum(losses) / len(losses) if losses else 0.0,
                 "avg_r": sum(rs) / len(rs) if rs else 0.0,
-                "fees": fees, "max_dd": max_dd,
+                "fees": fees, "funding": funding, "max_dd": max_dd,
                 "avg_duration": sum(val(r, "duration_min") for r in block) / len(block) if block else 0.0,
                 "tp1": sum(1 for r in block if bool(r.get("tp1_done"))),
                 "tp1_trim": sum(1 for r in block if val(r, "tp1_trimmed") > 0),
@@ -881,9 +905,8 @@ class Bot(base.Bot):
                 try:
                     exchange = getattr(self.client, "_exchange", None)
                     if exchange is not None:
-                        ticker = await exchange.fetch_ticker(symbol)
-                        info = ticker.get("info") or {}
-                        mark = float(info.get("markPx") or ticker.get("last") or ticker.get("close") or 0.0)
+                        ticker = await self.client.fetch_ticker(symbol)
+                        mark = mark_from_ticker(ticker) or 0.0
                         if mark > 0 and entry > 0:
                             unrealized = (mark - entry) * amount if is_long else (entry - mark) * amount
                 except Exception as exc:
@@ -912,10 +935,21 @@ class Bot(base.Bot):
                     f"SMC_ICT LIMIT @ {val(pending, 'entry'):.8g}")
 
         sep = "━━━━━━━━━━━━━━━━━━━━"
+        current_trims = [val(r, "tp1_actual_pct") for r in rows if r.get("accounting_version")==VERSION and r.get("tp1_done") and r.get("tp1_actual_pct") is not None]
+        current_roi = [val(r, "margin_roi_pct") for r in rows if r.get("accounting_version")==VERSION and r.get("margin_roi_pct") is not None]
+        def mean_pct(values):
+            return f"{sum(values)/len(values):+.2f}%" if values else "N/A"
+        def money(v):
+            return "N/A" if v is None else f"${v:+.2f}"
         out = [
-            "📊 EMA HYBRID — STATS V4",
+            "📊 EMA HYBRID — STATS V5",
+            f"Accounting {VERSION} | {self.cfg.exchange_id.upper()} | Taker {self.cfg.fee_rate*100:.3f}%",
+            f"Wallet {money(balance)} | Equity {money(account['equity'])}",
+            f"Used margin {money(account['used'])} | Reserved {money(account['reserved'])}",
+            f"Available est. {money(account['available'])} | uPnL {money(account['unrealized'])}",
+            "Cross margin estimate; liquidation/maintenance margin not modeled.",
             f"💰 Balance: ${balance:.2f} | Mode: PAPER",
-            f"🧾 Journal schema: v2 | Closed trades: {len(rows)}",
+            f"🧾 Journal schema: v3 (legacy retained) | Closed trades: {len(rows)}",
             f"📅 Stats since: {since_label}",
             "", "OPEN POSITIONS", *(open_positions or ["None"]),
             "PENDING ORDERS", *(pending_orders or ["None"]),
@@ -929,6 +963,10 @@ class Bot(base.Bot):
             f"Net winners ${all_m['net_win']:.2f} | Net losers ${all_m['net_loss']:.2f} | Fees ${all_m['fees']:.4f} | Expectancy ${all_m['avg']:+.3f}/trade",
             f"Avg win ${all_m['avg_win']:+.3f} | Avg loss ${all_m['avg_loss']:+.3f} | Realized PnL DD ${all_m['max_dd']:.2f} | Avg hold {all_m['avg_duration']:.0f}m",
             "", sep, "BY STRATEGY VERSION", *group_lines("strategy_version", version_rows),
+            f"V2.1 mean actual TP1 trim: {mean_pct(current_trims)} | mean trade margin ROI: {mean_pct(current_roi)}",
+            "", sep, "BY ACCOUNTING VERSION", *group_lines("accounting_version", rows),
+            "", sep, "BY EXCHANGE", *group_lines("exchange_id", rows),
+            f"Funding cost (signed): ${all_m['funding']:+.4f} | Fee drag: {all_m['fees']/all_m['gross_winners']*100:.1f}% of gross winners" if all_m["gross_winners"]>0 else f"Funding cost (signed): ${all_m['funding']:+.4f} | Fee drag: N/A",
             "", sep, "BY ENGINE", *group_lines("engine", rows),
             "", sep, "BY SYMBOL", *group_lines("symbol", rows),
         ]
@@ -957,12 +995,13 @@ class Bot(base.Bot):
         out.extend(["", sep, "LAST 5 CLOSED TRADES (SINCE RESET)", *recent_lines,
                     "", sep, "DATA QUALITY",
                     f"Engine attribution UNKNOWN/LEGACY: {unknown_engine}/{len(rows)} trades | Legacy entry-fee estimates: {legacy_fee_estimates}",
+                    f"Funding modeled (estimated): {sum(str(r.get('funding_source','')).startswith('ESTIMATED') for r in rows)}/{len(rows)}; incomplete: {sum('INCOMPLETE' in str(r.get('funding_source','')) for r in rows)}. Legacy not modeled.",
                     f"Calendar MTD includes all journal trades closed this month; SINCE RESET starts {since_label}."])
         out.extend(["", sep, "BY DIRECTION", *group_lines("side", rows),
                     "", sep, "BY EXIT REASON", *group_lines("exit_type", rows),
                     "", sep, "BY ARBITRATION", *group_lines("arbitration", rows),
                     "", sep, "BY SETUP", *group_lines("setup", rows),
-                    "", "Net PnL = gross realized PnL minus recorded fees; legacy fee estimates may apply."])
+                    "", "Net PnL = gross realized PnL minus trading fees and modeled signed funding; legacy estimates may apply."])
         return "\n".join(out)
 
     def _set_view_v3(self, symbol: str, _df15_alias, df15, df1h, _df1h_alias):

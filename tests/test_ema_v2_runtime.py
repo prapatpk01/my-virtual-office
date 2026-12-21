@@ -20,6 +20,8 @@ a = types.ModuleType("ccxt.async_support")
 class Fake:
     calls = 0
     def __init__(self, config): Fake.calls += 1
+    async def load_markets(self): pass
+    def market(self, symbol): return {"contractSize":1,"precision":{"amount":0.01},"limits":{"amount":{"min":0.01},"cost":{"min":5}}}
 a.bitget = a.okx = Fake; ccxt.async_support = a
 sys.modules.update({"ccxt": ccxt, "ccxt.async_support": a})
 spec = importlib.util.spec_from_file_location("ema_runtime", "ema_hybrid_bot/main.py")
@@ -69,7 +71,7 @@ with tempfile.TemporaryDirectory() as state:
         bot.strat.correlation_guard=lambda *args:False
         bot.client.fetch_ticker=AsyncMock(return_value={"last":100})
         bot.client.fetch_balance_usdt=AsyncMock(return_value=10000)
-        bot.client.create_order=AsyncMock(return_value=types.SimpleNamespace(avg_price=100,amount=4))
+        bot.client.create_order=AsyncMock(return_value=types.SimpleNamespace(avg_price=100,amount=4,fee_cost=0.24))
         bot.tg.send_text=AsyncMock()
         m.core.ema_build_entry_chart=None
         st={}
@@ -77,6 +79,8 @@ with tempfile.TemporaryDirectory() as state:
         assert bot.client.create_order.await_count==1
         assert st["pos"]["strategy_version"]=="V2"
         assert st["pos"]["leverage"]==20
+        assert st["pos"]["open_fee"]==0.24 and st["pos"]["accounting_version"]=="V2.1"
+        assert bot.client._fee_rate==0.0006
         assert abs(st["pos"]["tp1_price"]-100.61)<1e-9
         assert abs(st["pos"]["tp"]-100.84)<1e-9
         await bot._scan_active_engines(symbol,st)
@@ -86,6 +90,16 @@ with tempfile.TemporaryDirectory() as state:
         bot.client.fetch_ticker.return_value={"last":101}
         await bot._scan_active_engines(symbol,{})
         assert bot.client.create_order.await_count==1, "quote chase not blocked"
+        pos=st["pos"]
+        pos.update(tp1_gross_pnl=1.0,tp1_net_pnl=.85,tp1_fees=.15,tp1_trimmed=2.8,funding_fee=.08)
+        done=bot._paper_trade_finalize(symbol,pos,types.SimpleNamespace(realized_pnl=.7,fee_cost=.07,avg_price=100.84),"TP2")
+        assert abs(done["net_pnl"]-1.16)<1e-9,done
+        assert done["exchange_id"]=="bitget" and done["schema_version"]==3
+        assert abs(done["tp1_actual_pct"]-70)<1e-9
+        assert abs(done["net_r"]-.58)<1e-9
+        assert old in p.read_text()
+        report=await bot._build_stats_report()
+        assert "STATS V5" in report and "BY ACCOUNTING VERSION" in report
         bot.client.paper=False
         try: await bot._scan_active_engines(symbol,{})
         except RuntimeError: pass
