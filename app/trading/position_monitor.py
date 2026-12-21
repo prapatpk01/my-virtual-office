@@ -48,12 +48,13 @@ class PositionMonitor:
 
     @staticmethod
     def _health_icon(label):
-        return {"HEALTHY": "🟢", "CAUTION": "🟡", "WEAK": "🟠", "CRITICAL": "🔴"}.get(label, "⚪")
+        return {"HEALTHY": "🟢", "CAUTION": "🟠", "WEAK": "🔴", "CRITICAL": "🔴"}.get(label, "⚪")
 
     def _event(self, event, payload):
         """Emit compact, human-readable event blocks; keep the event tag searchable."""
         symbol = payload.get("symbol", "N/A")
         strategy = payload.get("strategy", "N/A")
+        header = "[POSITION HEALTH HISTORY]"
         lines = [f"[{event}] {symbol} | {strategy}"]
         if event == "ENTRY":
             lines += [
@@ -69,6 +70,8 @@ class PositionMonitor:
         elif event == "MONITOR":
             health = payload.get("health") or {}
             components = health.get("components") or {}
+            label = health.get("label", "UNKNOWN")
+            header = f"{self._health_icon(label)} {label} | {header}"
             lines += [
                 f"   Side        : {payload.get('side', 'N/A')}",
                 f"   Entry       : {_price(payload.get('entry'))} | Mark: {_price(payload.get('mark'))}",
@@ -78,7 +81,7 @@ class PositionMonitor:
                 f"   TP1         : {_price(payload.get('tp1'))} | {_distance(payload.get('distance_tp1'))} | {payload.get('tp1_status', 'N/A')}",
                 f"   TP2         : {_price(payload.get('tp2'))} | {_distance(payload.get('distance_tp2'))} | {payload.get('tp2_status', 'N/A')}",
                 "   POSITION HEALTH",
-                f"   Score       : {health.get('score', 'N/A')}/100 {self._health_icon(health.get('label'))} {health.get('label', 'UNKNOWN')}",
+                f"   Score       : {health.get('score', 'N/A')}/100",
                 f"   Trend       : {health.get('trend', 'UNKNOWN')} ({components.get('trend', 0)}/30)",
                 f"   Structure   : {health.get('structure', 'UNKNOWN')} ({components.get('structure', 0)}/25)",
                 f"   Momentum    : {health.get('momentum', 'UNKNOWN')} ({components.get('momentum', 0)}/25)",
@@ -105,7 +108,7 @@ class PositionMonitor:
         # may split embedded newlines into separate rows, making a single
         # position look like several unrelated messages.
         message = " | ".join(part.strip() for part in lines if part.strip())
-        logger.info("[POSITION HEALTH HISTORY] %s", message)
+        logger.info("%s %s", header, message)
 
     def on_entry(self, *, symbol, strategy, side, entry, amount, stop_loss=None, tp1=None, tp2=None, paper=True, setup=None, module=None, confidence=None):
         key = self._key(symbol, strategy)
