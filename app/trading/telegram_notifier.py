@@ -336,7 +336,7 @@ class TelegramNotifier:
         usd_sign = "+" if pnl_usd >= 0 else "-"
 
         # ── Trade result from the exchange fill (the real numbers) ─────────
-        if fill.get("net_pnl") is not None:
+        if outcome.get("paper_mode") is not True and fill.get("net_pnl") is not None:
             net = fill["net_pnl"]
             n_sign = "+" if net >= 0 else "-"
             fees_total = (fill.get("entry_fee_alloc") or 0) + (fill.get("exit_fee") or 0)
@@ -637,8 +637,11 @@ class TelegramNotifier:
         return "\n".join(lines)
 
     def _stats_after_reset(self, current: dict) -> dict:
+        if current.get("source") == "paper_ledger_v2":
+            from .sentinel_stats import apply_paper_stats_window
+            return apply_paper_stats_window(current, self._stats_reset_at)
         base = self._stats_reset_baseline
-        if not base:
+        if not base or base.get("source") == "paper_ledger_v2":
             return current
         out = copy.deepcopy(current)
         for key in ("trades", "wins", "losses", "tp1", "tp2", "sl", "untracked"):
@@ -768,8 +771,13 @@ class TelegramNotifier:
             # Real stats from OKX positions-history (post-fee). Sent as PLAIN
             # TEXT (parse_mode="") so the emoji + rule-line layout isn't mangled.
             s = self._stats_after_reset(await self._fetch_stats())
-            from .adaptive_stats import render_adaptive_stats
-            await self._send(render_adaptive_stats(s), parse_mode="")
+            if s.get("source") == "paper_ledger_v2":
+                from .sentinel_stats import render_paper_stats, telegram_chunks
+                for chunk in telegram_chunks(render_paper_stats(s)):
+                    await self._send(chunk, parse_mode="")
+            else:
+                from .adaptive_stats import render_adaptive_stats
+                await self._send(render_adaptive_stats(s), parse_mode="")
 
         elif cmd == "restats":
             try:
@@ -783,15 +791,16 @@ class TelegramNotifier:
                 return
             reset_at = time.time()
             try:
-                self._save_stats_reset(copy.deepcopy(s), reset_at)
+                baseline = {"source": "paper_ledger_v2"} if s.get("source") == "paper_ledger_v2" else copy.deepcopy(s)
+                self._save_stats_reset(baseline, reset_at)
             except Exception as e:
                 logger.error("[Stats] /restats baseline persistence failed: %s", e)
                 await self._send("⚠️ Could not persist reset baseline; reset was not applied.", parse_mode="")
                 return
-            self._stats_reset_baseline = copy.deepcopy(s)
+            self._stats_reset_baseline = baseline
             self._stats_reset_at = reset_at
             await self._send(
-                "♻️ Stats reset\n/stats now counts closed trades from this reset point onward.\nOKX history is not deleted; balance and open positions stay live.",
+                "♻️ Stats reset\n/stats now counts closed trades from this reset point onward.\nTrade history is retained; account balance and open positions are unchanged.",
                 parse_mode="",
             )
 
@@ -850,3 +859,4 @@ class TelegramNotifier:
 
         else:
             await self._send(f"❓ Unknown command: `{text}`\nType /help for commands.")
+

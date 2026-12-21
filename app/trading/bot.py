@@ -329,7 +329,7 @@ class TradingBot:
             _outcome = self._sig.record_outcome(
                 symbol=sym, side=side, entry=pos_info.get("entry", 0.0), exit_price=exit_px,
                 sl=pos_info.get("stop_loss"), tp=pos_info.get("take_profit"),
-                reason=reason, strategy=strat, fill=fill,
+                reason=reason, strategy=strat, fill=fill, paper_mode=self.connector.paper,
             )
             self._entry_fills.pop(f"{sym}||{strat}", None)
             self._sig.unlock_strategy(sym, strat)
@@ -736,7 +736,7 @@ class TradingBot:
                     symbol=sym, side=pos_info["side"],
                     entry=pos_info["entry"], exit_price=exit_px,
                     sl=pos_info.get("stop_loss"), tp=pos_info.get("take_profit"),
-                    reason=trigger, strategy=strategy_name, fill=fill,
+                    reason=trigger, strategy=strategy_name, fill=fill, paper_mode=self.connector.paper,
                 )
                 self._sig.unlock_strategy(sym, strategy_name)
                 self.risk.close_position(sym, strategy=strategy_name)
@@ -1106,6 +1106,7 @@ class TradingBot:
                     # Book the partial into the paper account (fixed entry-size).
                     self._sig.record_paper_partial(
                         sym, exit_px, update.close_pct, strategy=strategy_name,
+                        filled_amount=fill["exit_sz"], reason=update.reason or "",
                     )
                     if self.telegram:
                         try:
@@ -1165,7 +1166,7 @@ class TradingBot:
                     symbol=sym, side=pos_info["side"],
                     entry=pos_info["entry"], exit_price=exit_px,
                     sl=pos_info.get("stop_loss"), tp=pos_info.get("take_profit"),
-                    reason=update.reason, strategy=strategy_name, fill=fill,
+                    reason=update.reason, strategy=strategy_name, fill=fill, paper_mode=self.connector.paper,
                 )
                 self._sig.unlock_strategy(sym, strategy_name)
                 self.risk.close_position(sym, strategy=strategy_name)
@@ -1256,7 +1257,7 @@ class TradingBot:
         exit_px = float(fill.get("exit_avg_px") or fallback_price or entry)
         outcome = self._sig.record_outcome(
             symbol=symbol, side=side, entry=entry, exit_price=exit_px,
-            sl=sl, tp=tp, reason=reason, strategy=strategy_name, fill=fill,
+            sl=sl, tp=tp, reason=reason, strategy=strategy_name, fill=fill, paper_mode=self.connector.paper,
         )
         pnl = (
             fill.get("net_pnl")
@@ -1423,7 +1424,7 @@ class TradingBot:
                             symbol=sym, side="long",
                             entry=pos["entry"], exit_price=fill["exit_avg_px"],
                             sl=pos.get("stop_loss"), tp=pos.get("take_profit"),
-                            reason="sell_signal", strategy=slot_name, fill=fill,
+                            reason="sell_signal", strategy=slot_name, fill=fill, paper_mode=self.connector.paper,
                         )
                         self._sig.unlock_strategy(sym, slot_name)
                         self.risk.close_position(sym, strategy=slot_name)
@@ -1499,7 +1500,7 @@ class TradingBot:
                                 symbol=sym, side="long",
                                 entry=existing["entry"], exit_price=fill["exit_avg_px"],
                                 sl=existing.get("stop_loss"), tp=existing.get("take_profit"),
-                                reason="sell_signal", strategy=strategy_name, fill=fill,
+                                reason="sell_signal", strategy=strategy_name, fill=fill, paper_mode=self.connector.paper,
                             )
                             self._sig.unlock_strategy(sym, strategy_name)
                             self.risk.close_position(sym, strategy=strategy_name)
@@ -1779,7 +1780,10 @@ class TradingBot:
             self._sig.open_paper_position(
                 sym, direction, entry_px, sl_p, strategy=strategy_name,
                 tp=tp_p, tp1=(signal.metadata or {}).get("tp1_price"),
-                paper_mode=self.connector.paper,
+                paper_mode=self.connector.paper, amount=entry_sz,
+                leverage=leverage if is_futures else 1,
+                module=(signal.metadata or {}).get("selected_strategy"),
+                initial_sl=effective_sl,
             )
 
             # Track open time for learning engine duration calculation
@@ -2039,6 +2043,13 @@ class TradingBot:
         ADAPTIVE_STATS_SINCE_DATE, TP1/TP2/SL come from the local journal but are
         divided by the OKX trade count (rest = Untracked). Falls back to the
         internal summary in paper mode or if the exchange history isn't up."""
+        if self.connector.paper:
+            from .sentinel_stats import build_paper_snapshot
+            snapshot = await build_paper_snapshot(self)
+            logger.info("[Stats] PAPER ledger v2: closes=%d wins=%d losses=%d BE=%d open=%d",
+                        snapshot["trades"], snapshot["wins"], snapshot["losses"],
+                        snapshot["breakeven"], snapshot["open_positions"])
+            return snapshot
         from .adaptive_stats import build_adaptive_stats, since_ts_for
         since = since_ts_for(os.getenv("ADAPTIVE_STATS_SINCE_DATE",
                                        os.getenv("STATS_SINCE_DATE", "2026-07-16")))
@@ -2208,3 +2219,4 @@ class TradingBot:
             "error":         self.state.error,
             "last_updated":  self.state.last_updated,
         }
+

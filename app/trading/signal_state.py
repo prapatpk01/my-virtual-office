@@ -160,7 +160,7 @@ class SignalState:
             "fired": self._fired[-1000:],
             "outcomes": self._outcomes[-500:],
             "pending": self._pending,
-            "paper_balance": round(self._paper_balance, 2),
+            "paper_balance": self._paper_balance,
             "paper_positions": self._paper_positions,
         }
         tmp_path = None
@@ -287,7 +287,7 @@ class SignalState:
                     symbol=symbol, side=side,
                     entry=entry, exit_price=exit_price,
                     sl=sl, tp=tp, reason=hit,
-                    strategy=item.get("strategy", ""),
+                    strategy=item.get("strategy", ""), virtual=True,
                 )
                 resolved.append((hit, exit_price, outcome))
                 logger.info("Virtual %s %s → %s @ %.4f (entry %.4f)", side, symbol, hit, exit_price, entry)
@@ -325,15 +325,18 @@ class SignalState:
 
     def open_paper_position(self, symbol: str, side: str, entry: float,
                             sl, strategy: str = "", *, tp=None, tp1=None,
-                            paper_mode: bool = True) -> None:
+                            paper_mode: bool = True, amount=None, leverage=None,
+                            module=None, initial_sl=None) -> None:
         """Snapshot a paper position at entry so partial TPs and the final
-        close book consistently against one fixed size (5% margin × 20x of the
-        balance at open), instead of re-sizing off the balance at close time."""
+        close book consistently against the filled paper size. Legacy/live-shadow
+        callers without a paper fill retain the historical sizing model."""
         if not entry:
             return
         margin   = self._paper_balance * PAPER_MARGIN_PCT
         notional = margin * PAPER_LEVERAGE
-        amount   = notional / entry
+        actual_size = paper_mode and amount is not None and amount > 0
+        amount = float(amount) if actual_size else notional / entry
+        risk_stop = initial_sl if actual_size and initial_sl is not None else sl
         self._paper_positions[self._paper_key(symbol, strategy)] = {
             "side":       side,
             "entry":      entry,
@@ -343,14 +346,20 @@ class SignalState:
             "paper_mode":  bool(paper_mode),
             "amount":     amount,       # remaining size (shrinks on partials)
             "init_amount": amount,      # original size (for R computation)
-            "risk_price": abs(entry - sl) if sl else 0.0,
+            "risk_price": abs(entry - risk_stop) if risk_stop else 0.0,
+            "ledger_version": 2 if actual_size else 1,
+            "leverage": float(leverage) if leverage else None,
+            "module": module or "UNKNOWN",
+            "tp1_hit": False,
+            "partial_count": 0,
+            "fees": 0.0,
             "realized":   0.0,          # net $ already banked from partials
             "ts":         int(time.time() * 1000),
         }
         self._save()
 
     def record_paper_partial(self, symbol: str, exit_price: float,
-                             close_frac: float, strategy: str = "") -> dict | None:
+                             close_frac: float, strategy: str = "", *, filled_amount=None, reason="") -> dict | None:
         """Book a partial close (e.g. TP1 taking 50%) into the paper account.
         Returns {pnl_usd, pnl_pct, balance_after} for the notifier, or None if
         no paper position is tracked (e.g. reconciled/legacy positions)."""
@@ -358,7 +367,12 @@ class SignalState:
         if not pp or pp["amount"] <= 0:
             return None
         is_long = pp["side"] in ("buy", "long")
-        amt   = pp["amount"] * close_frac
+        amt = pp["amount"] * close_frac
+        if pp.get("ledger_version") == 2 and filled_amount is not None:
+            amt = float(filled_amount)
+        amt = min(pp["amount"], max(0.0, amt))
+        if not amt:
+            return None
         entry = pp["entry"]
         gross = (exit_price - entry) * amt if is_long else (entry - exit_price) * amt
         fees  = (entry + exit_price) * amt * PAPER_TAKER_FEE
@@ -366,6 +380,10 @@ class SignalState:
         base  = self._paper_balance
         self._paper_balance += pnl
         pp["realized"] += pnl
+        if pp.get("ledger_version") == 2:
+            pp["partial_count"] += 1
+            pp["fees"] += fees
+            pp["tp1_hit"] = pp["tp1_hit"] or "tp1" in reason.lower() or (pp["partial_count"] == 1 and bool(pp.get("tp1")))
         pp["amount"]   -= amt
         self._save()
         return {
@@ -376,7 +394,7 @@ class SignalState:
 
     def record_outcome(self, symbol: str, side: str, entry: float,
                        exit_price: float, sl, tp, reason: str, strategy: str = "",
-                       fill: dict | None = None) -> dict:
+                       fill: dict | None = None, *, virtual=False, paper_mode=None) -> dict:
         """Book a closed trade into the paper account and log the outcome.
 
         Computes the *actual* directional P&L (in $ and %) from a $1000
@@ -387,7 +405,7 @@ class SignalState:
         so the balance stays coherent. Returns the outcome dict.
         """
         is_long = side in ("buy", "long")
-        pp = self._paper_positions.pop(self._paper_key(symbol, strategy), None)
+        pp = None if virtual else self._paper_positions.pop(self._paper_key(symbol, strategy), None)
 
         if pp is not None:
             # Coherent close: use the snapshotted size + any banked partials.
@@ -411,16 +429,18 @@ class SignalState:
             gross    = price_move * amount
             fees     = (entry + exit_price) * amount * PAPER_TAKER_FEE
             pnl_usd  = gross - fees
-            self._paper_balance += pnl_usd
+            if not virtual:
+                self._paper_balance += pnl_usd
 
-        base_bal = self._paper_balance - pnl_usd
+        base_bal = self._paper_balance if virtual else self._paper_balance - pnl_usd
         pnl_pct  = (pnl_usd / base_bal * 100) if base_bal else 0.0
 
         # When the exchange's post-fill accounting is available (avgPx/fillSz/
         # fee/realized pnl -> net_pnl), ITS sign decides win/loss — the real
         # fill is the truth; the paper model above is just the running $1000
         # simulation for stats.
-        won = (fill["net_pnl"] > 0) if (fill and fill.get("net_pnl") is not None) else pnl_usd > 0
+        mode = pp.get("paper_mode", paper_mode) if pp else paper_mode
+        won = (fill["net_pnl"] > 0) if (mode is not True and fill and fill.get("net_pnl") is not None) else round(pnl_usd, 2) > 0
         label, emoji = classify_exit_reason(reason, won)
 
         outcome = {
@@ -440,6 +460,13 @@ class SignalState:
             "won":          won,
             "strategy":     strategy,
             "fill":         fill,
+            "virtual": virtual,
+            "paper_mode": mode,
+            "ledger_version": pp.get("ledger_version", 1) if pp else 0,
+            "module": pp.get("module", "UNKNOWN") if pp else "UNKNOWN",
+            "tp1_hit": pp.get("tp1_hit") if pp and pp.get("ledger_version") == 2 else None,
+            "partial_realized": pp.get("realized", 0.0) if pp else None,
+            "fees": pp.get("fees", 0.0) + fees if pp and pp.get("ledger_version") == 2 else None,
             "ts":           int(time.time() * 1000),
         }
         self._outcomes.append(outcome)
@@ -472,7 +499,7 @@ class SignalState:
         """Per-strategy signal count and WR for the past N days."""
         cutoff = int(time.time() * 1000) - days * 86_400_000
         fired_r    = [f for f in self._fired    if f["ts"] >= cutoff]
-        outcomes_r = [o for o in self._outcomes if o["ts"] >= cutoff]
+        outcomes_r = [o for o in self._outcomes if o["ts"] >= cutoff and not o.get("virtual")]
 
         data: dict[str, dict] = {}
         for f in fired_r:
@@ -535,7 +562,7 @@ class SignalState:
         return round(sum(days.values()) / len(days), 1)
 
     def summary(self) -> dict:
-        out = self._outcomes
+        out = [o for o in self._outcomes if not o.get("virtual")]
         total_fired = len(self._fired)
 
         def _won(o):
@@ -591,3 +618,4 @@ class SignalState:
             "strategy_breakdown": self.strategy_stats(days=7),
             "recent":             out[-10:],
         }
+
