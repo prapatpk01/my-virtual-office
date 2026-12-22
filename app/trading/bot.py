@@ -112,7 +112,7 @@ class TradingBot:
         kwargs = {"path": state_file} if state_file else {}
         self._sig = SignalState(**kwargs)
         if connector.paper and strategies and all(
-            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1") for st in strategies
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2") for st in strategies
         ):
             self._sig.reset_paper_stats_once("sentinel_quant_v2_fresh_20261222")
 
@@ -149,8 +149,10 @@ class TradingBot:
         # [SCAN] lines during the same candle when the bot loop ticks faster.
         self._last_scan_log_bar_ts: dict[str, int] = {}
         self._quant_log_cadence = QuantLogCadence() if strategies and all(
-            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1") for st in strategies
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2") for st in strategies
         ) else None
+
+        self._quant_replay_done = set()
 
         # Warm-up: skip opening new positions for the first N ticks after
         # (re)start, so a restart doesn't fire an entry off the very first
@@ -667,6 +669,8 @@ class TradingBot:
                 logger.info("[SENTINEL HEARTBEAT 30M] mode=%s | cycle=%.1fs | next=%.0fs | execution=%ds | positions=%d | status=%s",
                             "PAPER" if self.connector.paper else "LIVE", elapsed, delay, self.interval,
                             len(self.risk.get_positions()), self.state.error or "CYCLE_COMPLETE")
+                counts, rejects = self._quant_log_cadence.summary()
+                logger.info("[QUANT FUNNEL SINCE START] scans=%s | execution_rejects=%s", counts, rejects)
             await asyncio.sleep(delay)
 
     async def _tick(self):
@@ -850,6 +854,17 @@ class TradingBot:
                 if hasattr(strategy, "_entry_threshold_bonus"):
                     strategy._entry_threshold_bonus = self.risk.entry_threshold_bonus(strategy.symbol)
                 signal = await strategy.analyze(candles, current_price, mtf_candles=mtf_candles)
+                if (self._quant_log_cadence is not None and strategy.symbol not in self._quant_replay_done
+                        and candles and mtf_candles.get("1h")):
+                    self._quant_replay_done.add(strategy.symbol)
+                    try:
+                        from .quant_setup_replay import compare_setups
+                        result = await asyncio.to_thread(compare_setups, candles, mtf_candles["1h"],
+                                                         strategy.symbol, int(time.time()*1000))
+                        logger.info("[QUANT SETUP REPLAY READ ONLY] %s | %s", strategy.symbol, result)
+                    except Exception as exc:
+                        logger.warning("[QUANT SETUP REPLAY] %s unavailable: %s", strategy.symbol, exc)
+
 
                 # 5m-entry strategies print one scan line only after a NEW
                 # 5m candle is fully closed. The strategy's own closed-candle
@@ -1656,10 +1671,12 @@ class TradingBot:
 
         quant = meta.get("engine") == "SENTINEL_QUANT"
         if quant:
-            from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE, min_net_rr, EXPANSION_TRIM
+            from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE, min_net_rr, EXPANSION_TRIM, limit_price_valid
             from .sentinel_stats import build_paper_snapshot
             from .signal_state import PAPER_TAKER_FEE
             def reject(reason):
+                if self._quant_log_cadence is not None:
+                    self._quant_log_cadence.reject(reason)
                 logger.info("[QUANT BLOCK] %s %s", sym, reason)
                 self._sig.unlock_strategy(sym, strategy_name)
                 self._cancel_pending_entry(strategy_name, reason=reason)
@@ -1667,7 +1684,7 @@ class TradingBot:
                 reject("PAPER_ONLY"); return
             limit = float(meta.get("limit_price") or 0)
             sign = 1 if direction=="long" else -1
-            if not limit or not sl_p or not tp_p or sign*(price-limit)>-.0001*limit or sign*(price-sl_p)<=0 or sign*(tp_p-price)<=0:
+            if not limit or not sl_p or not tp_p or not limit_price_valid(price,limit,direction,meta.get("entry_trigger")) or sign*(price-sl_p)<=0 or sign*(tp_p-price)<=0:
                 reject("LIMIT_NOT_MARKETABLE_OR_INVALIDATED"); return
             fee = max(FEE, PAPER_TAKER_FEE)
             module = meta.get("selected_strategy")
@@ -1895,8 +1912,11 @@ class TradingBot:
             try:
                 fresh = await self.connector.fetch_ticker(sym)
                 last = float(fresh["last"])
-                touch = float(fresh.get("ask" if direction=="long" else "bid") or last)
-                if sign*(touch-limit)>0 or sign*(last-limit)>-.0001*limit or sign*(last-sl_p)<=0 or sign*(tp_p-last)<=0:
+                quote = fresh.get("ask" if direction=="long" else "bid")
+                if meta.get("entry_trigger")=="CONFIRMED_RETEST" and not quote:
+                    reject("FRESH_SIDE_QUOTE_UNAVAILABLE"); return
+                touch = float(quote or last)
+                if sign*(touch-limit)>0 or not limit_price_valid(last,limit,direction,meta.get("entry_trigger")) or sign*(last-sl_p)<=0 or sign*(tp_p-last)<=0:
                     reject("LIMIT_TOUCH_NO_LONGER_VALID"); return
                 bid, ask = fresh.get("bid"), fresh.get("ask")
                 if bid and ask and (float(ask)-float(bid))/limit>.0006:

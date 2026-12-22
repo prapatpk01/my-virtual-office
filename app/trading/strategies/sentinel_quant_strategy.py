@@ -1,4 +1,4 @@
-"""Sentinel Quant V2.1: statistical equilibrium and volatility strategies.
+"""Sentinel Quant V2.2: statistical equilibrium and volatility strategies.
 
 Paper research only. Prior MS1.3 positions retain their original lifecycle.
 No moving-average crosses, SMC setup, lookahead, or forced candidate ranking.
@@ -20,7 +20,10 @@ FEE = max(.0006, PAPER_TAKER_FEE)
 EXPANSION_TP1_R = 1.5
 EXPANSION_TRIM = .50
 EXPANSION_MIN_NET_RR = 1.30
-MEAN_MIN_NET_RR = 1.50
+MEAN_MIN_NET_RR = 1.30
+RETEST_BARS = 4
+BALANCED_ER = .40
+COMPRESSION_PERCENTILE = .30
 # Conservative round-trip stress reserve, separate from actual paper fees.
 EXEC_RESERVE = .0006  # spread/slippage/funding allowance; not an actual funding rate
 
@@ -111,13 +114,20 @@ def risk_size(entry, sl, equity, available, leverage, fee=FEE):
     loss=abs(entry-sl)+fee*(entry+sl)+EXEC_RESERVE*entry
     return math.floor(min(equity*.005/loss, min(20.,available*.95)*leverage/entry)*1e8)/1e8
 
-def evaluate(b15,h1):
+def evaluate(b15,h1, *, symbol=""):
     """Only closed, sorted candles. Return diagnostics and setup, no orders."""
     d={"regime":"WARMUP","reason":"INSUFFICIENT_DATA","mean":None,"z":None}
     if len(b15)<100 or len(h1)<60: return d,None
     # Require the latest intraday window to be continuous; after a session gap
     # wait for fresh observations instead of treating overnight gaps as bars.
-    if any(y.timestamp-x.timestamp!=TF for x,y in zip(b15[-48:-1],b15[-47:])):
+    # Commodity feeds can have session interruptions. Require 20 fresh,
+    # consecutive bars after a gap; crypto retains the strict 48-bar gate.
+    # Never fabricate candles; indicators use actual closed observations.
+    commodity = str(symbol).split("/")[0].upper() in {"XAU","XAG","CL"}
+    required = 20 if commodity else 48
+    if any(y.timestamp-x.timestamp!=TF for x,y in zip(b15[-required:-1],b15[-required+1:])):
+        d["reason"]="SESSION_GAP_WARMUP";return d,None
+    if any(y.timestamp-x.timestamp!=4*TF for x,y in zip(h1[-4:-1],h1[-3:])):
         d["reason"]="SESSION_GAP_WARMUP";return d,None
     eq=equilibrium(aggregate30(b15[:-1]))
     if eq is None: return d,None
@@ -131,16 +141,29 @@ def evaluate(b15,h1):
     c=arr(b15,"close");px=float(c[-1]); z=(px-mean)/sigma; prevz=(c[-2]-mean)/sigma
     if min(atr,hatr)<=0: return d,None
     widths=[float(4*np.std(c[i-20:i])/np.mean(c[i-20:i])) for i in range(len(c)-65,len(c))]
-    compression=widths[-1]<=float(np.quantile(widths[:-1],.20))
+    compression=widths[-1]<=float(np.quantile(widths[:-1],COMPRESSION_PERCENTILE))
     prev_atr_pct=float(np.mean(np.array(hist)<=hatr))
     rvol=float(b15[-1].volume/max(np.median(arr(b15[-21:-1],"volume")),1e-12))
-    shock=tr[-1]>2.5*atr or true_ranges(h1)[-1]>3*max(float(np.mean(htr[-15:-1])),1e-12)
-    balanced=er<=.35 and prev_atr_pct<=.85
+    # Absolute extreme or weak-close spike stays blocked. A controlled
+    # high-volume breakout may exceed 2.5 ATR but never 3.5 ATR, and
+    # hourly shock remains a hard block.
+    hi=max(b.high for b in b15[-21:-1]);lo=min(b.low for b in b15[-21:-1])
+    breakout=px>hi or px<lo
+    last=b15[-1]
+    width=max(last.high-last.low,1e-12)
+    close_strength=(px-last.low)/width if px>hi else (last.high-px)/width
+    bar_ratio=float(tr[-1]/atr)
+    hourly_shock=htr[-1]>3*max(float(np.mean(htr[-15:-1])),1e-12)
+    controlled_breakout=compression and breakout and rvol>=2 and close_strength>=.75
+    shock=bool(hourly_shock or bar_ratio>3.5 or (bar_ratio>2.5 and not controlled_breakout))
+    balanced=er<=BALANCED_ER and prev_atr_pct<=.85
+    # More selective under elevated volatility/directional efficiency.
+    z_trigger=2.2 if prev_atr_pct>=.75 or er>=.35 else 1.8 if prev_atr_pct<=.55 and er<=.25 else 2.0
     d.update(mean=mean,sigma=sigma,z=float(z),prev_z=float(prevz),er=float(er),atr=atr,
-             atr_percentile=prev_atr_pct,band_width=widths[-1],rvol=rvol,
+             atr_percentile=prev_atr_pct,band_width=widths[-1],rvol=rvol,z_trigger=z_trigger,bar_atr=bar_ratio,
+             controlled_breakout=controlled_breakout,
              regime="SHOCK" if shock else "COMPRESSION" if compression else "BALANCED" if balanced else "DIRECTIONAL")
     if shock: d["reason"]="VOLATILITY_SHOCK";return d,None
-    hi=max(b.high for b in b15[-21:-1]);lo=min(b.low for b in b15[-21:-1])
     if compression and rvol>=1.5 and (px>hi or px<lo):
         side="long" if px>hi else "short"
         d.update(regime="EXPANSION",reason="BREAKOUT_WAIT_RETEST")
@@ -150,22 +173,33 @@ def evaluate(b15,h1):
     if compression: d["reason"]="WAIT_EXPANSION";return d,None
     if not balanced: d["reason"]="NOT_BALANCED";return d,None
     side=None
-    if prevz<=-2 and -2<z<=-1 and px>b15[-1].open and px>c[-2]: side="long"
-    if prevz>=2 and 1<=z<2 and px<b15[-1].open and px<c[-2]: side="short"
+    if prevz<=-z_trigger and -z_trigger<z<=-1 and px>b15[-1].open and px>c[-2]: side="long"
+    if prevz>=z_trigger and 1<=z<z_trigger and px<b15[-1].open and px<c[-2]: side="short"
     if not side: d["reason"]="WAIT_ZSCORE_REENTRY";return d,None
     sl=min(b.low for b in b15[-3:])-.2*atr if side=="long" else max(b.high for b in b15[-3:])+.2*atr
     plan=dict(module=QUANT_MODULES[0],side=side,entry=px,sl=sl,tp=mean,tp1=None,atr=atr,kind="limit",ts=b15[-1].timestamp)
-    if not quality(plan): d["reason"]="NET_RR_OR_RISK_BLOCK";return d,None
+    if quality_reason(plan): d["reason"]=quality_reason(plan);return d,None
     d["reason"]="MEAN_REVERSION_WAIT_LIMIT";return d,plan
 
-def quality(p):
+def quality_reason(p):
     e,s,t=p["entry"],p["sl"],p["tp"]
     risk=abs(e-s)
-    return (.0025<=risk/e<=.02 and risk<=3*p["atr"] and
-            net_rr(e,s,t,p["side"],p.get("tp1"),trim=p.get("tp1_close_pct",EXPANSION_TRIM)) >= min_net_rr(p["module"]))
+    if not .0025<=risk/e<=.02: return "STOP_DISTANCE_BLOCK"
+    if risk>3*p["atr"]: return "ATR_RISK_BLOCK"
+    if net_rr(e,s,t,p["side"],p.get("tp1"),trim=p.get("tp1_close_pct",EXPANSION_TRIM)) < min_net_rr(p["module"]):
+        return "NET_RR_BLOCK"
+    return None
+
+def quality(p):
+    return quality_reason(p) is None
+
+def limit_price_valid(price, limit, side, trigger):
+    sign=1 if side=="long" else -1
+    tolerance=0. if trigger=="CONFIRMED_RETEST" else -.0001*limit
+    return sign*(price-limit)<=tolerance
 
 class SentinelQuantStrategy(IndependentMultiStrategy):
-    VERSION="QUANT2.1"
+    VERSION="QUANT2.2"
     entry_tf="15m"
     def __init__(self,symbol):
         super().__init__(symbol)
@@ -207,34 +241,37 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
         now=int(time.time()*1000)
         b=closed(candles,TF,now);h=closed((mtf_candles or {}).get("1h"),4*TF,now)
         if not b or not h or not 0<=now-(b[-1].timestamp+TF)<=TF+90_000 or not 0<=b[-1].timestamp+TF-(h[-1].timestamp+4*TF)<4*TF:
-            self.quant_plan=None;self.quant_diag={"regime":"WAIT_DATA","reason":"STALE_OR_MISSING"};return self._quant_hold(current_price,"STALE_OR_MISSING")
+            self.quant_plan=None;self.quant_bar=None;self.quant_diag={"regime":"WAIT_DATA","reason":"STALE_OR_MISSING"};return self._quant_hold(current_price,"STALE_OR_MISSING")
         self._latest_15m=b
         bar=b[-1].timestamp
         if bar!=self.quant_bar:
             self.quant_bar=bar
-            self.quant_diag,candidate=evaluate(b,h)
+            self.quant_diag,candidate=evaluate(b,h,symbol=self.symbol)
             p=self.quant_plan
             if self._open_position:
                 self.quant_plan=None
-            elif p and p["kind"]=="breakout" and 0<bar-p["ts"]<=2*TF and self.quant_diag["regime"]!="SHOCK":
+            elif p and p["kind"]=="breakout" and 0<bar-p["ts"]<=RETEST_BARS*TF and self.quant_diag["regime"] not in ("SHOCK","WAIT_DATA","WARMUP"):
                 side,level=p["side"],p["level"]
                 last=b[-1]
                 retest=(last.low<=level+.25*p["atr"] and last.close>level and last.close>last.open) if side=="long" else (last.high>=level-.25*p["atr"] and last.close<level and last.close<last.open)
                 if retest:
                     e=last.close;sign=1 if side=="long" else -1
                     sl=min(last.low,level)-.2*p["atr"] if sign==1 else max(last.high,level)+.2*p["atr"]
+                    # Confirmation entry is a capped marketable LIMIT, not an
+                    # uncapped market chase. Use a conservative entry assumption.
+                    e+=sign*min(.0005*e,.10*abs(e-sl))
                     r=abs(e-sl)
                     target_r=p.get("target_r",1.8)
                     p.update(kind="limit",entry=e,sl=sl,tp=e+sign*target_r*r,
-                             tp1=e+sign*EXPANSION_TP1_R*r,tp1_close_pct=EXPANSION_TRIM,
+                             tp1=e+sign*EXPANSION_TP1_R*r,tp1_close_pct=EXPANSION_TRIM,entry_trigger="CONFIRMED_RETEST",
                              ts=bar,armed_ms=now)
                     self.quant_plan=p if quality(p) else None
                     self.quant_diag.update(target_r=target_r,target_tier=p.get("target_tier","MODERATE"),
                                            net_rr=net_rr(e,sl,p["tp"],side,p["tp1"]),
-                                           reason="RETEST_LIMIT_ARMED" if self.quant_plan else "NET_RR_OR_RISK_BLOCK")
+                                           reason="RETEST_LIMIT_ARMED" if self.quant_plan else quality_reason(p))
                 elif (side=="long" and last.close<level-.5*p["atr"]) or (side=="short" and last.close>level+.5*p["atr"]):
                     self.quant_plan=None
-            elif p and p["kind"]=="limit" and bar-p["ts"]<2*TF and self.quant_diag["regime"]!="SHOCK" and (p["module"]!=QUANT_MODULES[0] or self.quant_diag["regime"]=="BALANCED"):
+            elif p and p["kind"]=="limit" and bar-p["ts"]<2*TF and self.quant_diag["regime"] not in ("SHOCK","WAIT_DATA","WARMUP") and (p["module"]!=QUANT_MODULES[0] or self.quant_diag["regime"]=="BALANCED"):
                 pass
             else:
                 self.quant_plan=candidate
@@ -249,13 +286,13 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
         sign=1 if p["side"]=="long" else -1
         if sign*(current_price-p["sl"])<=0 or sign*(p["tp"]-current_price)<=0:
             self.quant_plan=None;return self._quant_hold(current_price,"SETUP_INVALIDATED")
-        if sign*(current_price-p["entry"])>-.0001*p["entry"]:
+        if not limit_price_valid(current_price,p["entry"],p["side"],p.get("entry_trigger")):
             return self._quant_hold(current_price,"WAIT_LIMIT_TOUCH")
-        if not quality(p):
-            self.quant_plan=None;return self._quant_hold(current_price,"NET_RR_OR_RISK_BLOCK")
+        if quality_reason(p):
+            self.quant_plan=None;return self._quant_hold(current_price,quality_reason(p))
         self._open_position=p["side"];self._pending_entry=True
         self.quant_plan=None
-        meta=dict(engine="SENTINEL_QUANT",strategy="SENTINEL_V9",version=self.VERSION,selected_strategy=p["module"],setup_family=p["module"],entry_trigger="OBSERVED_LIMIT_TOUCH",market_regime=self.quant_diag.get("regime"),
+        meta=dict(engine="SENTINEL_QUANT",strategy="SENTINEL_V9",version=self.VERSION,selected_strategy=p["module"],setup_family=p["module"],entry_trigger=p.get("entry_trigger","OBSERVED_LIMIT_TOUCH"),market_regime=self.quant_diag.get("regime"),
                   stop_loss=p["sl"],take_profit=p["tp"],tp1_price=p["tp1"],limit_price=p["entry"],
                   rr_ratio=abs(p["tp"]-p["entry"])/abs(p["entry"]-p["sl"]),net_rr=net_rr(p["entry"],p["sl"],p["tp"],p["side"],p["tp1"],trim=p.get("tp1_close_pct",EXPANSION_TRIM)),
                   tp1_close_pct=p.get("tp1_close_pct",EXPANSION_TRIM) if p["tp1"] else 0.,tp1_lock_r=.15,

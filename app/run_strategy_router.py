@@ -57,7 +57,7 @@ def _build_config() -> dict:
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     logger.warning(
         "[PRODUCTION CONFIG] Sentinel Quant v%s | symbols=%s | scan=%ss closed-bars-only | "
-        "MEAN_REVERSION / VOLATILITY_EXPANSION | TP1=1.5R/50%% TP2=1.8-2.2R | netRR floor=1.30 (expansion) | 1H regime / 30M VWAP / 15M closed entry | "
+        "MEAN_REVERSION / VOLATILITY_EXPANSION | TP1=1.5R/50%% TP2=1.8-2.2R | netRR floor=1.30 (both) | ER<=0.40 | compression30%% | retest4 bars | adaptive shock | capped retest LIMIT | 1H regime / 30M VWAP / 15M closed entry | "
         "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
         SentinelQuantStrategy.VERSION, config["symbols"], config["interval"],
     )
@@ -197,10 +197,10 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
         logging.getLogger("trading_bot").info(
-            "[SCAN SENTINEL %s] [%s] %s | Price=%.6g | Closed=%s | 1H Regime=%s ER=%s ATRpct=%s | 30M VWAP=%s Z=%s | 15M RVOL=%s BBW=%s | Module=%s | TP2R=%s Tier=%s NetRR=%s | %s: %s",
+            "[SCAN SENTINEL %s] [%s] %s | Price=%.6g | Closed=%s | 1H Regime=%s ER=%s ATRpct=%s | 30M VWAP=%s Z=%s | 15M RVOL=%s BBW=%s Ztrigger=%s ATRratio=%s | Module=%s | TP2R=%s Tier=%s NetRR=%s | %s: %s",
             SentinelQuantStrategy.VERSION, kind, symbol, price, closed_at, q.get("regime","WAIT_DATA"),
             _fmt_diag(q.get("er")), _fmt_diag(q.get("atr_percentile")), _fmt_diag(q.get("mean")), _fmt_diag(q.get("z")),
-            _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")), module,
+            _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")), _fmt_diag(q.get("z_trigger")), _fmt_diag(q.get("bar_atr")), module,
             _fmt_diag(meta.get("rr_ratio",plan.get("target_r",q.get("target_r")))), meta.get("target_tier") or plan.get("target_tier") or q.get("target_tier") or "-",
             _fmt_diag(meta.get("net_rr",q.get("net_rr"))), signal.type.value.upper(), reason)
         return

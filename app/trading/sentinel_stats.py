@@ -106,6 +106,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     out.update(metrics(rows))
     out["quant_only"] = metrics([r for r in rows if module_name(r) in MODULES[:2]])
     out["quant_v21"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.1"])
+    out["quant_v22"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.2"])
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
         by_strategy=group(rows, lambda r: str(r.get("strategy") or "UNKNOWN")),
@@ -197,7 +198,7 @@ def render_paper_stats(s):
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL QUANT V2.1 — PAPER", f"Stats since: {dt(s['since'])}",
+    lines = ["📊 SENTINEL QUANT V2.2 — PAPER", f"Stats since: {dt(s['since'])}",
              "Window: Quant V2 ledger (retained since reset)" if s.get("stats_epoch") else "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
@@ -251,6 +252,9 @@ def render_paper_stats(s):
     q21=s.get("quant_v21",{})
     lines += ["📊 V2.1 ONLY",line,
               f"Trades: {q21.get('trades',0)} | WR: {fmt(q21.get('win_rate'),'.1f')}% | Net: {usd(q21.get('net_pnl'),True)}", ""]
+    q22=s.get("quant_v22",{})
+    lines += ["📊 V2.2 ONLY",line,
+              f"Trades: {q22.get('trades',0)} | WR: {fmt(q22.get('win_rate'),'.1f')}% | Net: {usd(q22.get('net_pnl'),True)}", ""]
     for title, key in (("🎯 BY STRATEGY","by_strategy"),("🌐 BY SYMBOL","per_symbol"),("🧩 BY MODULE","by_module")):
         lines += [title,line]
         for name,d in s[key].items():

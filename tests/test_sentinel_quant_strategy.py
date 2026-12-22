@@ -121,7 +121,7 @@ class QuantTest(unittest.TestCase):
         self.assertAlmostEqual(net_rr(100,98,104,"long",103,trim=.5),
                                (3.5-FEE*203.5-EXEC_RESERVE*100)/(2+FEE*198+EXEC_RESERVE*100))
         self.assertLess(net_rr(100,99.7,100.66,"long",100.45),min_net_rr(QUANT_MODULES[1]))
-        self.assertEqual(min_net_rr(QUANT_MODULES[0]),1.5)
+        self.assertEqual(min_net_rr(QUANT_MODULES[0]),1.3)
 
     def test_v21_trim_is_persisted_and_restored_without_retrim(self):
         with tempfile.TemporaryDirectory() as d:
@@ -168,3 +168,54 @@ class QuantTest(unittest.TestCase):
             self.assertEqual(snap["quant_only"]["trades"],1)
 
 if __name__=="__main__": unittest.main()
+
+class QuantV22Test(unittest.TestCase):
+    def test_same_bar_data_recovery_recalculates(self):
+        b=bars([100+2*math.sin(i*.5) for i in range(120)]+[97,97.6],TF)
+        now=b[-1].timestamp+TF+2000
+        end=(b[-1].timestamp+TF)//(4*TF)*(4*TF)
+        h=bars([100+2*math.sin(i*1.8) for i in range(80)],4*TF,t=end-80*4*TF)
+        st=SentinelQuantStrategy("BTC")
+        with patch("trading.strategies.sentinel_quant_strategy.time.time",return_value=now/1000):
+            asyncio.run(st.analyze(b,97.6,{"1h":h}))
+            self.assertIsNotNone(st.quant_plan)
+            self.assertEqual(asyncio.run(st.analyze(b,97.6,{})).metadata["hold_reason"],"STALE_OR_MISSING")
+            self.assertIsNone(st.quant_bar)
+            self.assertIsNone(st.quant_plan)
+            asyncio.run(st.analyze(b,97.6,{"1h":h}))
+            self.assertNotEqual(st.quant_diag["regime"],"WAIT_DATA")
+            self.assertIsNotNone(st.quant_plan)
+
+    def test_session_gap_policy_and_cost_blocks(self):
+        from trading.strategies.sentinel_quant_strategy import quality_reason,limit_price_valid
+        b=bars([100+2*math.sin(i*.5) for i in range(140)],TF)
+        h=bars([100+2*math.sin(i*1.8) for i in range(80)],4*TF)
+        past_gap=b[:-31]+b[-30:]
+        self.assertEqual(evaluate(past_gap,h,symbol="BTC")[0]["reason"],"SESSION_GAP_WARMUP")
+        self.assertNotEqual(evaluate(past_gap,h,symbol="XAU/USDT:USDT")[0]["reason"],"SESSION_GAP_WARMUP")
+        self.assertEqual(evaluate(b[:-4]+b[-3:],h,symbol="CL")[0]["reason"],"SESSION_GAP_WARMUP")
+        self.assertTrue(limit_price_valid(100,100,"long","CONFIRMED_RETEST"))
+        self.assertTrue(limit_price_valid(100,100,"short","CONFIRMED_RETEST"))
+        self.assertFalse(limit_price_valid(100.01,100,"long","CONFIRMED_RETEST"))
+        self.assertFalse(limit_price_valid(99.99,100,"short","CONFIRMED_RETEST"))
+        self.assertFalse(limit_price_valid(100,100,"long","OBSERVED_LIMIT_TOUCH"))
+        p=dict(module="VOLATILITY_EXPANSION",entry=100,sl=99.7,tp=100.66,tp1=100.45,side="long",atr=1)
+        self.assertEqual(quality_reason(p),"NET_RR_BLOCK")
+
+    def test_replay_is_closed_only_and_counts_equal(self):
+        from trading.quant_setup_replay import compare_setups
+        b=bars([100+2*math.sin(i*.5) for i in range(320)],TF)
+        end=b[-1].timestamp+TF
+        h=bars([100+2*math.sin(i*1.8) for i in range(100)],4*TF,t=end//(4*TF)*(4*TF)-100*4*TF)
+        res=compare_setups(b,h,"BTC",end+2000)
+        self.assertGreater(res["closed_bars"],0)
+        self.assertLessEqual(res["closed_bars"],96)
+        self.assertEqual(sum(res["counts"]["V2.1"].values()),res["closed_bars"])
+        self.assertEqual(sum(res["counts"]["V2.2"].values()),res["closed_bars"])
+
+    def test_shock_threshold_blocks_extreme(self):
+        h=bars([100+2*math.sin(i*1.8) for i in range(80)],4*TF)
+        b=bars([100+2*math.sin(i*.6) for i in range(100)]+[100+.1*math.sin(i) for i in range(20)]+[105],TF,[100]*120+[400])
+        d,p=evaluate(b,h)
+        self.assertEqual(d["regime"],"SHOCK")
+        self.assertIsNone(p)

@@ -1,5 +1,6 @@
 """Quant telemetry throttling only; never used for strategy/execution scheduling."""
 from dataclasses import dataclass, field
+from collections import Counter
 
 MARKET_LOG_MS = 15 * 60_000
 HEARTBEAT_SECONDS = 30 * 60
@@ -10,6 +11,14 @@ class QuantLogCadence:
     _last_scan: dict = field(default_factory=dict)
     _data_state: dict = field(default_factory=dict)
     _heartbeat_at: float | None = None
+    _counts: Counter = field(default_factory=Counter)
+    _rejects: Counter = field(default_factory=Counter)
+
+    def reject(self, reason):
+        self._rejects[str(reason)] += 1
+
+    def summary(self):
+        return dict(self._counts), dict(self._rejects)
 
     def market(self, key, *, bar_ms, now_ms, signal_type, reason, regime):
         """Return (emit snapshot, data transition).
@@ -27,6 +36,9 @@ class QuantLogCadence:
         periodic = self._last_scan.get(key) != bucket
         if periodic:
             self._last_scan[key] = bucket
+            self._counts["SCAN:"+str(reason)] += 1
+        if signal_type != "hold":
+            self._counts["CANDIDATE:"+str(signal_type)] += 1
         return periodic or signal_type != "hold", transition
 
     def heartbeat(self, now):
