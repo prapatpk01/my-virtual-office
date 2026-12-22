@@ -120,6 +120,14 @@ with tempfile.TemporaryDirectory() as state:
         assert st22["v22"]["consumed_wave"]=="long|fixture"
         assert st22["pos"]["entry_diagnostics"]["projected_net_rr"]>=1.0
         assert st22["pos"]["mfe_r"]==0 and st22["pos"]["mae_r"]==0
+        assert bot._decision_history.latest(symbol)=="PAPER_FILLED"
+        await bot._handle_cmd("/diagnostics")
+        assert "PAPER_FILLED=1" in bot.tg.send_text.await_args.args[0]
+        original=dict(st22["pos"])
+        health=bot._position_health_report(symbol,st22["pos"],99.24,4,(df,df,df,df))
+        assert health.startswith("🔴") and "POSITION RISK=CRITICAL" in health and "TREND HEALTH=" in health,health
+        assert st22["pos"]==original, "monitor mutated position"
+
         row22=bot._paper_trade_finalize(symbol,st22["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
         assert row22["strategy_version"]=="V2.2"
         assert "V2.2 DIAGNOSTICS" in await bot._build_stats_report()

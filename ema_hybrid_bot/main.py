@@ -24,6 +24,8 @@ import strategy as strategy_module
 from entry_alert_guard import EntryAlertGuardMixin
 from adaptive_v2 import paper_required, quote_ok, strategy_version
 from adaptive_v22 import execution_quality
+from monitoring_v221 import MONITOR_VERSION, DecisionHistory, compact_decision, trend_health, position_risk
+from telegram_poll_monitor import TelegramPollMonitor
 from accounting_v21 import account_snapshot, entry_size, fill_metadata, VERSION
 from fx_session import fx_entry_session, format_next_open
 
@@ -73,6 +75,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — แยกยอด PAPER และบัญชี Bitget จริง (read-only)\n"
                 "/stats — สรุปผลเทรด\n"
+                "/diagnostics — สถิติเหตุผลบล็อกสัญญาณและ Telegram (24h)\n"
                 "/bitgetledger — ประวัติปิด Position บัญชี Bitget 7 วัน (read-only)\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
@@ -81,9 +84,14 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             )
             return
 
+        if cmd == "/diagnostics":
+            await self.tg.send_text(self._decision_history.report() + "\nTelegram: " + self._tg_poll_monitor.status())
+            return
+
         if cmd == "/status":
             lines = ["🤖 EMA Hybrid — " + ("PAPER" if self.cfg.paper else "LIVE"),
-                     "Running: " + ("YES" if self._running else "NO")]
+                     "Running: " + ("YES" if self._running else "NO"),
+                     f"Monitoring {MONITOR_VERSION} | Telegram: {self._tg_poll_monitor.status()}"]
             for symbol in self.cfg.symbols:
                 lines.append(symbol.split("/")[0] + " — " + self._view_line(symbol))
             await self.tg.send_text("\n".join(lines))
@@ -222,6 +230,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         paper_required()
         version = strategy_version()
         super().__init__()
+        self._decision_history = DecisionHistory()
+        self._health_cache = {}
+        self._tg_poll_monitor = TelegramPollMonitor(self.tg)
+        self.tg.get_updates = self._tg_poll_monitor.get_updates
         _LOG.info("[PAPER GUARD] strategy=%s mode=PAPER exchange=%s leverage=x%s", version, self.cfg.exchange_id, self.cfg.leverage)
         # Keep the MA_CROSS-entry / SMC_ICT-context router created by main_core.Bot.
         _LOG.info("[EMA HYBRID ROUTER] ACTIVE | MA_CROSS MARKET ENTRY + SMC_ICT CONTEXT")
@@ -278,6 +290,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             status = status.replace("Schedule=24/7 PAPER", f"Schedule={mode} | 15M Entry / 1H Context")
             status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | 15M Entry / 1H Context")
             self._view[symbol] = f"15M px={px:.6g} | 1H Context | {status}"
+            if self.strat.strategy_version == "V2.2":
+                self._view[symbol] = "PREVIEW (not counted) | " + self._view[symbol]
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid engine diagnostics error: {str(exc)[:140]}"
 
@@ -400,16 +414,27 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             self._save_state()
         engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
         version = engine_status.get("strategy_version", self.strat.strategy_version)
-        if version in {"V2", "V2.2"}:
+        if version == "V2.2":
+            self._decision_history.record(symbol, bar_key, engine_status)
+            summary = compact_decision(engine_status)
+            _LOG.info("[%s] EMA %s decision | %s", symbol, MONITOR_VERSION, summary)
+            self._view[symbol] = summary
+        elif version == "V2":
             _LOG.info("[%s] EMA %s decision %s", symbol, version, engine_status)
             self._view[symbol] = f"15M | {version} | {engine_status}"
         else:
             self._set_view_v3(symbol, df15, df15, df1h, df1h)
+        def outcome(reason):
+            if version == "V2.2":
+                self._decision_history.outcome(symbol, bar_key, reason)
+                _LOG.info("[%s] %s candidate outcome=%s", symbol, MONITOR_VERSION, reason)
+
         if sig is None:
             await self._send_pretrade_watch_alert(symbol, st, df15, engine_status)
             return
         guard = getattr(self.strat, "correlation_guard", None)
         if callable(guard) and guard(symbol, sig.side):
+            outcome("CORRELATION_BLOCK")
             return
         engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
         engine = str(engine_status.get("selected") or "UNKNOWN").upper()
@@ -423,14 +448,17 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if engine == "SMC_ICT":
             if market_px <= 0 or not ((direction == "long" and entry < market_px) or (direction == "short" and entry > market_px)):
                 self._view[symbol] = "SMC_ICT 15M LIMIT BLOCKED — OTE is no longer passive"
+                outcome("OTE_NOT_PASSIVE")
                 return
         elif engine == "MA_CROSS":
             if market_px <= 0:
+                outcome("QUOTE_UNAVAILABLE")
                 return
             if version in {"V2", "V2.2"}:
                 if not quote_ok(market_px, signal_entry, float(engine_status["ema13" if version == "V2.2" else "ema9"]), atr, signal_sl, direction):
                     self._view[symbol] = f"{version} BLOCK — live quote chase / structural risk"
-                    _LOG.info("[%s] V2 QUOTE_BLOCK px=%s SL=%s ATR=%s", symbol, market_px, signal_sl, atr)
+                    _LOG.info("[%s] %s QUOTE_BLOCK px=%s SL=%s ATR=%s", symbol, version, market_px, signal_sl, atr)
+                    outcome("QUOTE_BLOCK")
                     return
                 entry, sl = market_px, signal_sl
                 tp = entry + (1 if direction == "long" else -1)*1.68*abs(entry-sl)
@@ -441,10 +469,12 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 tp = entry+tp_dist if direction == "long" else entry-tp_dist
         else:
             _LOG.error("[%s] unsupported engine selected: %s", symbol, engine)
+            outcome("UNSUPPORTED_ENGINE")
             return
         risk = abs(entry-sl)
         if not (entry > 0 and risk > 0 and ((direction == "long" and sl < entry < tp) or (direction == "short" and tp < entry < sl))):
             self._view[symbol] = "ENTRY BLOCKED — invalid Entry/SL/TP geometry"
+            outcome("INVALID_GEOMETRY")
             return
         account = await account_snapshot(self)
         margin = float(self.cfg.margin_per_position_usd)
@@ -453,13 +483,16 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             amount = await entry_size(self, symbol, notional/entry, entry)
         except Exception:
             self._view[symbol] = "PAPER BLOCK — contract metadata unavailable"
+            outcome("CONTRACT_METADATA_UNAVAILABLE")
             return
         if amount <= 0:
             self._view[symbol] = "PAPER BLOCK — below exchange minimum"
+            outcome("BELOW_MINIMUM")
             return
         required = amount*entry/self.cfg.leverage + amount*entry*self.cfg.fee_rate
         if account["available"] is None or account["available"] < required:
             self._view[symbol] = "PAPER BLOCK — insufficient or unavailable estimated margin"
+            outcome("MARGIN_BLOCK")
             return
         if version == "V2.2":
             # Estimate achievable trim using the same contract quantization as TP1.
@@ -468,14 +501,17 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 rem_contracts, _ = await self.client.quantize_amount(symbol, max(amount-trim_base, 0.0))
             except Exception:
                 self._view[symbol] = "V2.2 BLOCK — partial TP metadata unavailable"
+                outcome("TRIM_METADATA_UNAVAILABLE")
                 return
             if trim_base <= 0 or rem_contracts <= 0 or trim_base >= amount:
                 self._view[symbol] = "V2.2 BLOCK — partial TP sizing unavailable"
+                outcome("TRIM_SIZE_BLOCK")
                 return
             net_rr, reason = execution_quality(ticker, entry, sl, direction, self.cfg.fee_rate, trim_base/amount)
             if reason != "PASS":
                 self._view[symbol] = f"V2.2 {reason} | projected net RR={net_rr}"
                 _LOG.info("[%s] V2.2 execution block %s net_rr=%s", symbol, reason, net_rr)
+                outcome(reason)
                 return
             engine_status["projected_net_rr"] = net_rr
             engine_status["spread_pct"] = 100*(float(ticker["ask"])-float(ticker["bid"]))/entry
@@ -486,17 +522,20 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 order = await self.client.create_limit_order(symbol, side, amount, pos_side=direction, price=entry, tp_price=tp, sl_price=sl)
             except Exception as exc:
                 _LOG.exception("[%s] SMC_ICT limit placement failed", symbol)
+                outcome("LIMIT_ORDER_ERROR")
                 await self.tg.send_text(f"❌ *{symbol.split('/')[0]} SMC_ICT LIMIT FAILED*\n{str(exc)[:160]}")
                 return
             order_id = str(getattr(order, "order_id", None) or getattr(order, "id", None) or "")
             if not order_id:
                 _LOG.error("[%s] SMC_ICT response missing order id", symbol)
+                outcome("ORDER_ID_MISSING")
                 return
             st["pending"] = {"order_id": order_id, "side": direction, "entry": entry, "sl": sl, "tp": tp,
                 "amount": amount, "atr": atr, "margin_usd": margin, "trigger": str(sig.trigger),
                 "created_ms": int(time.time()*1000), "expires_ms": int(time.time()*1000)+expiry*60_000,
                 "arbitration": arbitration, "entry_tf": "15m", "context_tf": "1h"}
             self._save_state()
+            outcome("PAPER_LIMIT_PENDING")
             tp1 = entry+self.TP1_R*risk if direction == "long" else entry-self.TP1_R*risk
             caption = (f"🟡 *{symbol.split('/')[0]} SMC_ICT 15M LIMIT PENDING*\nEntry `{entry:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
                 f"Engine: `SMC_ICT` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
@@ -514,6 +553,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             order = await self.client.create_order(symbol, side, amount, pos_side=direction, tp_price=tp, sl_price=sl)
         except Exception as exc:
             _LOG.exception("[%s] MA_CROSS market entry failed", symbol)
+            outcome("MARKET_ORDER_ERROR")
             await self.tg.send_text(f"❌ *{symbol.split('/')[0]} MA_CROSS ENTRY FAILED*\n{str(exc)[:160]}")
             return
         fill = float(getattr(order, "avg_price", 0.0) or getattr(order, "price", 0.0) or market_px)
@@ -540,6 +580,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                  "distance_atr", "candle_atr", "projected_net_rr", "spread_pct")}
             st["pos"].update(mfe_r=0.0, mae_r=0.0)
         self._save_state()
+        outcome("PAPER_FILLED")
+        if version == "V2.2":
+            self._view[symbol] = f"{symbol.split('/')[0]} OPEN {direction.upper()} | PAPER | health warming up"
         caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
             f"Engine: `MA_CROSS` | Strategy: `{version}` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
         chart = None
@@ -736,48 +779,30 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         next_name = "TP2" if tp1_done else "TP1"
         target_gap = abs(next_target - price) / price * 100.0 if next_target > 0 and price > 0 else None
 
-        # Context score: closed-candle alignment only. This is a diagnostic,
-        # not an entry filter, stop adjustment, or automatic exit condition.
+        # Closed-candle V2.2 context; risk updates with every live mark.
         df15, _df15_alias, df1h, _df1h_alias = frames
-        checks = []
-        def add_check(df, fast, slow, weight, label):
-            a, b = self._health_ema(df, fast), self._health_ema(df, slow)
-            if a is None or b is None:
-                return
-            aligned = (a > b) if side == "long" else (a < b)
-            checks.append((weight, weight if aligned else 0, label, aligned))
-        add_check(df1h, 20, 50, 50, "1H")
-        ema15 = self._health_ema(df15, 20)
-        if ema15 is not None and len(df15):
-            aligned = float(df15["close"].iloc[-1]) > ema15 if side == "long" else float(df15["close"].iloc[-1]) < ema15
-            checks.append((20, 20 if aligned else 0, "15M", aligned))
-        
-        if df15 is not None and len(df15) >= 20:
-            delta = df15["close"].diff()
-            gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
-            loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
-            denom = float(loss.iloc[-1])
-            rsi = 100.0 if denom <= 1e-12 else 100.0 - (100.0 / (1.0 + float(gain.iloc[-1]) / denom))
-            aligned = rsi >= 50.0 if side == "long" else rsi <= 50.0
-            checks.append((10, 10 if aligned else 0, "RSI", aligned))
-        available = sum(item[0] for item in checks)
-        health = round(sum(item[1] for item in checks) / available * 100.0) if available else None
-        if health is None:
-            health_label = "N/A"
-        elif health >= 80:
-            health_label = "STRONG"
-        elif health >= 60:
-            health_label = "HEALTHY"
-        elif health >= 40:
-            health_label = "CAUTION"
+        health, checks, structure = None, {}, "NOT_AVAILABLE"
+        if df15 is not None and len(df15) and df1h is not None and len(df1h):
+            key = (side, df15.index[-1], df1h.index[-1])
+            cached = self._health_cache.get(symbol)
+            if cached is None or cached[0] != key:
+                try:
+                    cached = (key, trend_health(df1h, df15, side))
+                except Exception:
+                    cached = (key, (None, {}, "DATA_ERROR"))
+                self._health_cache[symbol] = cached
+            health, checks, structure = cached[1]
+        health_label = ("N/A" if health is None else "STRONG" if health >= 80 else
+                        "HEALTHY" if health >= 60 else "CAUTION" if health >= 40 else "WEAK")
+        risk_score, risk_label, buffer_r = position_risk(side, entry, price, risk, active_sl, structure)
+        if risk_label in {"CRITICAL", "HIGH"} or health_label == "WEAK":
+            health_icon = "🔴"
+        elif risk_label in {"CAUTION", "UNKNOWN"} or health_label in {"CAUTION", "N/A"} or structure in {"DATA_ERROR", "NOT_AVAILABLE", "INSUFFICIENT_STRUCTURE"}:
+            health_icon = "🟠"
         else:
-            health_label = "WEAK"
-        # Keep all existing health thresholds; the icon is display-only.
-        health_icon = {
-            "STRONG": "🟢", "HEALTHY": "🟢",
-            "CAUTION": "🟠", "WEAK": "🔴", "N/A": "⚪",
-        }[health_label]
-        alignment = ",".join(f"{name}:{'+' if ok else '-'}" for _, _, name, ok in checks) or "data unavailable"
+            health_icon = "🟢"
+        alignment = ",".join(f"{name}:{'+' if ok else '-'}" for name, ok in checks.items()) or "data unavailable"
+        buffer_text = f"{buffer_r:+.2f}R" if buffer_r is not None else "N/A"
 
         tp1_touched = tp1 > 0 and (price >= tp1 if side == "long" else price <= tp1)
         tp2_touched = tp2 > 0 and (price >= tp2 if side == "long" else price <= tp2)
@@ -793,9 +818,31 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             f"[gross, excl. fees/funding] | R={progress_r:+.2f} | "
             f"{stop_label}={active_sl:.8g} | TP1={tp1:.8g} {tp1_state} | "
             f"TP2={tp2:.8g} {tp2_state} | Next={target_text} | "
-            f"Size={amount:.8g} | HEALTH={health_label} {health if health is not None else '—'}/100 "
-            f"[{alignment}]"
+            f"Size={amount:.8g} | TREND HEALTH={health_label} {health if health is not None else '—'}/100 "
+            f"[{alignment}] | POSITION RISK={risk_label} {risk_score if risk_score is not None else '—'}/100 "
+            f"| SL buffer={buffer_text} | Structure15M={structure}"
         )
+
+    def _maybe_status_log(self):
+        if self.strat.strategy_version != "V2.2":
+            return super()._maybe_status_log()
+        now = time.time()
+        if now - self._last_status_ts < self.cfg.status_log_interval_sec:
+            return
+        self._last_status_ts = now
+        flat = []
+        for symbol in self.cfg.symbols:
+            state = self.state.get(symbol) or {}
+            if state.get("pos") or state.get("pending"):
+                _LOG.info("%s", self._view_line(symbol))
+            else:
+                latest = self._decision_history.latest(symbol)
+                view = self._view.get(symbol, "waiting")
+                # Keep operational gates visible even when a previous decision exists.
+                reason = latest if latest and view.startswith("15M ") else "preview / waiting next closed bar" if view.startswith("PREVIEW") else view[:100]
+                flat.append(f"{symbol.split('/')[0]}={reason}")
+        _LOG.info("[EMA %s heartbeat] PAPER | flat=%s | TG=%s", MONITOR_VERSION,
+                  "; ".join(flat) or "none", self._tg_poll_monitor.status())
 
     def _view_line(self, symbol: str):
         state = self.state.get(symbol) or {}
@@ -835,7 +882,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | entry=MA_CROSS_MARKET | context=SMC_ICT | mode=PAPER", self.strat.strategy_version)
+        _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | monitoring=%s | entry=MA_CROSS_MARKET | context=SMC_ICT | mode=PAPER", self.strat.strategy_version, MONITOR_VERSION)
         return await super().start()
 
 

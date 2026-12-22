@@ -41,7 +41,7 @@ class AdaptiveV22Router(AdaptiveV2Router):
 
     def _evaluate(self, h1, m15, state):
         status = {"selected": None, "strategy_version": "V2.2", "arbitration": "WAIT",
-                  "smc": "UNAVAILABLE", "ma_cross": "NEUTRAL", "score": 0,
+                  "smc": "NOT_EVALUATED", "ma_cross": "NEUTRAL", "score": 0,
                   "bar": str(m15.index[-1]) if m15 is not None and len(m15) else "NO_BAR"}
 
         def wait(reason):
@@ -87,9 +87,12 @@ class AdaptiveV22Router(AdaptiveV2Router):
             plan = self.smc.build(h1, m15)
             highs, lows = self.smc._pivots(m15)
             if plan is None and (len(highs) < 2 or len(lows) < 2):
+                status["smc"] = "INSUFFICIENT_STRUCTURE"
                 return wait("SMC_UNAVAILABLE")
             plan_side = plan.side if plan is not None else None
             if plan_side not in {None, "long", "short"} or bias not in {None, "long", "short"}:
+                status["smc"] = "DATA_ERROR"
+                status["smc_error"] = "INVALID_DIRECTION"
                 return wait("SMC_UNAVAILABLE")
             if (plan_side is not None and plan_side != side) or (bias is not None and bias != side):
                 if state.get("pending"):
@@ -100,7 +103,9 @@ class AdaptiveV22Router(AdaptiveV2Router):
                           and plan.atr > 0 and abs(entry-plan.entry)/plan.atr <= 1.5)
             confirmed = (plan_side == side and fresh_plan) or bias == side
             status["smc"] = "CONFIRMED" if confirmed else "NEUTRAL"
-        except Exception:
+        except Exception as exc:
+            status["smc"] = "DATA_ERROR"
+            status["smc_error"] = type(exc).__name__
             return wait("SMC_UNAVAILABLE")
         # A wave is the last closed EMA8/13 cross in the current direction.
         # Persist per-symbol state across process restarts; no cross -> no trade.
@@ -188,4 +193,5 @@ class AdaptiveV22Router(AdaptiveV2Router):
         import copy
         symbol = str(m15.attrs.get("symbol", "DEFAULT")) if m15 is not None else "DEFAULT"
         _, s = self._evaluate(h1, m15, copy.deepcopy(self.states.get(symbol, {})))
-        return f"V2.2 | EMA8/13 | SMC={s['smc']} | SCORE={s['score']} | {s['arbitration']}"
+        from monitoring_v221 import compact_decision
+        return compact_decision(s)
