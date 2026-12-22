@@ -70,6 +70,7 @@ class SignalState:
         self._pending: dict[str, dict] = {}  # virtual open trades awaiting SL/TP
         self._paper_balance: float = PAPER_START_BALANCE  # running paper account
         self._paper_positions: dict[str, dict] = {}  # symbol||strategy -> open paper pos
+        self._stats_epoch: dict = {}
         self._load()
 
     # ------------------------------------------------------------------
@@ -95,6 +96,7 @@ class SignalState:
                 self._pending = data.get("pending", {})
                 self._paper_balance = float(data.get("paper_balance", PAPER_START_BALANCE))
                 self._paper_positions = data.get("paper_positions", {})
+                self._stats_epoch = data.get("stats_epoch") or {}
                 logger.info("[STATE] Loaded %s: %d locks, %d fired, %d outcomes, %d pending, %d paper positions",
                             candidate, len(self._active), len(self._fired), len(self._outcomes),
                             len(self._pending), len(self._paper_positions))
@@ -164,6 +166,7 @@ class SignalState:
             "pending": self._pending,
             "paper_balance": self._paper_balance,
             "paper_positions": self._paper_positions,
+            "stats_epoch": self._stats_epoch,
         }
         tmp_path = None
         try:
@@ -181,14 +184,58 @@ class SignalState:
                     logger.warning("[STATE] Backup snapshot could not be refreshed: %s", backup_error)
             os.replace(tmp_path, self.path)
             tmp_path = None
+            return True
         except Exception as e:
             logger.error("[STATE] Could not save state to %s: %s", self.path, e)
+            return False
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+
+    @property
+    def stats_start_balance(self) -> float:
+        return float(self._stats_epoch.get("starting_balance", PAPER_START_BALANCE))
+
+    def reset_paper_stats_once(self, reset_id: str) -> str:
+        """Version-scoped purge while flat; never change paper cash or live positions."""
+        def verify(path):
+            with open(path, encoding="utf-8") as f:
+                saved = json.load(f)
+            return saved.get("stats_epoch", {}).get("id") == reset_id
+
+        if self._stats_epoch.get("id") == reset_id:
+            # A failed backup write or interrupted migration must not resurrect old history.
+            try:
+                backup_current = verify(self.path + ".bak")
+            except (OSError, ValueError):
+                backup_current = False
+            if not backup_current:
+                if not self._save() or not verify(self.path + ".bak"):
+                    raise RuntimeError("Could not refresh stats epoch backup")
+            return "already_applied"
+        if self._paper_positions or self._active:
+            logger.warning("[QUANT STATS RESET] DEFERRED positions=%d locks=%d",
+                           len(self._paper_positions), len(self._active))
+            return "deferred"
+        previous = self._fired, self._outcomes, self._pending, self._stats_epoch
+        self._fired, self._outcomes, self._pending = [], [], {}
+        self._stats_epoch = {"id": reset_id, "reset_at": int(time.time()*1000),
+                             "starting_balance": self._paper_balance}
+        if not self._save():
+            self._fired, self._outcomes, self._pending, self._stats_epoch = previous
+            raise RuntimeError("Could not persist fresh stats epoch")
+        # Rotate the pre-reset backup out as well before any trading starts.
+        if not self._save() or not verify(self.path) or not verify(self.path + ".bak"):
+            raise RuntimeError("Could not verify fresh stats epoch on primary and backup")
+        logger.info("[QUANT STATS RESET] APPLIED id=%s removed_fired=%d removed_outcomes=%d "
+                    "removed_pending=%d trades=0 signals=0 positions=0 baseline=%.8f reset_at_ms=%d "
+                    "primary_and_backup=VERIFIED",
+                    reset_id, len(previous[0]), len(previous[1]), len(previous[2]),
+                    self._paper_balance, self._stats_epoch["reset_at"])
+        return "applied"
 
     # ------------------------------------------------------------------
     # Active signal lock
@@ -585,11 +632,11 @@ class SignalState:
                 "pending": len(self._pending),
                 "total_signals": total_fired,
                 "signals_per_day": self.signals_per_day(),
-                "start_balance": round(PAPER_START_BALANCE, 2),
+                "start_balance": round(self.stats_start_balance, 2),
                 "paper_balance": round(self._paper_balance, 2),
                 "total_pnl_usd": 0.0,
-                "return_pct": round((self._paper_balance / PAPER_START_BALANCE - 1) * 100, 2)
-                              if PAPER_START_BALANCE else 0.0,
+                "return_pct": round((self._paper_balance / self.stats_start_balance - 1) * 100, 2)
+                              if self.stats_start_balance else 0.0,
             }
 
         wins       = [o for o in out if _won(o)]
@@ -618,10 +665,10 @@ class SignalState:
             "profit_factor":      pf,
             "total_r":            round(total_r, 2),
             "total_pnl_usd":      round(total_usd, 2),
-            "start_balance":      round(PAPER_START_BALANCE, 2),
+            "start_balance":      round(self.stats_start_balance, 2),
             "paper_balance":      round(self._paper_balance, 2),
-            "return_pct":         round((self._paper_balance / PAPER_START_BALANCE - 1) * 100, 2)
-                                  if PAPER_START_BALANCE else 0.0,
+            "return_pct":         round((self._paper_balance / self.stats_start_balance - 1) * 100, 2)
+                                  if self.stats_start_balance else 0.0,
             "streak":             streak,
             "pending":            len(self._pending),
             "total_signals":      total_fired,

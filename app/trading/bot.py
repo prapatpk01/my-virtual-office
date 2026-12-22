@@ -110,6 +110,11 @@ class TradingBot:
         self._trade_history: list[TradeRecord] = []
         kwargs = {"path": state_file} if state_file else {}
         self._sig = SignalState(**kwargs)
+        if connector.paper and strategies and all(
+            getattr(st, "VERSION", None) == "QUANT2.0" for st in strategies
+        ):
+            self._sig.reset_paper_stats_once("sentinel_quant_v2_fresh_20261222")
+
         self.wt_verify: bool = os.getenv("WTV", "false").lower() == "true"
         if self.wt_verify:
             logger.info("[WTV] WaveTrend verify ENABLED (WT1 gate ±10 active)")

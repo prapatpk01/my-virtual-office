@@ -101,3 +101,43 @@ class PaperStatsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FreshQuantStatsTest(unittest.TestCase):
+    def test_reset_persists_empty_epoch_and_keeps_new_trades(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d)/"state.json")
+            s = SignalState(path)
+            now = int(time.time()*1000)
+            s._fired = [{"ts":now}]
+            s._outcomes = [{"ts":now,"pnl_usd":-12.34}]
+            s._pending = {"old":{"ts":now}}
+            s._paper_balance = 987.66
+            s._save()
+            self.assertEqual(s.reset_paper_stats_once("test-epoch"), "applied")
+            for f in (path, path+".bak"):
+                saved = json.loads(Path(f).read_text())
+                self.assertEqual((saved["fired"],saved["outcomes"],saved["pending"]),([],[],{}))
+                self.assertEqual(saved["stats_epoch"]["id"],"test-epoch")
+            s = SignalState(path)
+            bot = SimpleNamespace(_sig=s, connector=SimpleNamespace(paper=True),
+                                  risk=SimpleNamespace(get_positions=lambda:[]))
+            snap = asyncio.run(build_paper_snapshot(bot))
+            self.assertEqual((snap["trades"],snap["signals_fired"],snap["starting_balance"],
+                              snap["realized_pnl"],snap["return_pct"]), (0,0,987.66,0,0))
+            self.assertGreater(snap["since"],0)
+            s._fired.append({"ts":now+1000})
+            s._save()
+            s = SignalState(path)
+            self.assertEqual(s.reset_paper_stats_once("test-epoch"),"already_applied")
+            self.assertEqual(len(s._fired),1)
+
+    def test_reset_defers_if_position_is_open(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = SignalState(str(Path(d)/"state.json"))
+            s.open_paper_position("BTC","long",100,95,"S",amount=2)
+            s._outcomes = [{"ts":int(time.time()*1000),"pnl_usd":1}]
+            self.assertEqual(s.reset_paper_stats_once("test-epoch"),"deferred")
+            self.assertEqual(len(s._outcomes),1)
+            self.assertIn("BTC||S",s._paper_positions)

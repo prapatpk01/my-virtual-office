@@ -94,7 +94,9 @@ def exit_kind(row):
 
 
 def apply_paper_stats_window(snapshot, reset_at=None):
-    cut = float(reset_at or 0) * 1000
+    epoch = snapshot.get("stats_epoch") or {}
+    reset_at = max(float(reset_at or 0), float(epoch.get("reset_at", 0))/1000)
+    cut = reset_at * 1000
     all_rows = snapshot["_ledger"]
     rows = sorted((r for r in all_rows if number(r.get("ts"),0) > cut
                    and not r.get("virtual") and r.get("paper_mode") is not False),
@@ -167,12 +169,14 @@ async def build_paper_snapshot(bot):
         return sum(p[key] for p in positions) if all(p[key] is not None for p in positions) else None
     floating, margin = complete_sum("upnl"), complete_sum("margin")
     cash = sig.paper_balance
+    baseline = sig.stats_start_balance
     equity = cash+floating if floating is not None else None
-    snap = dict(source="paper_ledger_v2", mode="PAPER", starting_balance=PAPER_START_BALANCE,
-                balance=cash, realized_pnl=cash-PAPER_START_BALANCE, equity=equity,
+    snap = dict(source="paper_ledger_v2", mode="PAPER", starting_balance=baseline,
+                stats_epoch=dict(sig._stats_epoch),
+                balance=cash, realized_pnl=cash-baseline, equity=equity,
                 available=equity-margin if equity is not None and margin is not None else None,
                 used_margin=margin, unrealized_pnl=floating,
-                return_pct=(equity/PAPER_START_BALANCE-1)*100 if equity is not None and PAPER_START_BALANCE else None,
+                return_pct=(equity/baseline-1)*100 if equity is not None and baseline else None,
                 position_list=positions, open_positions=len(positions), pending=len(sig._pending),
                 _ledger=[dict(r) for r in sig._outcomes], _fired=[dict(r) for r in sig._fired])
     return apply_paper_stats_window(snap)
@@ -189,7 +193,7 @@ def render_paper_stats(s):
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
     lines = ["📊 SENTINEL QUANT V2 — PAPER", f"Stats since: {dt(s['since'])}",
-             "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
+             "Window: Quant V2.0 fresh ledger" if s.get("stats_epoch") else "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
