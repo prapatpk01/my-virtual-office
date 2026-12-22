@@ -858,10 +858,10 @@ class TradingBot:
                         and candles and mtf_candles.get("1h")):
                     self._quant_replay_done.add(strategy.symbol)
                     try:
-                        from .quant_setup_replay import compare_setups
+                        from .quant_setup_replay import compare_setups, format_setup_replay
                         result = await asyncio.to_thread(compare_setups, candles, mtf_candles["1h"],
                                                          strategy.symbol, int(time.time()*1000))
-                        logger.info("[QUANT SETUP REPLAY READ ONLY] %s | %s", strategy.symbol, result)
+                        logger.info("%s", format_setup_replay(strategy.symbol, result))
                     except Exception as exc:
                         logger.warning("[QUANT SETUP REPLAY] %s unavailable: %s", strategy.symbol, exc)
 
