@@ -28,6 +28,7 @@ paper accounting, slippage, fee and ledger pipeline and a persisted
 minimum 15-minute symbol pause.
 
 ## Calendar / news
+- Verified official schedule snapshot through March 2027 covers CPI, PPI, NFP, FOMC, PCE/GDP, and EIA inventories including holiday exceptions. It is a bounded fallback, not a live feed; refresh it if release dates change.
 - BLS ICS (CPI, PPI, Employment Situation/NFP) refreshes every 6h; retries
   failed fetch next 5m. Times use timezone-aware parsing.
 - Federal Reserve monetary press RSS default, checked every 5m; headline

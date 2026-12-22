@@ -209,3 +209,35 @@ def effective_mode(requested, paper):
     if mode not in {"off","shadow","paper_active"}:
         mode = "shadow"
     return "shadow" if not paper and mode == "paper_active" else mode
+
+# Official schedule snapshot verified 2026-12-22; expires 2027-03-31.
+# BLS: https://www.bls.gov/schedule/news_release/{cpi,empSit,ppi}.htm
+# Fed: https://www.federalreserve.gov/newsevents/pressreleases/monetary20250905a.htm
+# BEA: https://www.bea.gov/news/schedule/next-year
+# EIA: https://www.eia.gov/petroleum/supply/weekly/schedule.php
+def official_snapshot():
+    from datetime import date, timedelta
+    ny = ZoneInfo("America/New_York")
+    def event(title, day, hour, minute, scope="ALL"):
+        return Event(title+" [schedule snapshot]", datetime.fromisoformat(day).replace(hour=hour,minute=minute,tzinfo=ny).timestamp(),scope)
+    bls = []
+    for title,days in {
+        "CPI": ["2027-01-13","2027-02-11","2027-03-10"],
+        "NFP / Employment Situation": ["2027-01-08","2027-02-05","2027-03-05"],
+        "PPI": ["2027-01-14","2027-02-12","2027-03-12"],
+    }.items():
+        bls.extend(event(title,day,8,30) for day in days)
+    other = []
+    for day in ("2027-01-27","2027-03-17"):
+        other.extend([event("FOMC decision (scheduled)",day,14,0),event("Fed press conference (scheduled)",day,14,30)])
+    for day in ("2027-01-28","2027-02-25","2027-03-31"):
+        other.append(event("PCE / GDP",day,8,30))
+    day = date(2026,12,23)
+    exceptions = {date(2027,1,20):date(2027,1,21),date(2027,2,17):date(2027,2,18)}
+    while day <= date(2027,3,31):
+        if day in exceptions:
+            other.append(event("EIA crude oil inventories",exceptions[day].isoformat(),12,0,"OIL"))
+        else:
+            other.append(event("EIA crude oil inventories",day.isoformat(),10,30,"OIL"))
+        day += timedelta(days=7)
+    return bls,other

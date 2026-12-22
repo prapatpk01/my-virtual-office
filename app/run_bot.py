@@ -963,8 +963,9 @@ async def main() -> None:
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
     aegis_mode = aegis.effective_mode(requested_aegis, paper)  # LIVE always shadow/off
     aegis_status = {}
-    aegis_sources = {"BLS": "NOT LOADED", "NEWS": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
-    aegis_events = {"BLS": [], "NEWS": [], "CUSTOM": []}
+    bls_snapshot, macro_snapshot = aegis.official_snapshot()
+    aegis_sources = {"BLS": "SNAPSHOT FALLBACK (through Mar 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Mar 2027)", "NEWS": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
+    aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "CUSTOM": []}
     aegis_counts = {"critical": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0}
     aegis_alerts = {}
     try:
@@ -991,7 +992,8 @@ async def main() -> None:
                 try:
                     events = await asyncio.to_thread(lambda: parser(aegis.get_text(url)))
                     aegis_events[name] = events
-                    aegis_sources[name] = "READY"
+                    aegis_sources[name] = f"READY ({len(events)} loaded)"
+                    logger.info("AEGIS %s %s",name,aegis_sources[name])
                 except Exception as exc:
                     # Last-known timed events expire naturally; unavailable sources never imply a clear calendar.
                     aegis_sources[name] = f"UNAVAILABLE ({type(exc).__name__}); cached={len(aegis_events[name])}"
@@ -1001,6 +1003,8 @@ async def main() -> None:
             await asyncio.sleep(300)
 
     def all_aegis_events():
+        if not any(e.at >= time.time()-1800 for e in aegis_events["MACRO"]):
+            aegis_sources["MACRO"] = "SNAPSHOT EXPIRED; update required"
         return [event for values in aegis_events.values() for event in values]
 
     symbols = [s.strip() for s in os.getenv(
@@ -1362,7 +1366,7 @@ async def main() -> None:
                     for event in sorted(all_aegis_events(), key=lambda e:e.at):
                         if now-1800 <= event.at <= now+14*86400 and len(lines)<25:
                             lines.append(f"{datetime.fromtimestamp(event.at,timezone.utc):%m-%d %H:%M} | {event.scope} | {event.title}")
-                    if len(lines)==4: lines.append("No loaded events in next 14 days; not proof of low risk.")
+                    if len(lines)==1+len(aegis_sources): lines.append("No loaded events in next 14 days; not proof of low risk.")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command in {"/aegisstats", "/guardianstats"}:
                     rows = [r for r in _trade_analytics(trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]

@@ -73,6 +73,14 @@ class TestAegis(unittest.TestCase):
         self.assertEqual(len(news),1)
         self.assertFalse(aegis.entry_block(aegis.Shock(fresh=True),news))
         self.assertTrue(aegis.entry_block(aegis.Shock(score=45,fresh=True),news))
+    def test_official_snapshot_and_eia_holiday(self):
+        bls,macro=aegis.official_snapshot()
+        self.assertEqual(len(bls),9)
+        oil=[e for e in macro if e.scope=="OIL"]
+        self.assertTrue(any(datetime.fromtimestamp(e.at,timezone.utc).isoformat()=="2027-01-21T17:00:00+00:00" for e in oil))
+        self.assertFalse(any(datetime.fromtimestamp(e.at,timezone.utc).day==20 and datetime.fromtimestamp(e.at,timezone.utc).month==1 for e in oil))
+        self.assertTrue(any("FOMC" in e.title for e in macro))
+        self.assertTrue(any("PCE" in e.title for e in macro))
     def test_mode_live_lock(self):
         self.assertEqual(aegis.effective_mode("paper_active",False),"shadow")
         self.assertEqual(aegis.effective_mode("paper_active",True),"paper_active")
