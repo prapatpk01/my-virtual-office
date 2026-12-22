@@ -10,9 +10,9 @@ from multi_engine import MultiEngineRouter
 
 
 def strategy_version():
-    value = os.getenv("EMA_STRATEGY_VERSION", "V2.2").strip().upper()
-    if value not in {"V1", "V2", "V2.2"}:
-        raise ValueError("EMA_STRATEGY_VERSION must be V1, V2 or V2.2")
+    value = os.getenv("EMA_STRATEGY_VERSION", "V3.0").strip().upper()
+    if value not in {"V1", "V2", "V2.2", "V3.0"}:
+        raise ValueError("EMA_STRATEGY_VERSION must be V1, V2, V2.2 or V3.0")
     return value
 
 
@@ -24,9 +24,11 @@ def paper_required():
 
 def record_version(record):
     version = str(record.get("strategy_version") or "").upper()
-    if version in {"V1", "V2", "V2.2"}:
+    if version in {"V1", "V2", "V2.2", "V3.0"}:
         return version
     trigger = str(record.get("trigger") or "").upper()
+    if "|V3.0|" in trigger:
+        return "V3.0"
     if "|V2.2|" in trigger:
         return "V2.2"
     if "|V2|" in trigger:

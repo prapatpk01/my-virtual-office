@@ -145,6 +145,24 @@ with tempfile.TemporaryDirectory() as state:
         assert bot.state[symbol]["pos"]["sl"]==99.1
         assert bot.state[symbol]["pos"]["tp"]==101.512
         assert abs(bot.state[symbol]["pos"]["risk"]-.9)<1e-9
+        # V3 uses the same protected PAPER execution and records its own event.
+        bot.strat.strategy_version="V3.0"
+        bot.strat.last_engine_status={"strategy_version":"V3.0","selected":"MA_CROSS","arbitration":"V3_PULLBACK","ema13":100,"score":75,"trigger":"PULLBACK","event":"fixture","regime":"STRONG","roc":.4,"rvol":1.2}
+        bot.strat.generate_entry=lambda *args,**kwargs:sig22
+        from dataclasses import replace
+        sig22=replace(sig22,trigger="MA_CROSS|V3.0|ENGINE_TP2")
+        bot.client.fetch_ticker.return_value={"last":100,"bid":99.99,"ask":100.01}
+        st30={}
+        await bot._scan_active_engines(symbol,st30)
+        assert st30["pos"]["strategy_version"]=="V3.0"
+        assert st30["v30"]["consumed_event"]=="fixture"
+        assert st30["pos"]["entry_diagnostics"]["roc"]==.4
+        assert bot.client.create_order.await_count==3
+        assert st30["pos"]["leverage"]==20
+        assert abs(st30["pos"]["tp1_price"]-101.098)<1e-8
+        row30=bot._paper_trade_finalize(symbol,st30["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
+        assert row30["strategy_version"]=="V3.0"
+        assert "V3.0 DIAGNOSTICS" in await bot._build_stats_report()
         bot.client.paper=False
         try: await bot._scan_active_engines(symbol,{})
         except RuntimeError: pass

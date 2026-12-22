@@ -17,6 +17,8 @@ def _num(v, digits=2):
 
 
 def compact_decision(s):
+    if s.get("strategy_version") == "V3.0":
+        return (f"15M {s.get('bar','N/A')} | EMA1H={s.get('direction','N/E')} | REGIME={s.get('regime','N/E')} | TRIGGER={s.get('trigger')} | SCORE={s.get('score','N/E')}/65 | ROC={_num(s.get('roc'),3)} RVOL={_num(s.get('rvol'))} | ADX={_num(s.get('adx'))} CHOP={_num(s.get('chop'))} | structure={s.get('structure','N/E')} | components={s.get('components',{})} | {'CANDIDATE' if s.get('selected') else 'WAIT'}:{s.get('arbitration')}")
     failed = s.get("quality_failed")
     quality = "N/E" if failed is None else f"{4-len(failed)}/4"
     failures = f" fail={','.join(failed)}" if failed else ""
@@ -78,17 +80,27 @@ class DecisionHistory:
         return "\n".join(lines)
 
 
-def trend_health(h1, m15, side):
+def trend_health(h1, m15, side, version=None):
     """Follow V2.2 indicators, diagnostic weights only (not the entry score)."""
     if side not in {"long","short"} or not all(AdaptiveV2Router._valid_frame(d) for d in (h1,m15)):
         return None, {}, "NOT_AVAILABLE"
     sign = 1 if side=="long" else -1
     r = AdaptiveV2Router
-    h16,h32 = r._hma(h1.close,16),r._hma(h1.close,32)
+    if version == "V3.0":
+        h16,h32 = r._ema(h1.close,21),r._ema(h1.close,55)
+    else:
+        h16,h32 = r._hma(h1.close,16),r._hma(h1.close,32)
     e8,e13 = r._ema(m15.close,8),r._ema(m15.close,13)
     adx,pdi,mdi,chop,_ = r._adx_chop(h1)
-    rsi = r._rsi(h1.close)
-    avg = rsi.rolling(14).mean()
+    if version == "V3.0":
+        from adaptive_v3 import volume_ok
+        if not volume_ok(m15):
+            return None, {}, "NOT_AVAILABLE"
+        rsi = m15.close.pct_change(9)*100
+        avg = rsi.shift(1)
+    else:
+        rsi = r._rsi(h1.close)
+        avg = rsi.rolling(14).mean()
     values = [float(x.iloc[-1]) for x in (h16,h32,e8,e13,adx,pdi,mdi,chop,rsi,avg)]
     if not all(math.isfinite(v) for v in values):
         return None, {}, "NOT_AVAILABLE"
@@ -96,6 +108,10 @@ def trend_health(h1, m15, side):
     checks = {"HMA1H":(25,sign*(h-s)>0),"EMA15M":(25,sign*(e-f)>0),
               "RSI1H":(15,sign*(ri-ra)>0),"DI1H":(15,sign*(p-m)>0),
               "ADX1H":(10,a>20),"CHOP1H":(10,c<58)}
+    if version == "V3.0":
+        checks.pop("RSI1H")
+        checks.pop("HMA1H")
+        checks.update(EMA1H=(25,sign*(h-s)>0), ROC15M=(10,sign*ri>0), RVOL15M=(5,m15.volume.iloc[-1]>=m15.volume.iloc[-21:-1].mean()))
     score = sum(w for w,ok in checks.values() if ok)
     # Structure is a separate diagnostic, never evaluated as an entry plan.
     try:

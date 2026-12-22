@@ -290,7 +290,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             status = status.replace("Schedule=24/7 PAPER", f"Schedule={mode} | 15M Entry / 1H Context")
             status = status.replace("Schedule=24/5 LIVE", f"Schedule={mode} | 15M Entry / 1H Context")
             self._view[symbol] = f"15M px={px:.6g} | 1H Context | {status}"
-            if self.strat.strategy_version == "V2.2":
+            if self.strat.strategy_version in {"V2.2", "V3.0"}:
                 self._view[symbol] = "PREVIEW (not counted) | " + self._view[symbol]
         except Exception as exc:
             self._view[symbol] = f"EMA Hybrid engine diagnostics error: {str(exc)[:140]}"
@@ -358,8 +358,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         caption = (
             f"👀 *EMA HYBRID — {state}*\n"
             f"*{symbol.split('/')[0]} {direction}* | Price `{market_px:.8g}`\n"
-            f"Status: {status_line}\n"
-            f"SMC_ICT: `{smc}` | MA_CROSS: `{ma}`\n"
+            f"Status: {status_line}\n" +
+            (f"Regime: {engine_status.get('regime')} | Setup: {engine_status.get('trigger')} | ROC: {engine_status.get('roc')} | RVOL: {engine_status.get('rvol')}\n" if engine_status.get("strategy_version") == "V3.0" else f"SMC_ICT: `{smc}` | MA_CROSS: `{ma}`\n") +
             f"Timeframe: `15M Entry + 1H Context`\n"
             f"Indicative levels (NOT an order): Entry `{entry:.8g}` | SL `{sl:.8g}`\n"
             f"TP1 `{tp1:.8g}` (+1.22R) | TP2 `{tp2:.8g}` (+1.68R)\n"
@@ -371,7 +371,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             if core.ema_build_entry_chart is not None:
                 chart = core.ema_build_entry_chart(
                     symbol, df15, side.upper(), entry, sl, tp1, tp2,
-                    ema_fast_len=8 if self.strat.strategy_version == "V2.2" else 5, ema_slow_len=13 if self.strat.strategy_version == "V2.2" else 9, tf_label="15M WATCH",
+                    ema_fast_len=8 if self.strat.strategy_version in {"V2.2", "V3.0"} else 5, ema_slow_len=13 if self.strat.strategy_version in {"V2.2", "V3.0"} else 9, tf_label="15M WATCH",
                 )
         except Exception as exc:
             _LOG.warning("[%s] pre-trade watch chart failed: %s", symbol, exc)
@@ -406,18 +406,18 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
         st["last_bar"] = bar_key
         self._save_state()
-        if self.strat.strategy_version == "V2.2":
+        if self.strat.strategy_version in {"V2.2", "V3.0"}:
             df15.attrs["symbol"] = symbol
-            self.strat.bind_v22_state(symbol, st.setdefault("v22", {}))
+            self.strat.bind_v22_state(symbol, st.setdefault("v30" if self.strat.strategy_version == "V3.0" else "v22", {}))
         sig = self.strat.generate_entry(df1h, df1h, df15, df15, has_open_position=False)
-        if self.strat.strategy_version == "V2.2":
+        if self.strat.strategy_version in {"V2.2", "V3.0"}:
             self._save_state()
         engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
         version = engine_status.get("strategy_version", self.strat.strategy_version)
-        if version == "V2.2":
+        if version in {"V2.2", "V3.0"}:
             self._decision_history.record(symbol, bar_key, engine_status)
             summary = compact_decision(engine_status)
-            _LOG.info("[%s] EMA %s decision | %s", symbol, MONITOR_VERSION, summary)
+            _LOG.info("[%s] EMA %s decision | %s", symbol, version if version == "V3.0" else MONITOR_VERSION, summary)
             self._view[symbol] = summary
         elif version == "V2":
             _LOG.info("[%s] EMA %s decision %s", symbol, version, engine_status)
@@ -425,9 +425,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         else:
             self._set_view_v3(symbol, df15, df15, df1h, df1h)
         def outcome(reason):
-            if version == "V2.2":
+            if version in {"V2.2", "V3.0"}:
                 self._decision_history.outcome(symbol, bar_key, reason)
-                _LOG.info("[%s] %s candidate outcome=%s", symbol, MONITOR_VERSION, reason)
+                _LOG.info("[%s] %s candidate outcome=%s", symbol, version if version == "V3.0" else MONITOR_VERSION, reason)
 
         if sig is None:
             await self._send_pretrade_watch_alert(symbol, st, df15, engine_status)
@@ -454,8 +454,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             if market_px <= 0:
                 outcome("QUOTE_UNAVAILABLE")
                 return
-            if version in {"V2", "V2.2"}:
-                if not quote_ok(market_px, signal_entry, float(engine_status["ema13" if version == "V2.2" else "ema9"]), atr, signal_sl, direction):
+            if version in {"V2", "V2.2", "V3.0"}:
+                if not quote_ok(market_px, signal_entry, float(engine_status["ema13" if version in {"V2.2", "V3.0"} else "ema9"]), atr, signal_sl, direction):
                     self._view[symbol] = f"{version} BLOCK — live quote chase / structural risk"
                     _LOG.info("[%s] %s QUOTE_BLOCK px=%s SL=%s ATR=%s", symbol, version, market_px, signal_sl, atr)
                     outcome("QUOTE_BLOCK")
@@ -494,23 +494,23 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             self._view[symbol] = "PAPER BLOCK — insufficient or unavailable estimated margin"
             outcome("MARGIN_BLOCK")
             return
-        if version == "V2.2":
+        if version in {"V2.2", "V3.0"}:
             # Estimate achievable trim using the same contract quantization as TP1.
             try:
                 _, trim_base = await self.client.quantize_amount(symbol, amount*self.TP1_TRIM_PCT)
                 rem_contracts, _ = await self.client.quantize_amount(symbol, max(amount-trim_base, 0.0))
             except Exception:
-                self._view[symbol] = "V2.2 BLOCK — partial TP metadata unavailable"
+                self._view[symbol] = f"{version} BLOCK — partial TP metadata unavailable"
                 outcome("TRIM_METADATA_UNAVAILABLE")
                 return
             if trim_base <= 0 or rem_contracts <= 0 or trim_base >= amount:
-                self._view[symbol] = "V2.2 BLOCK — partial TP sizing unavailable"
+                self._view[symbol] = f"{version} BLOCK — partial TP sizing unavailable"
                 outcome("TRIM_SIZE_BLOCK")
                 return
             net_rr, reason = execution_quality(ticker, entry, sl, direction, self.cfg.fee_rate, trim_base/amount)
             if reason != "PASS":
-                self._view[symbol] = f"V2.2 {reason} | projected net RR={net_rr}"
-                _LOG.info("[%s] V2.2 execution block %s net_rr=%s", symbol, reason, net_rr)
+                self._view[symbol] = f"{version} {reason} | projected net RR={net_rr}"
+                _LOG.info("[%s] %s execution block %s net_rr=%s", symbol, version, reason, net_rr)
                 outcome(reason)
                 return
             engine_status["projected_net_rr"] = net_rr
@@ -542,7 +542,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             chart = None
             try:
                 if core.ema_build_entry_chart is not None:
-                    chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), entry, sl, tp1, tp, ema_fast_len=8 if version == "V2.2" else 5, ema_slow_len=13 if version == "V2.2" else 9, tf_label="15M")
+                    chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), entry, sl, tp1, tp, ema_fast_len=8 if version in {"V2.2", "V3.0"} else 5, ema_slow_len=13 if version in {"V2.2", "V3.0"} else 9, tf_label="15M")
             except Exception as exc:
                 _LOG.warning("[%s] SMC chart failed: %s", symbol, exc)
             if chart: await self.tg._send_photo(chart, caption)
@@ -573,22 +573,26 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "tp1_net_pnl": 0.0, "tp1_gross_pnl": 0.0, "tp1_fees": 0.0}
         st["pos"].update(fill_metadata(order, fill, st["pos"]["initial_amount"], self.cfg.leverage,
                                        self.cfg.exchange_id, self.cfg.fee_rate))
-        if version == "V2.2":
-            st["v22"]["consumed_wave"] = engine_status.get("wave")
+        if version in {"V2.2", "V3.0"}:
+            if version == "V3.0":
+                st["v30"]["consumed_event"] = engine_status.get("event")
+            else:
+                st["v22"]["consumed_wave"] = engine_status.get("wave")
             st["pos"]["entry_diagnostics"] = {k: engine_status.get(k) for k in
                 ("adx", "chop", "rsi", "rsi_sma", "pdi", "mdi", "smc", "wave",
-                 "distance_atr", "candle_atr", "projected_net_rr", "spread_pct")}
+                 "distance_atr", "candle_atr", "projected_net_rr", "spread_pct",
+                 "regime","roc","rvol","components","profile","structure","ob_near","event")}
             st["pos"].update(mfe_r=0.0, mae_r=0.0)
         self._save_state()
         outcome("PAPER_FILLED")
-        if version == "V2.2":
+        if version in {"V2.2", "V3.0"}:
             self._view[symbol] = f"{symbol.split('/')[0]} OPEN {direction.upper()} | PAPER | health warming up"
         caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
             f"Engine: `MA_CROSS` | Strategy: `{version}` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
         chart = None
         try:
             if core.ema_build_entry_chart is not None:
-                chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), fill, sl, tp1, tp, ema_fast_len=8 if version == "V2.2" else 5, ema_slow_len=13 if version == "V2.2" else 9, tf_label="15M")
+                chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), fill, sl, tp1, tp, ema_fast_len=8 if version in {"V2.2", "V3.0"} else 5, ema_slow_len=13 if version in {"V2.2", "V3.0"} else 9, tf_label="15M")
         except Exception as exc:
             _LOG.warning("[%s] MA_CROSS chart failed: %s", symbol, exc)
         if chart: await self.tg._send_photo(chart, caption)
@@ -783,11 +787,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         df15, _df15_alias, df1h, _df1h_alias = frames
         health, checks, structure = None, {}, "NOT_AVAILABLE"
         if df15 is not None and len(df15) and df1h is not None and len(df1h):
-            key = (side, df15.index[-1], df1h.index[-1])
+            key = (side, df15.index[-1], df1h.index[-1], pos.get("strategy_version"))
             cached = self._health_cache.get(symbol)
             if cached is None or cached[0] != key:
                 try:
-                    cached = (key, trend_health(df1h, df15, side))
+                    cached = (key, trend_health(df1h, df15, side, pos.get("strategy_version")))
                 except Exception:
                     cached = (key, (None, {}, "DATA_ERROR"))
                 self._health_cache[symbol] = cached
@@ -824,7 +828,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         )
 
     def _maybe_status_log(self):
-        if self.strat.strategy_version != "V2.2":
+        if self.strat.strategy_version not in {"V2.2", "V3.0"}:
             return super()._maybe_status_log()
         now = time.time()
         if now - self._last_status_ts < self.cfg.status_log_interval_sec:
@@ -841,7 +845,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 # Keep operational gates visible even when a previous decision exists.
                 reason = latest if latest and view.startswith("15M ") else "preview / waiting next closed bar" if view.startswith("PREVIEW") else view[:100]
                 flat.append(f"{symbol.split('/')[0]}={reason}")
-        _LOG.info("[EMA %s heartbeat] PAPER | flat=%s | TG=%s", MONITOR_VERSION,
+        _LOG.info("[EMA %s heartbeat] PAPER | flat=%s | TG=%s", self.strat.strategy_version if self.strat.strategy_version == "V3.0" else MONITOR_VERSION,
                   "; ".join(flat) or "none", self._tg_poll_monitor.status())
 
     def _view_line(self, symbol: str):
@@ -882,7 +886,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | monitoring=%s | entry=MA_CROSS_MARKET | context=SMC_ICT | mode=PAPER", self.strat.strategy_version, MONITOR_VERSION)
+        _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | monitoring=%s | entry=MA_CROSS_MARKET | context=%s | mode=PAPER", self.strat.strategy_version, MONITOR_VERSION, "EMA_REGIME_LOCATION" if self.strat.strategy_version == "V3.0" else "SMC_ICT")
         return await super().start()
 
 
