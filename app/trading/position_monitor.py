@@ -89,7 +89,12 @@ class PositionMonitor:
                 f"   Risk        : {components.get('risk', 'N/A')}/{weights['risk']}",
                 f"   Next Target : {payload.get('next_target', 'N/A')}",
             ]
-            if health.get("model"):
+            if health.get("model") == "QUANT2.0":
+                lines = [line for line in lines if not any(k in line for k in ("Trend       :", "Structure   :", "Momentum    :", "Risk        :"))]
+                lines += [f"   Quant Regime: {health.get('regime','WAIT_DATA')} | Z: {health.get('z','N/A')}",
+                          f"   Risk        : {health.get('risk','N/A')}/40 | Regime Fit: {health.get('fit','N/A')}/30 | Progress: {health.get('progress','N/A')}/30",
+                          f"   Decision    : {health.get('decision','WAIT_DATA')}"]
+            elif health.get("model"):
                 lines += [
                     f"   Opposite    : {components.get('opposite', 'N/A')}/15 | {','.join(health.get('opposing_modules', [])) or 'NONE'}",
                     f"   Adaptive    : {health.get('decision', 'WAIT_DATA')} | Confirm {health.get('confirmation', 0)}/2",
@@ -172,14 +177,17 @@ class PositionMonitor:
             self._event("TP1", {"symbol": symbol, "strategy": strategy, "price": mark, "tp1": tp1, "sl_after_tp1": sl, "status": "CONFIRMED_BY_STRATEGY"})
         pnl = (mark - entry) * amount if side == "long" else (entry - mark) * amount
         def status(target, hit):
-            if target is None: return "UNKNOWN"
+            if target is None: return "N/A"
             touched = mark >= target if side == "long" else mark <= target
             return "HIT" if hit else "TARGET_TOUCHED" if touched else "WAITING"
         def distance(target):
             if target is None or not mark: return None
             d = abs(target - mark)
             return {"price": round(d, 8), "pct": round(d / mark * 100, 4)}
-        if hasattr(strategy_inst, "adaptive_position_update"):
+        if getattr(strategy_inst,"quant_module",None):
+            q=getattr(strategy_inst,"quant_health",{})
+            health=q if q and 0<=now*1000-q.get("bar_close",0)<=960_000 else {"model":"QUANT2.0","label":"UNKNOWN","score":"N/A","decision":"WAIT_DATA"}
+        elif hasattr(strategy_inst, "adaptive_position_update"):
             snapshot = getattr(strategy_inst, "_adaptive_health", {})
             health = snapshot if (snapshot.get("ready") and snapshot.get("side") == side
                 and snapshot.get("entry") == entry and 0 <= now*1000-snapshot.get("bar5_close_ms", 0) <= 360_000) else {

@@ -204,6 +204,16 @@ class TradingBot:
         exit_fee = getattr(order, "fee", 0.0) or 0.0
         realized = getattr(order, "realized_pnl", None)
         net = (realized - entry_fee_alloc - exit_fee) if realized is not None else None
+        saved = self._sig._paper_positions.get(pos_key) if self.connector.paper else None
+        if saved and saved.get("paper_fee_rate"):
+            px = getattr(order,"price",0.0) or fallback_price
+            size = min(float(saved["amount"]),getattr(order,"filled",0.0) or close_amt)
+            rate = float(saved["paper_fee_rate"])
+            ep = float(saved["entry"])
+            entry_fee_alloc = ep*size*rate
+            exit_fee = px*size*rate
+            realized = (px-ep)*size*(1 if saved["side"]=="long" else -1)
+            net = realized-entry_fee_alloc-exit_fee
         return {
             "exit_avg_px": getattr(order, "price", 0.0) or fallback_price,
             "exit_sz": getattr(order, "filled", 0.0) or close_amt,
@@ -448,6 +458,8 @@ class TradingBot:
                             strategy_inst._initial_risk = float(saved["risk_price"])
                         if hasattr(strategy_inst, "_tp1_done") and saved.get("tp1_hit") is not None:
                             strategy_inst._tp1_done = bool(saved["tp1_hit"])
+                        if hasattr(strategy_inst, "restore_quant_position"):
+                            strategy_inst.restore_quant_position(saved)
                     self.position_monitor.restore(symbol, strategy_name, saved)
                     restored += 1
                     logger.warning("[Reconcile-PAPER] Restored %s %s entry=%.6f amount=%.8f SL=%s TP=%s",
@@ -805,10 +817,10 @@ class TradingBot:
 
                 mtf_candles = {}
                 _base_tf = os.getenv("CANDLE_TF", "15m")
-                _mtf_specs = [(t, 100) for t in ("1h", "4h") if t != _base_tf]
+                _mtf_specs = [(t, 100) for t in (("1h",) if hasattr(strategy,"quant_module") else ("1h", "4h")) if t != _base_tf]
                 # Only fetch 5m when this strategy actually uses 5m execution.
                 # TrendConfirm V4 uses the 15m base candles directly.
-                if _base_tf != "5m" and getattr(strategy, "entry_tf", "") == "5m":
+                if _base_tf != "5m" and (getattr(strategy, "entry_tf", "") == "5m" or (hasattr(strategy,"quant_module") and strategy._open_position and not strategy.quant_module)):
                     _mtf_specs.append(("5m", 200))
                 for tf, _lim in _mtf_specs:
                     try:
@@ -853,6 +865,11 @@ class TradingBot:
                             strategy.name, strategy.symbol, _scan_log_err,
                         )
                         should_log_scan = False
+                if (signal.metadata or {}).get("engine") == "SENTINEL_QUANT":
+                    _qkey = f"QUANT||{strategy.symbol}"
+                    _qstate = (getattr(strategy,"quant_bar",None), signal.reason)
+                    should_log_scan = self._last_scan_log_bar_ts.get(_qkey) != _qstate
+                    self._last_scan_log_bar_ts[_qkey] = _qstate
                 if should_log_scan:
                     self._log_scan(strategy.symbol, strategy.name, current_price, signal)
 
@@ -1398,7 +1415,7 @@ class TradingBot:
         sym = signal.symbol
 
         # ── WTV gate ────────────────────────────────────────────────────────
-        if self.wt_verify and candles:
+        if self.wt_verify and candles and (signal.metadata or {}).get("engine") != "SENTINEL_QUANT":
             wt1 = WTADXStrategy.compute_wt1(candles)
             if not math.isnan(wt1):
                 if signal.type == SignalType.BUY and wt1 >= 10:
@@ -1500,6 +1517,7 @@ class TradingBot:
                 short_key = f"{strategy_name}:S"
                 if self._sig.is_locked_for_strategy(sym, short_key):
                     logger.debug("%s [%s] already short — suppressing SELL", sym, short_key)
+                    if (signal.metadata or {}).get("engine") == "SENTINEL_QUANT": self._cancel_pending_entry(short_key, reason="locked")
                     return
                 can, reason = self.risk.can_open(sym, strategy=short_key)
                 if not can:
@@ -1553,6 +1571,7 @@ class TradingBot:
         long_key = f"{strategy_name}:L" if self._hedge_mode else strategy_name
         if self._sig.is_locked_for_strategy(sym, long_key):
             logger.debug("%s [%s] already long — suppressing BUY", sym, long_key)
+            if (signal.metadata or {}).get("engine") == "SENTINEL_QUANT": self._cancel_pending_entry(long_key, reason="locked")
             return
         can, reason = self.risk.can_open(sym, strategy=long_key)
         if not can:
@@ -1613,6 +1632,49 @@ class TradingBot:
             self._cancel_pending_entry(strategy_name, reason="balance too low")
             return
 
+        quant = meta.get("engine") == "SENTINEL_QUANT"
+        if quant:
+            from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE
+            from .sentinel_stats import build_paper_snapshot
+            from .signal_state import PAPER_TAKER_FEE
+            def reject(reason):
+                logger.info("[QUANT BLOCK] %s %s", sym, reason)
+                self._sig.unlock_strategy(sym, strategy_name)
+                self._cancel_pending_entry(strategy_name, reason=reason)
+            if not self.connector.paper:
+                reject("PAPER_ONLY"); return
+            limit = float(meta.get("limit_price") or 0)
+            sign = 1 if direction=="long" else -1
+            if not limit or not sl_p or not tp_p or sign*(price-limit)>-.0001*limit or sign*(price-sl_p)<=0 or sign*(tp_p-price)<=0:
+                reject("LIMIT_NOT_MARKETABLE_OR_INVALIDATED"); return
+            fee = max(FEE, PAPER_TAKER_FEE)
+            rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee)
+            if rr < (1.5 if meta.get("selected_strategy")==QUANT_MODULES[0] else 1.8):
+                reject("NET_RR"); return
+            try:
+                snapshot = await build_paper_snapshot(self)
+                equity = snapshot["equity"]
+                available = snapshot["available"]
+                # Ledger-based UTC daily closed round-trip loss gate. Retained
+                # history stays intact; open risk is capped separately.
+                day = int(time.time()//86400)*86400*1000
+                daily = sum(float(o.get("pnl_usd") or 0) for o in self._sig._outcomes
+                            if not o.get("virtual") and o.get("paper_mode") is not False and float(o.get("ts") or 0)>=day)
+                cash = self._sig.paper_balance
+                base = cash-daily
+                if equity is None or available is None or base<=0 or daily<=-.02*base or equity<=.98*base:
+                    reject("DAILY_LOSS_OR_UNAVAILABLE_EQUITY"); return
+                if len(self.risk.get_positions())>=2 or any(p["symbol"]==sym for p in self.risk.get_positions()):
+                    reject("POSITION_LIMIT"); return
+                # No simultaneous same-direction BTC/SOL exposure in the quant pilot.
+                if sym.split("/")[0] in ("BTC","SOL") and any(p["symbol"].split("/")[0] in ("BTC","SOL") and p["side"]==direction for p in self.risk.get_positions()):
+                    reject("CORRELATED_CRYPTO_EXPOSURE"); return
+                quote_balance = min(quote_balance, available)
+                equity_balance = min(equity,cash)
+                price = limit
+            except Exception as exc:
+                reject(f"LEDGER_UNAVAILABLE:{type(exc).__name__}"); return
+
         # Flip SL/TP for short positions
         if direction == "short" and sl_p and tp_p:
             if sl_p < price:  # AI gave LONG SL/TP; invert for short
@@ -1655,7 +1717,13 @@ class TradingBot:
         # FIXED_MARGIN_USD=0 disables it.
         fixed_margin = float(os.getenv("FIXED_MARGIN_USD", "20"))
         fixed_notional = float(os.getenv("FIXED_NOTIONAL_USD", "0"))
-        if fixed_margin > 0:
+        if quant:
+            leverage = min(20, int(conn_lev or env_lev))
+            sizing_mode = "quant_risk"
+            risk_per_unit = abs(price-sl_p)
+            amount = risk_size(price,sl_p,equity_balance,quote_balance,leverage,fee=fee)
+            sizing_label = "quant risk <=0.5% equity; margin <=$20; cost reserve inclusive"
+        elif fixed_margin > 0:
             sizing_mode = "fixed_margin"
             notional_target = fixed_margin * (leverage if is_futures else 1)
             amount = round(notional_target / price, 6) if price > 0 else 0
@@ -1720,7 +1788,7 @@ class TradingBot:
 
         if sizing_mode not in ("margin", "fixed", "fixed_margin") and required_margin > max_margin:
             max_notional_by_risk_cap = max_margin * (leverage if is_futures else 1)
-            capped_amount = round(max_notional_by_risk_cap / price, 6) if price > 0 else 0
+            capped_amount = (math.floor(max_notional_by_risk_cap / price * 1e8)/1e8 if quant else round(max_notional_by_risk_cap / price, 6)) if price > 0 else 0
             logger.warning(
                 "[%s] SL too tight (%.2f%% away) — risk-sized margin $%.2f would exceed the "
                 "%.0f%% per-trade cap ($%.2f). Capping size %.6f → %.6f",
@@ -1751,7 +1819,7 @@ class TradingBot:
                 amount = 0
             else:
                 max_notional = quote_balance * safety_buffer * (leverage if is_futures else 1)
-                clamped_amount = round(max_notional / price, 6) if price > 0 else 0
+                clamped_amount = (math.floor(max_notional / price * 1e8)/1e8 if quant else round(max_notional / price, 6)) if price > 0 else 0
                 logger.warning(
                     "[%s] Margin required $%.2f exceeds available $%.2f — clamping size %.6f → %.6f",
                     strategy_name, required_margin, quote_balance, amount, clamped_amount,
@@ -1768,7 +1836,7 @@ class TradingBot:
         )
         if amount <= 0:
             logger.info("Position size 0 for %s — tracking virtually", sym)
-            if sl_p and tp_p:
+            if sl_p and tp_p and not quant:
                 vkey = f"virtual||{sym}||{strategy_name}||{int(time.time() * 1000)}"
                 self._sig.add_pending(vkey, sym, signal.type.value, signal.price,
                                       sl_p, tp_p, strategy=strategy_name)
@@ -1796,9 +1864,23 @@ class TradingBot:
             self._cancel_pending_entry(strategy_name, reason=port_check.reason)
             return
 
+        if quant:
+            try:
+                fresh = await self.connector.fetch_ticker(sym)
+                last = float(fresh["last"])
+                touch = float(fresh.get("ask" if direction=="long" else "bid") or last)
+                if sign*(touch-limit)>0 or sign*(last-limit)>-.0001*limit or sign*(last-sl_p)<=0 or sign*(tp_p-last)<=0:
+                    reject("LIMIT_TOUCH_NO_LONGER_VALID"); return
+                bid, ask = fresh.get("bid"), fresh.get("ask")
+                if bid and ask and (float(ask)-float(bid))/limit>.0006:
+                    reject("SPREAD_TOO_WIDE"); return
+            except Exception:
+                reject("FRESH_QUOTE_UNAVAILABLE"); return
+
         try:
             order = await self._create_order(
                 sym, order_side, amount, pos_side=pos_side,
+                order_type="limit" if quant else "market", price=price if quant else None,
                 strategy_name=strategy_name,
             )
             # From here on, sizes/prices come from the exchange's post-fill
@@ -1818,9 +1900,13 @@ class TradingBot:
                 paper_mode=self.connector.paper, amount=entry_sz,
                 leverage=leverage if is_futures else 1,
                 module=(signal.metadata or {}).get("selected_strategy"),
-                initial_sl=effective_sl,
+                initial_sl=effective_sl, paper_fee_rate=fee if quant else None,
             )
 
+            if quant:
+                inst = self._resolve_strategy_inst(strategy_name)
+                inst.attach_existing_position(direction,entry_px,sl_p,tp_p)
+                inst.restore_quant_position(self._sig._paper_positions[f"{sym}||{strategy_name}"])
             # Track open time for learning engine duration calculation
             pos_key = f"{sym}||{strategy_name}"
             self._position_open_times[pos_key] = time.time()
@@ -1911,7 +1997,7 @@ class TradingBot:
                 # enough. A short 5m series must NOT shadow a full 15m one
                 # (that silently killed the chart for some symbols, e.g. HYPE).
                 _l5 = getattr(strategy_inst, "_latest_5m", None)
-                if _l5 and len(_l5) >= 20:
+                if not quant and _l5 and len(_l5) >= 20:
                     chart_candles = _l5
                 elif candles and len(candles) >= 20:
                     chart_candles = candles
@@ -1931,6 +2017,11 @@ class TradingBot:
                         _chart_analysis = meta.get("analysis_15m") or {}
                         _chart_h1 = _chart_analysis.get("htf_1h") or {}
                         _chart_context = []
+                        if quant:
+                            q=meta.get("quant") or {}
+                            _chart_context=[f"QUANT: {meta.get('selected_strategy')} | REGIME: {q.get('regime')}",
+                                            f"VWAP: {q.get('mean')} | Z: {q.get('z')} | NET RR: {meta.get('net_rr'):.2f}",
+                                            "15M CLOSED CANDLE / PAPER LIMIT PROXY"]
                         if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY":
                             _chart_context = [
                                 f"MODULE: {meta.get('selected_strategy', 'N/A')}  |  "
@@ -1955,7 +2046,7 @@ class TradingBot:
                             ),
                             macro_bias=macro_info.get("bias", ""),
                             dir_label=dir_label,
-                            tf_label="5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
+                            tf_label="15m" if quant else "5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
                             else _strategy_tf_label,
                             t1_pct=(
                                 abs(_chart_tp1 - _chart_entry) / max(_chart_entry, 1e-12)

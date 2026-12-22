@@ -19,6 +19,7 @@ from trading.telegram_notifier import TelegramNotifier
 from trading import signal_state as signal_state_module
 from trading.strategies.sentinel_v9_strategy import SentinelV9Strategy
 from trading.strategies.independent_multi_strategy import IndependentMultiStrategy
+from trading.strategies.sentinel_quant_strategy import SentinelQuantStrategy, QUANT_MODULES
 
 logger = logging.getLogger("run_strategy_router")
 
@@ -48,18 +49,23 @@ def _build_config() -> dict:
     config["candle_tf"] = "15m"
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
     os.environ["CANDLE_TF"] = "15m"
+    if config.get("exchange") != "bitget" or not config.get("futures") or not config.get("hedge_mode"):
+        raise RuntimeError("Sentinel Quant requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
+    if not config.get("paper"):
+        raise RuntimeError("Sentinel Quant V2 is PAPER-only; live trading is not enabled")
+    config["max_positions"] = min(2, int(config.get("max_positions", 2)))
+    config["leverage"] = min(20, int(config.get("leverage", 20)))
     logger.warning(
-        "[PRODUCTION CONFIG] Independent Multi-Strategy v%s | symbols=%s | scan=%ss closed-bars-only | "
-        "4 independent modules: TREND/RANGE/BREAKOUT/SMC-ICT | Arbiter conflict-aware | "
-        "1H EMA8/13 RSI/SMARSI + 15M structure + 5M execution | "
-        "TP1=1R close50%% lock+0.15R | TP2 dynamic1.7-2.8R fallback2.2R | SL structure cap2.2ATR",
-        IndependentMultiStrategy.VERSION, config["symbols"], config["interval"],
+        "[PRODUCTION CONFIG] Sentinel Quant v%s | symbols=%s | scan=%ss closed-bars-only | "
+        "MEAN_REVERSION / VOLATILITY_EXPANSION | 1H regime / 30M VWAP / 15M closed entry | "
+        "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
+        SentinelQuantStrategy.VERSION, config["symbols"], config["interval"],
     )
     return config
 
 
 def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strategy]:
-    strategies = [IndependentMultiStrategy(symbol) for symbol in symbols]
+    strategies = [SentinelQuantStrategy(symbol) for symbol in symbols]
     if not strategies:
         raise RuntimeError("SENTINEL_SYMBOLS/SIMPLE_PRECISION_SYMBOLS/SYMBOLS is empty")
     return strategies
@@ -75,7 +81,7 @@ def _humanize_strategy_text(text: str) -> str:
     """Hide the legacy lifecycle key from all user-facing Telegram text."""
     return re.sub(
         r"\bSentinelV9\(([^)]+)\)",
-        lambda match: f"IndependentMultiStrategy({match.group(1)})",
+        lambda match: f"SentinelQuant({match.group(1)})",
         str(text or ""),
     )
 
@@ -85,7 +91,7 @@ def _context_from_v9_meta(meta: dict) -> dict:
     a = meta.get("analysis_15m") or {}
     s = meta.get("setup_5m") or {}
     return {
-        "entry_engine": "INDEPENDENT_MULTI_STRATEGY+ARBITER",
+        "entry_engine": str(meta.get("engine") or "INDEPENDENT_MULTI_STRATEGY+ARBITER"),
         "setup_engine": str(meta.get("selected_strategy") or meta.get("setup_family") or a.get("selected_setup") or "UNKNOWN"),
         "setup_family": str(meta.get("setup_family") or "UNKNOWN"),
         "execution_engine": str(meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
@@ -119,7 +125,7 @@ def _context_lines(ctx: dict) -> list[str]:
     return [
         f"🧩 Selected Strategy Module : `{setup}`{module_text}",
         f"🌐 Market Regime : `{regime}`",
-        f"⚡ 5M Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
+        f"⚡ Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
     ]
 
 
@@ -174,6 +180,16 @@ _LAST_SENTINEL_SCAN: dict[str, dict] = {}
 
 def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
     meta = getattr(signal, "metadata", None) or {}
+
+    if meta.get("engine") == "SENTINEL_QUANT":
+        q = meta.get("quant") or {}
+        logging.getLogger("trading_bot").info(
+            "[SCAN SENTINEL QUANT2.0] %s px=%.6g sig=%s | regime=%s ER=%s VWAP=%s Z=%s ATRpct=%s RVOL=%s BBW=%s | %s",
+            symbol, price, signal.type.value.upper(), q.get("regime","WAIT_DATA"),
+            _fmt_diag(q.get("er")), _fmt_diag(q.get("mean")), _fmt_diag(q.get("z")),
+            _fmt_diag(q.get("atr_percentile")), _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")),
+            meta.get("hold_reason") or signal.reason)
+        return
 
     # Independent Multi-Strategy has its own diagnostics. Do not route it
     # through the legacy V9 formatter merely because it retains the V9 key.
@@ -301,6 +317,24 @@ async def _sentinel_execute_signal(self, signal, strategy_name: str, direction: 
     is_v9 = str(strategy_name).startswith("SentinelV9")
     key = f"{signal.symbol}||{strategy_name}"
     ctx = {}
+    if is_v9 and (signal.metadata or {}).get("engine") == "SENTINEL_QUANT":
+        if not self.connector.paper:
+            self._sig.unlock_strategy(signal.symbol, strategy_name)
+            self._cancel_pending_entry(strategy_name, reason="QUANT PAPER ONLY")
+            return
+        ctx = _context_from_v9_meta(signal.metadata)
+        _V9_ENTRY_CONTEXT[key] = dict(ctx)
+        result = await _ORIGINAL_EXECUTE_SIGNAL(self, signal, strategy_name, direction=direction, candles=candles)
+        saved = self._sig._paper_positions.get(key)
+        pos = self.risk._positions.get(key)
+        if saved and pos:
+            _persist_context(self, key, ctx, signal=signal)
+            inst = self._resolve_strategy_inst(strategy_name)
+            inst.attach_existing_position(direction, pos.entry_price, pos.stop_loss, pos.take_profit)
+            inst.restore_quant_position(saved)
+        else:
+            _V9_ENTRY_CONTEXT.pop(key,None)
+        return result
     if is_v9:
         meta = signal.metadata or {}
         ctx = _context_from_v9_meta(meta)
@@ -388,7 +422,7 @@ def _sentinel_record_outcome(self, *args, **kwargs):
     outcome = _ORIGINAL_RECORD_OUTCOME(self, *args, **kwargs)
     if ctx:
         outcome["engine_context"] = dict(ctx)
-        if outcome.get("module") in (None, "UNKNOWN") and ctx.get("setup_engine") in ("TREND","RANGE","BREAKOUT","SMC_ICT"):
+        if outcome.get("module") in (None, "UNKNOWN") and ctx.get("setup_engine") in ("TREND","RANGE","BREAKOUT","SMC_ICT",*QUANT_MODULES):
             outcome["module"] = ctx["setup_engine"]
         for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score", "market_regime", "selected_module_confidence"):
             outcome[field] = ctx.get(field)
@@ -458,6 +492,15 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
     if symbol is None and len(args) >= 1:
         symbol = args[0]
     if "SentinelV9" in str(strategy or "") or "SentinelV9" in text:
+        ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
+        module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
+        if module in QUANT_MODULES:
+            exit_text = ("VWAP fixed target / 12-bar time stop (full close)" if module==QUANT_MODULES[0]
+                         else "TP1 1.5R trim30% / TP2 2.5R / ATR trail / time stop")
+            text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 Quant Exit : "+exit_text)
+            if module==QUANT_MODULES[0]: text=text.replace("🎯 TP2 :", "🎯 VWAP Target :")
+            if ctx: text += "\n" + "\n".join(_context_lines(ctx))
+            return _humanize_strategy_text(text)
         text = text.replace(
             "🏁 Exit : trend flip (EMA cross-back / close past EMA)",
             "🧠 Signal : independent Trend / Range / Breakout / SMC-ICT modules + Arbiter\n"
@@ -553,7 +596,7 @@ _ORIGINAL_NOTIFY_BOT_STARTED = TelegramNotifier.notify_bot_started
 
 def _multi_notify_bot_started(self, paper: bool, strategies: list[str], symbols: list[str]):
     display = [
-        re.sub(r"^SentinelV9\((.*)\)$", r"IndependentMultiStrategy(\1)", str(name))
+        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelQuant(\1)", str(name))
         for name in strategies
     ]
     return _ORIGINAL_NOTIFY_BOT_STARTED(self, paper, display, symbols)
@@ -568,6 +611,8 @@ _ORIGINAL_CLASSIFY_EXIT_REASON = signal_state_module.classify_exit_reason
 
 
 def _sentinel_classify_exit_reason(reason: str, won: bool):
+    if "quant_time_exit" in (reason or "").lower() or "quant_no_follow_through_exit" in (reason or "").lower():
+        return ("Quant Time / No Follow-through Exit", "⏱️")
     if "bias_flip_exit" in (reason or "").lower():
         return ("15M Scored Setup Flip Exit", "↩️")
     return _ORIGINAL_CLASSIFY_EXIT_REASON(reason, won)
@@ -597,6 +642,9 @@ async def _sentinel_tick_hard_stop_first(self):
                     continue
                 trigger_px = pos_info.get("stop_loss") if trigger == "stop_loss" else pos_info.get("take_profit") if trigger == "take_profit" else price
                 trigger_px = float(trigger_px or price)
+                saved = self._sig._paper_positions.get(key) or {}
+                if saved.get("module") in QUANT_MODULES and trigger=="stop_loss":
+                    trigger_px = min(trigger_px,price) if pos_info["side"]=="long" else max(trigger_px,price)
                 side = "sell" if pos_info["side"] == "long" else "buy"
                 pos_side = pos_info["side"] if self._hedge_mode else None
                 close_order = await self.connector.create_order(
@@ -654,10 +702,8 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.warning(
-    "[PRODUCTION] Independent Multi-Strategy v%s active | legacy Sentinel modules retained for rollback | "
-    "4 independent modules -> Arbiter -> existing execution/risk/position lifecycle | TG OPEN/TP1/TP2/SL/CLOSE enabled | "
-    "existing Sentinel positions mapped to the compatible lifecycle manager",
-    IndependentMultiStrategy.VERSION,
+    "[PRODUCTION] Sentinel Quant %s active | PAPER-only | statistical regime controller | legacy MS1.3 positions retained",
+    SentinelQuantStrategy.VERSION,
 )
 
 

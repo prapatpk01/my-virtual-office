@@ -328,7 +328,7 @@ class SignalState:
     def open_paper_position(self, symbol: str, side: str, entry: float,
                             sl, strategy: str = "", *, tp=None, tp1=None,
                             paper_mode: bool = True, amount=None, leverage=None,
-                            module=None, initial_sl=None) -> None:
+                            module=None, initial_sl=None, paper_fee_rate=None) -> None:
         """Snapshot a paper position at entry so partial TPs and the final
         close book consistently against the filled paper size. Legacy/live-shadow
         callers without a paper fill retain the historical sizing model."""
@@ -355,6 +355,7 @@ class SignalState:
             "tp1_hit": False,
             "partial_count": 0,
             "fees": 0.0,
+            "paper_fee_rate": float(paper_fee_rate) if paper_fee_rate is not None else None,
             "realized":   0.0,          # net $ already banked from partials
             "ts":         int(time.time() * 1000),
         }
@@ -377,7 +378,7 @@ class SignalState:
             return None
         entry = pp["entry"]
         gross = (exit_price - entry) * amt if is_long else (entry - exit_price) * amt
-        fees  = (entry + exit_price) * amt * PAPER_TAKER_FEE
+        fees  = (entry + exit_price) * amt * (pp.get("paper_fee_rate") or PAPER_TAKER_FEE)
         pnl   = gross - fees
         base  = self._paper_balance
         self._paper_balance += pnl
@@ -421,7 +422,7 @@ class SignalState:
             entry_px = pp["entry"]
             amt      = pp["amount"]
             gross    = (exit_price - entry_px) * amt if is_long else (entry_px - exit_price) * amt
-            fees     = (entry_px + exit_price) * amt * PAPER_TAKER_FEE
+            fees     = (entry_px + exit_price) * amt * (pp.get("paper_fee_rate") or PAPER_TAKER_FEE)
             leg_pnl  = gross - fees
             pnl_usd  = pp["realized"] + leg_pnl
             self._paper_balance += leg_pnl

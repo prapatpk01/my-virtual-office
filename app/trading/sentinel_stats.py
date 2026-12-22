@@ -59,7 +59,7 @@ def symbol_name(row):
     return str(row.get("symbol") or "UNKNOWN").split("/")[0].split("-")[0].upper()
 
 
-MODULES = ("TREND", "RANGE", "BREAKOUT", "SMC_ICT")
+MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT")
 
 def module_name(row):
     for value in (row.get("module"), row.get("setup_engine"), (row.get("engine_context") or {}).get("setup_engine")):
@@ -72,6 +72,8 @@ def exit_kind(row):
     reason = str(row.get("reason") or "").lower()
     if "reconcile" in reason or "exchange_sl_tp" in reason:
         return "reconcile"
+    if "quant_time_exit" in reason or "quant_no_follow_through_exit" in reason:
+        return "quant_time"
     if "adaptive_position_exit" in reason:
         return "adaptive"
     if "runner" in reason:
@@ -100,6 +102,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     signals = [r for r in snapshot["_fired"] if number(r.get("ts"),0) > cut]
     out = dict(snapshot)
     out.update(metrics(rows))
+    out["quant_only"] = metrics([r for r in rows if module_name(r) in MODULES[:2]])
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
         by_strategy=group(rows, lambda r: str(r.get("strategy") or "UNKNOWN")),
@@ -109,7 +112,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
         tp1=sum(r.get("tp1_hit") is True for r in rows),
         tp1_unknown=sum(r.get("tp1_hit") is None for r in rows),
         exit_counts={k: sum(exit_kind(r)==k for r in rows)
-                     for k in ("tp2", "target", "sl", "locked_sl", "runner", "adaptive", "reconcile", "other")},
+                     for k in ("tp2", "target", "sl", "locked_sl", "runner", "adaptive", "quant_time", "reconcile", "other")},
     )
     return out
 
@@ -150,7 +153,7 @@ async def build_paper_snapshot(bot):
             margin = entry*amount/lev
             if mark is not None and side in ("long","short","buy","sell"):
                 pnl = ((mark-entry) if side in ("long","buy") else (entry-mark))*amount
-                pnl -= (entry+mark)*amount*PAPER_TAKER_FEE
+                pnl -= (entry+mark)*amount*(pp.get("paper_fee_rate") or PAPER_TAKER_FEE)
         locked = bool(sl and entry and (sl >= entry if side in ("long","buy") else sl <= entry))
         positions.append(dict(symbol=sym, strategy=strategy, side=side,
                               entry=entry, amount=actual, ledger_amount=amount,
@@ -185,11 +188,11 @@ def render_paper_stats(s):
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL MULTI-STRATEGY — PAPER", f"Stats since: {dt(s['since'])}",
+    lines = ["📊 SENTINEL QUANT V2 — PAPER", f"Stats since: {dt(s['since'])}",
              "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
-        hit = "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
+        hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
         held = "N/A" if not p["ts"] else f"{max(0,(time.time()-p['ts']/1000)/3600):.1f}h"
         lines += [f"{icon} {p['symbol']} {p['side'].upper()}", f"Strategy: {p['strategy']}",
                   f"Module: {p['module']}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
@@ -222,10 +225,15 @@ def render_paper_stats(s):
               f"SL: {s['exit_counts']['sl']} | Locked SL: {s['exit_counts']['locked_sl']}",
               f"Runner exits: {s['exit_counts']['runner']} | Reconciles: {s['exit_counts']['reconcile']} | Other: {s['exit_counts']['other']}",
               f"Adaptive early exits: {s['exit_counts'].get('adaptive', 0)}",
+              f"Quant time exits: {s['exit_counts'].get('quant_time',0)}",
               f"Signals: {s['signals_fired']} | Pending: {s['pending']}",
               f"Legacy closes: {s['legacy']} (historical sizing/R may be estimated)",
               "Account realized includes open partials and all prior history.",
               ""]
+    q=s.get("quant_only",{})
+    lines += ["📊 QUANT V2 ONLY (excludes MS1.3 history)",line,
+              f"Trades: {q.get('trades',0)} | WR: {fmt(q.get('win_rate'),'.1f')}% | Net: {usd(q.get('net_pnl'),True)}",
+              f"PF: {q.get('profit_factor','N/A')} | Avg R: {fmt(q.get('avg_r'),'+.2f')}R", ""]
     for title, key in (("🎯 BY STRATEGY","by_strategy"),("🌐 BY SYMBOL","per_symbol"),("🧩 BY MODULE","by_module")):
         lines += [title,line]
         for name,d in s[key].items():
