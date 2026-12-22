@@ -553,8 +553,8 @@ def bitget_subaccount_label(uid: str) -> str:
     return f"{BITGET_SUBACCOUNT_NAMES.get(uid, 'Unmapped Sub-account')} (UID {uid})"
 
 
-def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None = None, spot_response: dict | None = None) -> str:
-    """Compact read-only summary of the three named bots and main Spot USDT."""
+def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None = None, spot_response: dict | None = None, overview_response: dict | None = None) -> str:
+    """Read-only wallet valuations (main account) and separate bot capital."""
     from decimal import Decimal, InvalidOperation
 
     def number(*values):
@@ -590,11 +590,29 @@ def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None 
     main_equity = number(raw.get("accountEquity"), raw.get("usdtEquity"))
     main_available = number(raw.get("available"), usdt.get("free"))
 
+    # Account-level valuations include other coins, not only available USDT.
+    # Keep them separate from bot equity to avoid double-counting Main Futures.
+    wallet_types = (("spot", "Spot"), ("futures", "Futures"), ("margin", "Margin"),
+                    ("earn", "Earn"), ("funding", "Funding"), ("bots", "Bots"))
+    overview_rows = response_rows(overview_response)
+    wallet_values = {}
+    for kind, label in wallet_types:
+        matches = [row for row in overview_rows if isinstance(row, dict) and str(row.get("accountType", "")).lower() == kind] if overview_rows is not None else []
+        wallet_values[kind] = number(matches[0].get("usdtBalance")) if len(matches) == 1 else None
+    known_types = {kind for kind, _ in wallet_types}
+    complete = (overview_rows is not None and all(isinstance(row, dict) and str(row.get("accountType", "")).lower() in known_types for row in overview_rows)
+                and all(value is not None for value in wallet_values.values()))
+    overview_total = sum(wallet_values.values(), Decimal(0)) if complete else None
+
     lines = [
         "💰 BITGET — REAL BALANCE",
         f"Bot mode: {'PAPER' if paper else 'LIVE'} · Read-only",
         "",
-        "📈 FUTURES · TRADING CAPITAL",
+        "🏦 MAIN ACCOUNT · WALLET VALUES",
+        f"Overview: {money(overview_total)}",
+        *[f"{label}: {money(wallet_values[kind])}" for kind, label in wallet_types],
+        "",
+        "📈 BOTS · USDT-M FUTURES",
         f"Adaptive Trading: {money(main_equity)}",
         f"  Available: {money(main_available)}",
     ]
@@ -623,16 +641,12 @@ def format_bitget_balance(balance: dict, paper: bool, sub_response: dict | None 
     tracked_total = confirmed_sum([futures_equity, spot_available])
     lines += [
         "",
-        "🏦 SPOT · CASH RESERVE",
         f"Spot USDT available: {money(spot_available)}",
-        "",
-        "📊 SUMMARY",
-        f"Futures equity: {money(futures_equity)}",
-        f"Futures available: {money(futures_available)}",
-        f"Total tracked: {money(tracked_total)}",
-        "(Futures equity + Main Spot available)",
+        f"Total bot Futures equity: {money(futures_equity)}",
+        f"Total bot Futures available: {money(futures_available)}",
+        "Overview = Main only; bot balances shown separately.",
     ]
-    if tracked_total is None:
+    if tracked_total is None or overview_total is None:
         lines.append("N/A = incomplete API data")
     lines += ["", f"Updated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC"]
     return "\n".join(lines)
@@ -809,7 +823,12 @@ def bitget_real_balance_text(paper: bool, rebalance: bool = False) -> str:
         if rebalance:
             report = format_bitget_rebalance(main_balance, subs, spot, paper)
         else:
-            report = format_bitget_balance(main_balance, paper, subs, spot)
+            try:
+                overview = exchange.privateSpotGetV2AccountAllAccountBalance({})
+            except Exception as exc:
+                logger.warning("[BITGET BALANCE] wallet overview read failed: %s", type(exc).__name__)
+                overview = None
+            report = format_bitget_balance(main_balance, paper, subs, spot, overview)
         logger.info("[BITGET BALANCE] read-only report formatted successfully")
         return report
     finally:
@@ -847,8 +866,13 @@ def bitget_readonly_account_diagnostic() -> None:
                 except Exception as exc:
                     logger.warning("[BITGET TREASURY] startup spot read failed: %s", type(exc).__name__)
                     spot = None
-                report = format_bitget_balance(balance, True, subs, spot)
-                totals = [line for line in report.splitlines() if line.startswith(("Futures equity:", "Futures available:", "Spot USDT available:", "Total tracked:"))]
+                try:
+                    overview = exchange.privateSpotGetV2AccountAllAccountBalance({})
+                except Exception as exc:
+                    logger.warning("[BITGET BALANCE] startup wallet overview read failed: %s", type(exc).__name__)
+                    overview = None
+                report = format_bitget_balance(balance, True, subs, spot, overview)
+                totals = [line for line in report.splitlines() if line.startswith(("Overview:", "Spot:", "Futures:", "Margin:", "Earn:", "Funding:", "Bots:", "Spot USDT available:", "Total bot Futures"))]
                 logger.info("[BITGET BALANCE] startup Spot/Futures report count=%s totals=%s", count, "; ".join(totals))
                 treasury = format_bitget_rebalance(balance, subs, spot, True)
                 summary = [line for line in treasury.splitlines() if line.startswith(("Main Spot available:", "Main Futures equity:", "Total capital gap", "All Futures capital gap", "Unfunded Futures gap"))]
