@@ -61,6 +61,7 @@ def _build_config() -> dict:
         "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
         SentinelQuantStrategy.VERSION, config["symbols"], config["interval"],
     )
+    logger.info("[SENTINEL LOG CONFIG] Market=15M closed candle | Health=5M | Heartbeat=30M | execution=%ds | trade and data events immediate", config["interval"])
     return config
 
 
@@ -187,13 +188,21 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
 
     if meta.get("engine") == "SENTINEL_QUANT":
         q = meta.get("quant") or {}
+        inst = self._resolve_strategy_inst(strategy_name)
+        plan = getattr(inst, "quant_plan", None) or {}
+        module = meta.get("selected_strategy") or getattr(inst,"quant_module",None) or plan.get("module") or "NONE"
+        candidate = signal.type.value.upper() != "HOLD"
+        kind = "SIGNAL" if candidate else "15M SCAN"
+        bar = getattr(inst,"quant_bar",None)
+        closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
+        reason = meta.get("hold_reason") or signal.reason
         logging.getLogger("trading_bot").info(
-            "[SCAN SENTINEL %s] %s px=%.6g sig=%s | regime=%s ER=%s VWAP=%s Z=%s ATRpct=%s RVOL=%s BBW=%s | TP2R=%s tier=%s netRR=%s | %s",
-            SentinelQuantStrategy.VERSION, symbol, price, signal.type.value.upper(), q.get("regime","WAIT_DATA"),
-            _fmt_diag(q.get("er")), _fmt_diag(q.get("mean")), _fmt_diag(q.get("z")),
-            _fmt_diag(q.get("atr_percentile")), _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")),
-            _fmt_diag(meta.get("rr_ratio",q.get("target_r"))), meta.get("target_tier") or q.get("target_tier") or "-",
-            _fmt_diag(meta.get("net_rr",q.get("net_rr"))), meta.get("hold_reason") or signal.reason)
+            "[SCAN SENTINEL %s] [%s] %s | Price=%.6g | Closed=%s | 1H Regime=%s ER=%s ATRpct=%s | 30M VWAP=%s Z=%s | 15M RVOL=%s BBW=%s | Module=%s | TP2R=%s Tier=%s NetRR=%s | %s: %s",
+            SentinelQuantStrategy.VERSION, kind, symbol, price, closed_at, q.get("regime","WAIT_DATA"),
+            _fmt_diag(q.get("er")), _fmt_diag(q.get("atr_percentile")), _fmt_diag(q.get("mean")), _fmt_diag(q.get("z")),
+            _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")), module,
+            _fmt_diag(meta.get("rr_ratio",plan.get("target_r",q.get("target_r")))), meta.get("target_tier") or plan.get("target_tier") or q.get("target_tier") or "-",
+            _fmt_diag(meta.get("net_rr",q.get("net_rr"))), signal.type.value.upper(), reason)
         return
 
     # Independent Multi-Strategy has its own diagnostics. Do not route it

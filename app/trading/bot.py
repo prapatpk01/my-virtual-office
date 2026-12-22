@@ -23,6 +23,7 @@ from .risk_manager import RiskManager
 from .telegram_notifier import TelegramNotifier
 from .signal_state import SignalState
 from .position_monitor import PositionMonitor
+from .quant_log_cadence import QuantLogCadence
 from .engines.portfolio_engine import PortfolioEngine
 from .engines.drift_detector import DriftAction
 
@@ -147,6 +148,9 @@ class TradingBot:
         # Last fully closed 5m candle logged per strategy; prevents duplicate
         # [SCAN] lines during the same candle when the bot loop ticks faster.
         self._last_scan_log_bar_ts: dict[str, int] = {}
+        self._quant_log_cadence = QuantLogCadence() if strategies and all(
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1") for st in strategies
+        ) else None
 
         # Warm-up: skip opening new positions for the first N ticks after
         # (re)start, so a restart doesn't fire an entry off the very first
@@ -636,8 +640,10 @@ class TradingBot:
 
         while self.state.running:
             cycle_start = time.monotonic()
+            tick_ok = False
             try:
                 await self._tick()
+                tick_ok = True
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -655,8 +661,12 @@ class TradingBot:
                     "starting the next scan immediately", elapsed, self.interval,
                 )
                 delay = 1.0
-            else:
+            elif self._quant_log_cadence is None:
                 logger.info("Scan cycle done in %.0fs — next scan in %.0fs", elapsed, delay)
+            if self._quant_log_cadence is not None and tick_ok and self._quant_log_cadence.heartbeat(time.monotonic()):
+                logger.info("[SENTINEL HEARTBEAT 30M] mode=%s | cycle=%.1fs | next=%.0fs | execution=%ds | positions=%d | status=%s",
+                            "PAPER" if self.connector.paper else "LIVE", elapsed, delay, self.interval,
+                            len(self.risk.get_positions()), self.state.error or "CYCLE_COMPLETE")
             await asyncio.sleep(delay)
 
     async def _tick(self):
@@ -870,11 +880,18 @@ class TradingBot:
                             strategy.name, strategy.symbol, _scan_log_err,
                         )
                         should_log_scan = False
-                if (signal.metadata or {}).get("engine") == "SENTINEL_QUANT":
-                    _qkey = f"QUANT||{strategy.symbol}"
-                    _qstate = (getattr(strategy,"quant_bar",None), signal.reason)
-                    should_log_scan = self._last_scan_log_bar_ts.get(_qkey) != _qstate
-                    self._last_scan_log_bar_ts[_qkey] = _qstate
+                if self._quant_log_cadence is not None and (signal.metadata or {}).get("engine") == "SENTINEL_QUANT":
+                    qmeta = signal.metadata or {}
+                    qdiag = qmeta.get("quant") or {}
+                    should_log_scan, transition = self._quant_log_cadence.market(
+                        f"{strategy.name}||{strategy.symbol}", bar_ms=getattr(strategy,"quant_bar",None),
+                        now_ms=int(time.time()*1000), signal_type=signal.type.value,
+                        reason=qmeta.get("hold_reason") or signal.reason, regime=qdiag.get("regime"))
+                    if transition == "DATA_UNAVAILABLE":
+                        logger.warning("[SENTINEL DATA] %s %s | %s", strategy.symbol, transition,
+                                       qmeta.get("hold_reason") or signal.reason)
+                    elif transition == "DATA_RECOVERED":
+                        logger.info("[SENTINEL DATA] %s %s", strategy.symbol, transition)
                 if should_log_scan:
                     self._log_scan(strategy.symbol, strategy.name, current_price, signal)
 
