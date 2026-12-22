@@ -123,6 +123,20 @@ with tempfile.TemporaryDirectory() as state:
         row22=bot._paper_trade_finalize(symbol,st22["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
         assert row22["strategy_version"]=="V2.2"
         assert "V2.2 DIAGNOSTICS" in await bot._build_stats_report()
+        # Restart must not let inherited HMA recovery discard the PAPER record.
+        st22["pos"].pop("ema_trade_journaled",None)
+        bot.state[symbol]=st22
+        bot.client._paper_positions={symbol+"||long":{"entry":100,"amount":4,"sl":99.1,"tp":101.512}}
+        await bot._reconcile_startup()
+        assert bot.state[symbol]["pos"]["strategy_version"]=="V2.2"
+        assert bot.state[symbol]["pos"]["open_fee"]==.24
+        assert bot.state[symbol]["pos"]["sl"]==99.1
+        # Correct a legacy fresh-ATR estimate from the actual persisted account.
+        bot.state[symbol]["pos"].update(risk_source="LEGACY_ATR_1_5X_15M",sl=99.3,initial_sl=99.3,risk=.7,tp=101.176)
+        await bot._reconcile_startup()
+        assert bot.state[symbol]["pos"]["sl"]==99.1
+        assert bot.state[symbol]["pos"]["tp"]==101.512
+        assert abs(bot.state[symbol]["pos"]["risk"]-.9)<1e-9
         bot.client.paper=False
         try: await bot._scan_active_engines(symbol,{})
         except RuntimeError: pass

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import inspect
+import math
 import json
 import os
 import signal
@@ -469,7 +470,57 @@ class Bot(base.Bot):
         return df
 
     async def _reconcile_startup(self):
-        await super()._reconcile_startup()
+        # The inherited HMA reconciliation calls fetch_attached_stops(), which
+        # returns (None, None) in PAPER and replaces the entire strategy record.
+        # Reconcile against the persistent PAPER account instead. Never discard
+        # a matching local record (version, opening risk, fees, funding, TP1).
+        if self.cfg.paper and self.client.paper:
+            paper = getattr(self.client, "_paper_positions", {})
+            for symbol in self.cfg.symbols:
+                st = self._sym_state(symbol)
+                legs = [(side, paper.get(f"{symbol}||{side}")) for side in ("long", "short")]
+                legs = [(side,p) for side,p in legs if p and float(p.get("amount") or 0)>0]
+                if not legs:
+                    st["pos"] = None
+                    continue
+                if len(legs) != 1:
+                    raise RuntimeError(f"PAPER recovery for {symbol}: multiple legs; manual review required")
+                side, account = legs[0]
+                entry, amount = float(account["entry"]), float(account["amount"])
+                local = st.get("pos") or {}
+                same = local.get("side")==side and math.isclose(float(local.get("entry") or 0),entry,rel_tol=1e-8)
+                if same and math.isclose(float(local.get("amount") or 0),amount,rel_tol=1e-8):
+                    pos = local
+                    _LOG.info("[%s] PAPER recovery preserved strategy=%s and original position metadata", symbol, record_version(pos))
+                else:
+                    # Unknown position: do not fabricate engine attribution or fees.
+                    pos = {"side":side, "entry":entry, "amount":amount,
+                           "opened_ms":int(time.time()*1000), "trigger":"RESTART_RECOVERY",
+                           "engine":"UNKNOWN", "recovered":True, "best_price":entry,
+                           "margin_usd":amount*entry/self.cfg.leverage,
+                           "leverage":self.cfg.leverage, "notional_usd":amount*entry}
+                native_sl, native_tp = float(account.get("sl") or 0), float(account.get("tp") or 0)
+                sign = 1 if side=="long" else -1
+                # Recover the original persisted paper levels if an earlier
+                # restart replaced them with a fresh ATR estimate, or state is missing.
+                original_valid = native_sl>0 and native_tp>0 and sign*(native_tp-entry)>0 and native_sl!=entry
+                local_stop = float(pos.get("initial_sl") or 0)
+                local_valid = local_stop>0 and sign*(entry-local_stop)>0 and float(pos.get("sl") or 0)>0
+                if original_valid and (not local_valid or pos.get("risk_source")=="LEGACY_ATR_1_5X_15M"):
+                    locked = sign*(native_sl-entry)>0
+                    risk = abs(native_tp-entry)/1.68 if locked else abs(entry-native_sl)
+                    if risk>0:
+                        pos.update(sl=native_sl, tp=native_tp, initial_sl=entry-sign*risk,
+                                   risk=risk,tp1_price=entry+sign*self.TP1_R*risk,
+                                   tp1_done=locked,lock_stage=int(locked),
+                                   risk_source="PAPER_PERSISTED_TARGETS",recovery_quarantine=False)
+                        _LOG.info("[%s] PAPER recovery restored persisted SL=%.8g TP1=%.8g TP2=%.8g",symbol,native_sl,pos["tp1_price"],native_tp)
+                if local_valid or original_valid:
+                    pos["recovery_quarantine"]=False
+                st["pos"]=pos
+            self._save_state()
+        else:
+            await super()._reconcile_startup()
         changed = False
         for symbol in self.cfg.symbols:
             pos = (self.state.get(symbol) or {}).get("pos") or {}
