@@ -88,6 +88,8 @@ def _setup_label_from_trigger(trigger: str) -> str:
 
 def _setup_label_from_text(text: str) -> str | None:
     upper = str(text or "").upper()
+    if "V3.1B" in upper and ("EMA HYBRID" in upper or "MA_CROSS" in upper):
+        return "EMA HYBRID V3.1B — ADAPTIVE FLOW"
     if "V3.0" in upper and ("EMA HYBRID" in upper or "MA_CROSS" in upper):
         return "EMA HYBRID V3.0 — MA MOMENTUM"
     if "SMC_ICT" in upper:
@@ -602,7 +604,7 @@ class Bot(base.Bot):
             return await super()._manage(symbol, st)
 
         # Sample excursion for new V2.2 positions only; no change to exit decisions.
-        if record_version(pos) in {"V2.2","V3.0"} and risk > 0 and pos.get("mfe_r") is not None:
+        if record_version(pos) in {"V2.2","V3.0","V3.1B"} and risk > 0 and pos.get("mfe_r") is not None:
             move = (price-entry)/risk * (1 if side == "long" else -1)
             mfe, mae = max(pos["mfe_r"], move), max(pos["mae_r"], -move)
             if mfe != pos["mfe_r"] or mae != pos["mae_r"]:
@@ -1083,9 +1085,10 @@ class Bot(base.Bot):
                         "BY CHOP", *group_lines("chop_band", diag),
                         f"Sampled average MFE / MAE: {sum(r['mfe_r'] for r in excursions)/len(excursions):.2f}R / {sum(r['mae_r'] for r in excursions)/len(excursions):.2f}R ({len(excursions)} trades)" if excursions else "MFE/MAE: N/A",
                         "Excursions sampled from runtime quotes, not tick-complete."])
-        v3_rows = [dict(r, regime=(r.get("entry_diagnostics") or {}).get("regime","UNKNOWN")) for r in version_rows if r["strategy_version"]=="V3.0"]
-        if v3_rows:
-            out.extend(["", sep, "V3.0 DIAGNOSTICS", "BY ENTRY TRIGGER", *group_lines("entry_trigger",v3_rows), "BY MARKET REGIME", *group_lines("regime",v3_rows)])
+        for v3 in ("V3.0","V3.1B"):
+            v3_rows = [dict(r, regime=(r.get("entry_diagnostics") or {}).get("regime","UNKNOWN")) for r in version_rows if r["strategy_version"]==v3]
+            if v3_rows:
+                out.extend(["", sep, f"{v3} DIAGNOSTICS", "BY ENTRY TRIGGER", *group_lines("entry_trigger",v3_rows), "BY MARKET REGIME", *group_lines("regime",v3_rows)])
         return "\n".join(out)
 
     def _set_view_v3(self, symbol: str, _df15_alias, df15, df1h, _df1h_alias):
@@ -1120,7 +1123,7 @@ class Bot(base.Bot):
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
             "=== EMA HYBRID %s [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
-            "V3.0" if self.strat.strategy_version == "V3.0" else "ADAPTIVE 2-ENGINE",
+            self.strat.strategy_version if self.strat.strategy_version in {"V3.0","V3.1B"} else "ADAPTIVE 2-ENGINE",
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
@@ -1130,14 +1133,14 @@ class Bot(base.Bot):
         if self.tg.enabled:
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
-            if self.strat.strategy_version == "V3.0":
+            if self.strat.strategy_version in {"V3.0","V3.1B"}:
                 await self.tg.send_text(
-                    f"EMA Hybrid V3.0 — {mode} | MA_CROSS MARKET ONLY\n"
+                    f"EMA Hybrid {self.strat.strategy_version} — {mode} | MA_CROSS MARKET ONLY\n"
                     f"Symbols: {', '.join(self.cfg.symbols)} | Balance: {balance:.2f} USDT\n"
-                    f"Margin {self.cfg.margin_per_position_usd:.2f} | x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"
-                    "1H EMA21/55 market regime | 15M EMA8/13 Cross, Pullback, Breakout\n"
-                    "ROC9 + RVOL20 | 96-bar approximate VP, OB, structure | Score >=65\n"
-                    "PAPER risk/quote/spread/net RR gates unchanged; SMC is location only.\n"
+                    f"Margin {self.cfg.margin_per_position_usd:.2f} | x{self.cfg.leverage} | Max {self.cfg.max_positions}\n" +
+                    ("1H WMA10/20 | 15M EMA8/13 Cross, Pullback, Breakout\n" if self.strat.strategy_version=="V3.1B" else "1H EMA21/55 market regime | 15M EMA8/13 Cross, Pullback, Breakout\n") +
+                    ("ROC9 + RVOL20 | Swing/VP/OB soft points | Min score PB55/Cross60/BO65\n" if self.strat.strategy_version=="V3.1B" else "ROC9 + RVOL20 | 96-bar approximate VP, OB, structure | Score >=65\n") +
+                    "PAPER risk/spread/net RR gates; SMC is location only.\n"
                     "TP1 1.22R trim 70% → BE+0.15R | TP2 1.68R | 15M/1H closed candles")
             else:
                 await self.tg.send_text(

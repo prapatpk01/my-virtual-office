@@ -23,6 +23,8 @@ _V3_POINTS = (("trend", "Trend", 30), ("momentum", "Momentum", 15),
               ("trigger", "Trigger", 20))
 
 
+_V31B_POINTS = (("trend","Trend",30),("momentum","Momentum",20),("volume","Volume",5),("location","Location",15),("trigger","Trigger",30))
+
 def _bar_label(value):
     try:
         dt = datetime.fromisoformat(str(value))
@@ -52,7 +54,7 @@ def _v3_decision(s):
         score_label += f" (min {threshold})"
     parts = s.get("components") or {}
     points = " · ".join(f"{label} {parts[key]}/{weight}" if parts.get(key) is not None
-                        else f"{label} N/E" for key, label, weight in _V3_POINTS)
+                        else f"{label} N/E" for key, label, weight in (_V31B_POINTS if s.get("strategy_version")=="V3.1B" else _V3_POINTS))
     return (
         f"15M | {state} [{reason}] | Score={score_label}"
         f" | Bias={str(s.get('direction') or 'N/E').upper()}"
@@ -66,7 +68,7 @@ def _v3_decision(s):
 
 
 def compact_decision(s):
-    if s.get("strategy_version") == "V3.0":
+    if s.get("strategy_version") in {"V3.0","V3.1B"}:
         return _v3_decision(s)
     failed = s.get("quality_failed")
     quality = "N/E" if failed is None else f"{4-len(failed)}/4"
@@ -135,13 +137,13 @@ def trend_health(h1, m15, side, version=None):
         return None, {}, "NOT_AVAILABLE"
     sign = 1 if side=="long" else -1
     r = AdaptiveV2Router
-    if version == "V3.0":
-        h16,h32 = r._ema(h1.close,21),r._ema(h1.close,55)
+    if version in {"V3.0","V3.1B"}:
+        h16,h32 = (r._wma(h1.close,10),r._wma(h1.close,20)) if version=="V3.1B" else (r._ema(h1.close,21),r._ema(h1.close,55))
     else:
         h16,h32 = r._hma(h1.close,16),r._hma(h1.close,32)
     e8,e13 = r._ema(m15.close,8),r._ema(m15.close,13)
     adx,pdi,mdi,chop,_ = r._adx_chop(h1)
-    if version == "V3.0":
+    if version in {"V3.0","V3.1B"}:
         from adaptive_v3 import volume_ok
         if not volume_ok(m15):
             return None, {}, "NOT_AVAILABLE"
@@ -157,10 +159,12 @@ def trend_health(h1, m15, side, version=None):
     checks = {"HMA1H":(25,sign*(h-s)>0),"EMA15M":(25,sign*(e-f)>0),
               "RSI1H":(15,sign*(ri-ra)>0),"DI1H":(15,sign*(p-m)>0),
               "ADX1H":(10,a>20),"CHOP1H":(10,c<58)}
-    if version == "V3.0":
+    if version in {"V3.0","V3.1B"}:
         checks.pop("RSI1H")
         checks.pop("HMA1H")
         checks.update(EMA1H=(25,sign*(h-s)>0), ROC15M=(10,sign*ri>0), RVOL15M=(5,m15.volume.iloc[-1]>=m15.volume.iloc[-21:-1].mean()))
+    if version=="V3.1B":
+        checks["WMA1H"]=checks.pop("EMA1H")
     score = sum(w for w,ok in checks.values() if ok)
     # Structure is a separate diagnostic, never evaluated as an entry plan.
     try:

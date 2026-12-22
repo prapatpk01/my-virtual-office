@@ -115,7 +115,7 @@ class V22Tests(unittest.TestCase):
 
     def test_default_and_selectability(self):
         with patch.dict(os.environ,{},clear=True):
-            self.assertEqual(strategy.EMAHybridProStrategy().strategy_version,"V3.0")
+            self.assertEqual(strategy.EMAHybridProStrategy().strategy_version,"V3.1B")
         with patch.dict(os.environ,{"EMA_STRATEGY_VERSION":"V2.2"}):
             s=strategy.EMAHybridProStrategy()
             s.bind_v22_state("BTC",{})

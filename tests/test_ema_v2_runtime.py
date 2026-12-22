@@ -163,6 +163,19 @@ with tempfile.TemporaryDirectory() as state:
         row30=bot._paper_trade_finalize(symbol,st30["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
         assert row30["strategy_version"]=="V3.0"
         assert "V3.0 DIAGNOSTICS" in await bot._build_stats_report()
+        bot.strat.strategy_version="V3.1B"
+        bot.strat.last_engine_status.update(strategy_version="V3.1B", arbitration="V31B_PULLBACK", event="fixture31", threshold=55)
+        sig22=replace(sig22,trigger="MA_CROSS|V3.1B|ENGINE_TP2")
+        st31={}
+        await bot._scan_active_engines(symbol,st31)
+        assert st31["pos"]["strategy_version"]=="V3.1B"
+        assert st31["v31b"]["consumed_event"]=="fixture31"
+        assert "v30" not in st31
+        assert bot.client.create_order.await_count==4
+        assert st31["pos"]["leverage"]==20
+        row31=bot._paper_trade_finalize(symbol,st31["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
+        assert row31["strategy_version"]=="V3.1B"
+        assert "V3.1B DIAGNOSTICS" in await bot._build_stats_report()
         bot.client.paper=False
         try: await bot._scan_active_engines(symbol,{})
         except RuntimeError: pass

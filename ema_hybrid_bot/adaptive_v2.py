@@ -10,9 +10,9 @@ from multi_engine import MultiEngineRouter
 
 
 def strategy_version():
-    value = os.getenv("EMA_STRATEGY_VERSION", "V3.0").strip().upper()
-    if value not in {"V1", "V2", "V2.2", "V3.0"}:
-        raise ValueError("EMA_STRATEGY_VERSION must be V1, V2, V2.2 or V3.0")
+    value = os.getenv("EMA_STRATEGY_VERSION", "V3.1B").strip().upper()
+    if value not in {"V1", "V2", "V2.2", "V3.0", "V3.1B"}:
+        raise ValueError("EMA_STRATEGY_VERSION must be V1, V2, V2.2, V3.0 or V3.1B")
     return value
 
 
@@ -24,9 +24,11 @@ def paper_required():
 
 def record_version(record):
     version = str(record.get("strategy_version") or "").upper()
-    if version in {"V1", "V2", "V2.2", "V3.0"}:
+    if version in {"V1", "V2", "V2.2", "V3.0", "V3.1B"}:
         return version
     trigger = str(record.get("trigger") or "").upper()
+    if "|V3.1B|" in trigger:
+        return "V3.1B"
     if "|V3.0|" in trigger:
         return "V3.0"
     if "|V2.2|" in trigger:
@@ -45,10 +47,10 @@ def risk_ok(entry, stop, atr, side):
     return risk > 0 and 0.0035-1e-12 <= risk/entry <= 0.01+1e-12 and risk <= 2*atr+1e-12
 
 
-def quote_ok(price, signal_entry, ema9, atr, stop, side):
+def quote_ok(price, signal_entry, ema9, atr, stop, side, ema_distance=.8):
     if not all(math.isfinite(x) and x > 0 for x in (price, signal_entry, ema9, atr, stop)):
         return False
-    return (abs(price-ema9) <= 0.8*atr and abs(price-signal_entry) <= 0.8*atr
+    return (abs(price-ema9) <= ema_distance*atr and abs(price-signal_entry) <= 0.8*atr
             and risk_ok(price, stop, atr, side))
 
 

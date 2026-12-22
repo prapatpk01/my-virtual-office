@@ -23,6 +23,7 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 EMAHybridProStrategy = module.EMAHybridProStrategy
 from adaptive_v2 import quote_ok
+from adaptive_v31b import quote_distance_limit
 from adaptive_v22 import execution_quality
 from fx_session import fx_entry_session
 
@@ -99,18 +100,18 @@ def replay(args):
                 orig, atr = float(sig.entry_price), float(sig.atr15)
                 if version == "V1":
                     stop = entry-sign*abs(orig-stop)
-                elif not quote_ok(entry,orig,status["ema13" if version in {"V2.2","V3.0"} else "ema9"],atr,stop,side):
+                elif not quote_ok(entry,orig,status["ema13" if version in {"V2.2","V3.0","V3.1B"} else "ema9"],atr,stop,side,ema_distance=quote_distance_limit(status.get("trigger")) if version=="V3.1B" else .8):
                     blocks["QUOTE_BLOCK"] += 1
                     continue
                 risk = sign*(entry-stop)
                 if risk <= 0:
                     continue
-                if version in {"V2.2","V3.0"}:
+                if version in {"V2.2","V3.0","V3.1B"}:
                     _, reason = execution_quality({"bid":entry*0.9999,"ask":entry*1.0001},entry,stop,side,FEE)
                     if reason != "PASS":
                         blocks[reason] += 1
                         continue
-                    if version=="V3.0": state["consumed_event"]=status["event"]
+                    if version in {"V3.0","V3.1B"}: state["consumed_event"]=status["event"]
                     else: state["consumed_wave"] = status["wave"]
                 setups[status.get("trigger","LEGACY")]+=1
                 pos = dict(side=side,sign=sign,entry=entry,stop=stop,risk=risk,qty=400/entry,tid=False,pnl=-400*FEE)
@@ -148,10 +149,12 @@ def replay(args):
             pos=None
     SMCICTPlanner._pivots = original
     AdaptiveV3Router._volume_score=original_volume
+    equity=np.r_[0.,np.cumsum(trades)]
+    drawdown=float(np.max(np.maximum.accumulate(equity)-equity))
     return dict(symbol=sym,version=variant,from_utc=str(d.index[start]),to_utc=str(d.index[-1]+pd.Timedelta(minutes=15)),
                 trades=len(trades),wins=sum(x>0 for x in trades),net=round(sum(trades),4),
                 gross_wins=round(sum(x for x in trades if x>0),4),gross_losses=round(-sum(x for x in trades if x<0),4),
-                open=int(pos is not None),decisions=dict(blocks),setups=dict(setups))
+                closed_trade_dd=round(drawdown,4),open=int(pos is not None),decisions=dict(blocks),setups=dict(setups))
 
 
 if __name__=="__main__":
