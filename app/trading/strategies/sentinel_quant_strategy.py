@@ -1,4 +1,4 @@
-"""Sentinel Quant V2: statistical equilibrium and volatility strategies.
+"""Sentinel Quant V2.1: statistical equilibrium and volatility strategies.
 
 Paper research only. Prior MS1.3 positions retain their original lifecycle.
 No moving-average crosses, SMC setup, lookahead, or forced candidate ranking.
@@ -12,10 +12,15 @@ import numpy as np
 from .independent_multi_strategy import IndependentMultiStrategy, _bar_start_ms
 from .base import Signal, SignalType
 from ..engines.position_manager import PositionUpdate
+from ..signal_state import PAPER_TAKER_FEE
 
 TF = 900_000
 QUANT_MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION")
-FEE = .0006
+FEE = max(.0006, PAPER_TAKER_FEE)
+EXPANSION_TP1_R = 1.5
+EXPANSION_TRIM = .50
+EXPANSION_MIN_NET_RR = 1.30
+MEAN_MIN_NET_RR = 1.50
 # Conservative round-trip stress reserve, separate from actual paper fees.
 EXEC_RESERVE = .0006  # spread/slippage/funding allowance; not an actual funding rate
 
@@ -70,7 +75,23 @@ def equilibrium(bars):
     sigma=float(np.sqrt(np.average((p-mean)**2,weights=v)))
     return (mean,sigma) if sigma>mean*1e-6 else None
 
-def net_rr(entry, sl, tp, side, tp1=None, fee=FEE):
+def expansion_target_profile(d):
+    """Classify using the completed breakout candle's metrics, not future bars."""
+    er, rvol, atr_pct = (float(d.get(k) or 0) for k in ("er","rvol","atr_percentile"))
+    if not all(math.isfinite(x) for x in (er,rvol,atr_pct)):
+        return "MODERATE", 1.8
+    if rvol >= 2.5 and er >= .50 and atr_pct >= .75:
+        return "VERY_STRONG", 2.2
+    if rvol >= 2.0 and er >= .35 and atr_pct >= .55:
+        return "STRONG", 2.0
+    return "MODERATE", 1.8
+
+
+def min_net_rr(module):
+    return MEAN_MIN_NET_RR if module == QUANT_MODULES[0] else EXPANSION_MIN_NET_RR
+
+
+def net_rr(entry, sl, tp, side, tp1=None, fee=FEE, trim=EXPANSION_TRIM):
     sign=1 if side=="long" else -1
     loss=sign*(entry-sl)
     gain=sign*(tp-entry)
@@ -78,9 +99,9 @@ def net_rr(entry, sl, tp, side, tp1=None, fee=FEE):
         return -1.
     if tp1 is not None:
         first=sign*(tp1-entry)
-        if not 0<first<gain: return -1.
-        gain=.3*first+.7*gain
-        exit_price=.3*tp1+.7*tp
+        if not 0<first<gain or not 0<trim<1: return -1.
+        gain=trim*first+(1-trim)*gain
+        exit_price=trim*tp1+(1-trim)*tp
     else:
         exit_price=tp
     return (gain-fee*(entry+exit_price)-EXEC_RESERVE*entry)/(loss+fee*(entry+sl)+EXEC_RESERVE*entry)
@@ -123,7 +144,9 @@ def evaluate(b15,h1):
     if compression and rvol>=1.5 and (px>hi or px<lo):
         side="long" if px>hi else "short"
         d.update(regime="EXPANSION",reason="BREAKOUT_WAIT_RETEST")
-        return d,dict(module=QUANT_MODULES[1],side=side,level=hi if side=="long" else lo,atr=atr,kind="breakout",ts=b15[-1].timestamp)
+        tier, target_r = expansion_target_profile(d)
+        return d,dict(module=QUANT_MODULES[1],side=side,level=hi if side=="long" else lo,atr=atr,kind="breakout",ts=b15[-1].timestamp,
+                      target_tier=tier,target_r=target_r,tp1_close_pct=EXPANSION_TRIM)
     if compression: d["reason"]="WAIT_EXPANSION";return d,None
     if not balanced: d["reason"]="NOT_BALANCED";return d,None
     side=None
@@ -139,10 +162,10 @@ def quality(p):
     e,s,t=p["entry"],p["sl"],p["tp"]
     risk=abs(e-s)
     return (.0025<=risk/e<=.02 and risk<=3*p["atr"] and
-            net_rr(e,s,t,p["side"],p.get("tp1")) >= (1.5 if p["module"]==QUANT_MODULES[0] else 1.8))
+            net_rr(e,s,t,p["side"],p.get("tp1"),trim=p.get("tp1_close_pct",EXPANSION_TRIM)) >= min_net_rr(p["module"]))
 
 class SentinelQuantStrategy(IndependentMultiStrategy):
-    VERSION="QUANT2.0"
+    VERSION="QUANT2.1"
     entry_tf="15m"
     def __init__(self,symbol):
         super().__init__(symbol)
@@ -150,6 +173,7 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
         self.quant_module=None
         self.quant_opened=None
         self.quant_tp1=None
+        self.quant_trim=EXPANSION_TRIM
         self.quant_stop=None
         self.quant_plan=None
         self.quant_diag={}
@@ -160,6 +184,8 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
         self.quant_module=saved.get("module") if saved.get("module") in QUANT_MODULES else None
         self.quant_opened=float(saved.get("ts") or time.time()*1000)
         self.quant_tp1=saved.get("tp1")
+        # Missing plan field denotes existing V2.0 positions, with 30% trim.
+        self.quant_trim=float(saved.get("tp1_close_pct") if saved.get("tp1_close_pct") is not None else .30)
         self.quant_stop=saved.get("sl")
         self._initial_risk=float(saved.get("risk_price") or self._initial_risk or 0)
         self._tp1_done=bool(saved.get("tp1_hit"))
@@ -198,8 +224,14 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
                     e=last.close;sign=1 if side=="long" else -1
                     sl=min(last.low,level)-.2*p["atr"] if sign==1 else max(last.high,level)+.2*p["atr"]
                     r=abs(e-sl)
-                    p.update(kind="limit",entry=e,sl=sl,tp=e+sign*2.5*r,tp1=e+sign*1.5*r,ts=bar,armed_ms=now)
+                    target_r=p.get("target_r",1.8)
+                    p.update(kind="limit",entry=e,sl=sl,tp=e+sign*target_r*r,
+                             tp1=e+sign*EXPANSION_TP1_R*r,tp1_close_pct=EXPANSION_TRIM,
+                             ts=bar,armed_ms=now)
                     self.quant_plan=p if quality(p) else None
+                    self.quant_diag.update(target_r=target_r,target_tier=p.get("target_tier","MODERATE"),
+                                           net_rr=net_rr(e,sl,p["tp"],side,p["tp1"]),
+                                           reason="RETEST_LIMIT_ARMED" if self.quant_plan else "NET_RR_OR_RISK_BLOCK")
                 elif (side=="long" and last.close<level-.5*p["atr"]) or (side=="short" and last.close>level+.5*p["atr"]):
                     self.quant_plan=None
             elif p and p["kind"]=="limit" and bar-p["ts"]<2*TF and self.quant_diag["regime"]!="SHOCK" and (p["module"]!=QUANT_MODULES[0] or self.quant_diag["regime"]=="BALANCED"):
@@ -225,8 +257,9 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
         self.quant_plan=None
         meta=dict(engine="SENTINEL_QUANT",strategy="SENTINEL_V9",version=self.VERSION,selected_strategy=p["module"],setup_family=p["module"],entry_trigger="OBSERVED_LIMIT_TOUCH",market_regime=self.quant_diag.get("regime"),
                   stop_loss=p["sl"],take_profit=p["tp"],tp1_price=p["tp1"],limit_price=p["entry"],
-                  rr_ratio=abs(p["tp"]-p["entry"])/abs(p["entry"]-p["sl"]),net_rr=net_rr(p["entry"],p["sl"],p["tp"],p["side"],p["tp1"]),
-                  tp1_close_pct=.3 if p["tp1"] else 0.,tp1_lock_r=.15,quant=dict(self.quant_diag))
+                  rr_ratio=abs(p["tp"]-p["entry"])/abs(p["entry"]-p["sl"]),net_rr=net_rr(p["entry"],p["sl"],p["tp"],p["side"],p["tp1"],trim=p.get("tp1_close_pct",EXPANSION_TRIM)),
+                  tp1_close_pct=p.get("tp1_close_pct",EXPANSION_TRIM) if p["tp1"] else 0.,tp1_lock_r=.15,
+                  target_tier=p.get("target_tier"),tp2_source="QUANT_BREAKOUT_"+p["target_tier"] if p.get("target_tier") else "VWAP",quant=dict(self.quant_diag))
         return Signal(SignalType.BUY if sign==1 else SignalType.SELL,self.symbol,p["entry"],0,"QUANT "+p["module"],.8,meta)
     def tick_open_position(self,current_price,position_key=None):
         if not self.quant_module: return super().tick_open_position(current_price,position_key)
@@ -239,7 +272,7 @@ class SentinelQuantStrategy(IndependentMultiStrategy):
         else:
             if not self._tp1_done and self.quant_tp1 is not None and sign*(current_price-self.quant_tp1)>=0:
                 self._tp1_done=True
-                return PositionUpdate(action="partial_tp",close_pct=.3,new_sl=self._entry_price+sign*.15*self._initial_risk,reason="QUANT TP1 1.5R trim30%")
+                return PositionUpdate(action="partial_tp",close_pct=self.quant_trim,new_sl=self._entry_price+sign*.15*self._initial_risk,reason=f"QUANT TP1 1.5R trim{self.quant_trim:.0%}")
             if not self._tp1_done and age>=8 and r<.5:
                 return PositionUpdate(action="close",close_pct=1.,reason="QUANT_NO_FOLLOW_THROUGH_EXIT")
             if self._tp1_done and len(self._latest_15m)>=15:

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from trading.strategies.sentinel_quant_strategy import (
     Bar, TF, QUANT_MODULES, SentinelQuantStrategy, aggregate30, closed,
-    evaluate, net_rr, quality, risk_size, FEE, EXEC_RESERVE
+    evaluate, net_rr, quality, risk_size, FEE, EXEC_RESERVE, expansion_target_profile, min_net_rr
 )
 from trading.strategies.base import SignalType
 from trading.paper_recovery_audit import prepare_recovery
@@ -50,7 +50,7 @@ class QuantTest(unittest.TestCase):
         self.assertEqual(len(aggregate30([self.b[0],self.b[2]])),0)
     def test_costs_and_risk_cap(self):
         self.assertLess(net_rr(100,99.8,100.4,"long"),1.5)
-        self.assertGreater(net_rr(100,98.5,103.75,"long",102.25),1.8)
+        self.assertGreater(net_rr(100,98.5,103.75,"long",102.25,trim=.3),1.8)
         a=risk_size(100,99,200,200,20)
         self.assertLessEqual(a*(1+FEE*199+EXEC_RESERVE*100),1.000000001)
         self.assertLessEqual(a*100/20,20)
@@ -75,7 +75,7 @@ class QuantTest(unittest.TestCase):
         now=last+TF+2000
         h=[Bar((last+TF)//(4*TF)*(4*TF)-(len(self.h)-i)*4*TF,x.open,x.high,x.low,x.close,x.volume) for i,x in enumerate(self.h)]
         diag={"regime":"EXPANSION","reason":"BREAKOUT_WAIT_RETEST"}
-        plan={"module":QUANT_MODULES[1],"side":"long","level":98.5,"atr":1.5,"kind":"breakout","ts":last}
+        plan={"module":QUANT_MODULES[1],"side":"long","level":98.5,"atr":1.5,"kind":"breakout","ts":last,"target_tier":"MODERATE","target_r":1.8,"tp1_close_pct":.5}
         with patch("trading.strategies.sentinel_quant_strategy.evaluate",return_value=(diag,plan)), patch("trading.strategies.sentinel_quant_strategy.time.time",return_value=now/1000):
             self.assertEqual(asyncio.run(st.analyze(b,99,{"1h":h})).type,SignalType.HOLD)
         b=b+[Bar(last+TF,98.8,100.1,98.5,100,100)]
@@ -88,7 +88,10 @@ class QuantTest(unittest.TestCase):
         with patch("trading.strategies.sentinel_quant_strategy.time.time",return_value=(now+3000)/1000):
             s=asyncio.run(st.analyze(b,99.97,{"1h":h}))
         self.assertEqual(s.type,SignalType.BUY)
-        self.assertAlmostEqual(s.metadata["tp1_close_pct"],.3)
+        self.assertAlmostEqual(s.metadata["tp1_close_pct"],.5)
+        self.assertAlmostEqual(s.metadata["rr_ratio"],1.8)
+        self.assertEqual(s.metadata["target_tier"],"MODERATE")
+
 
     def test_legacy_partial_and_quant_recovery(self):
         st=SentinelQuantStrategy("BTC")
@@ -103,6 +106,50 @@ class QuantTest(unittest.TestCase):
         self.assertFalse(prepare_recovery(saved,st))
         st.restore_quant_position(saved)
         self.assertEqual(st.tick_open_position(102.3).action,"hold")
+    def test_adaptive_target_tiers_and_weighted_cost_gate(self):
+        for tier,r,d in [
+            ("MODERATE",1.8,dict(rvol=1.9,er=.6,atr_percentile=.8)),
+            ("STRONG",2.0,dict(rvol=2.1,er=.4,atr_percentile=.6)),
+            ("VERY_STRONG",2.2,dict(rvol=2.5,er=.5,atr_percentile=.75)),
+        ]:
+            self.assertEqual(expansion_target_profile(d),(tier,r))
+            p=dict(module=QUANT_MODULES[1],entry=100,sl=98,tp=100+2*r,
+                   tp1=103,tp1_close_pct=.5,side="long",atr=1)
+            self.assertTrue(quality(p))
+            p.update(side="short",sl=102,tp=100-2*r,tp1=97)
+            self.assertTrue(quality(p))
+        self.assertAlmostEqual(net_rr(100,98,104,"long",103,trim=.5),
+                               (3.5-FEE*203.5-EXEC_RESERVE*100)/(2+FEE*198+EXEC_RESERVE*100))
+        self.assertLess(net_rr(100,99.7,100.66,"long",100.45),min_net_rr(QUANT_MODULES[1]))
+        self.assertEqual(min_net_rr(QUANT_MODULES[0]),1.5)
+
+    def test_v21_trim_is_persisted_and_restored_without_retrim(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=d+"/state.json"
+            for side,sl,tp1,tp2,mark,locked in [
+                ("long",98,103,104.4,103.01,100.3),
+                ("short",102,97,95.6,96.99,99.7),
+            ]:
+                s=SignalState(path)
+                s.open_paper_position("BTC",side,100,sl,"S",tp=tp2,tp1=tp1,amount=2,
+                                      module=QUANT_MODULES[1],tp1_close_pct=.5,
+                                      quant_version="QUANT2.1",target_tier="VERY_STRONG")
+                s=SignalState(path);saved=s._paper_positions["BTC||S"]
+                st=SentinelQuantStrategy("BTC");st.attach_existing_position(side,100,sl,tp2)
+                st.restore_quant_position(saved)
+                u=st.tick_open_position(mark)
+                self.assertEqual(u.action,"partial_tp");self.assertEqual(u.close_pct,.5)
+                self.assertAlmostEqual(u.new_sl,locked)
+                s.record_paper_partial("BTC",mark,.5,"S",filled_amount=1,reason=u.reason,new_sl=u.new_sl)
+                s=SignalState(path);saved=s._paper_positions["BTC||S"]
+                self.assertEqual(saved["amount"],1)
+                st.restore_quant_position(saved)
+                self.assertEqual(st.tick_open_position(mark).action,"hold")
+                outcome=s.record_outcome("BTC",side,100,tp2,locked,tp2,"take_profit","S",paper_mode=True)
+                self.assertEqual(outcome["quant_version"],"QUANT2.1")
+                self.assertEqual(outcome["tp1_close_pct"],.5)
+                self.assertEqual(outcome["target_tier"],"VERY_STRONG")
+
     def test_mean_exit_no_partial(self):
         st=SentinelQuantStrategy("BTC")
         st.attach_existing_position("short",100,101,97)

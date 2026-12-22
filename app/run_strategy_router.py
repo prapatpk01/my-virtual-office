@@ -57,7 +57,7 @@ def _build_config() -> dict:
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     logger.warning(
         "[PRODUCTION CONFIG] Sentinel Quant v%s | symbols=%s | scan=%ss closed-bars-only | "
-        "MEAN_REVERSION / VOLATILITY_EXPANSION | 1H regime / 30M VWAP / 15M closed entry | "
+        "MEAN_REVERSION / VOLATILITY_EXPANSION | TP1=1.5R/50%% TP2=1.8-2.2R | netRR floor=1.30 (expansion) | 1H regime / 30M VWAP / 15M closed entry | "
         "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
         SentinelQuantStrategy.VERSION, config["symbols"], config["interval"],
     )
@@ -103,6 +103,10 @@ def _context_from_v9_meta(meta: dict) -> dict:
         ),
         "tp2_r": meta.get("tp2_r_dynamic") or meta.get("rr_ratio"),
         "tp2_source": meta.get("tp2_source") or "FALLBACK_2R",
+        "tp1_close_pct": meta.get("tp1_close_pct"),
+        "target_tier": meta.get("target_tier"),
+        "net_rr": meta.get("net_rr"),
+        "quant_version": meta.get("version"),
     }
 
 
@@ -184,11 +188,12 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
     if meta.get("engine") == "SENTINEL_QUANT":
         q = meta.get("quant") or {}
         logging.getLogger("trading_bot").info(
-            "[SCAN SENTINEL QUANT2.0] %s px=%.6g sig=%s | regime=%s ER=%s VWAP=%s Z=%s ATRpct=%s RVOL=%s BBW=%s | %s",
-            symbol, price, signal.type.value.upper(), q.get("regime","WAIT_DATA"),
+            "[SCAN SENTINEL %s] %s px=%.6g sig=%s | regime=%s ER=%s VWAP=%s Z=%s ATRpct=%s RVOL=%s BBW=%s | TP2R=%s tier=%s netRR=%s | %s",
+            SentinelQuantStrategy.VERSION, symbol, price, signal.type.value.upper(), q.get("regime","WAIT_DATA"),
             _fmt_diag(q.get("er")), _fmt_diag(q.get("mean")), _fmt_diag(q.get("z")),
             _fmt_diag(q.get("atr_percentile")), _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")),
-            meta.get("hold_reason") or signal.reason)
+            _fmt_diag(meta.get("rr_ratio",q.get("target_r"))), meta.get("target_tier") or q.get("target_tier") or "-",
+            _fmt_diag(meta.get("net_rr",q.get("net_rr"))), meta.get("hold_reason") or signal.reason)
         return
 
     # Independent Multi-Strategy has its own diagnostics. Do not route it
@@ -496,7 +501,7 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
         if module in QUANT_MODULES:
             exit_text = ("VWAP fixed target / 12-bar time stop (full close)" if module==QUANT_MODULES[0]
-                         else "TP1 1.5R trim30% / TP2 2.5R / ATR trail / time stop")
+                         else f"TP1 1.5R trim{float(ctx.get('tp1_close_pct') or .30):.0%} / TP2 {float(ctx.get('tp2_r') or 2.5):.2f}R ({ctx.get('target_tier') or 'LEGACY'}) / BE+0.15R / ATR trail / time stop")
             text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 Quant Exit : "+exit_text)
             if module==QUANT_MODULES[0]: text=text.replace("🎯 TP2 :", "🎯 VWAP Target :")
             if ctx: text += "\n" + "\n".join(_context_lines(ctx))

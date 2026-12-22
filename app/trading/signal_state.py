@@ -375,7 +375,8 @@ class SignalState:
     def open_paper_position(self, symbol: str, side: str, entry: float,
                             sl, strategy: str = "", *, tp=None, tp1=None,
                             paper_mode: bool = True, amount=None, leverage=None,
-                            module=None, initial_sl=None, paper_fee_rate=None) -> None:
+                            module=None, initial_sl=None, paper_fee_rate=None,
+                            tp1_close_pct=None, quant_version=None, target_tier=None) -> None:
         """Snapshot a paper position at entry so partial TPs and the final
         close book consistently against the filled paper size. Legacy/live-shadow
         callers without a paper fill retain the historical sizing model."""
@@ -400,6 +401,9 @@ class SignalState:
             "leverage": float(leverage) if leverage else None,
             "module": module or "UNKNOWN",
             "tp1_hit": False,
+            "tp1_close_pct": tp1_close_pct,
+            "quant_version": quant_version,
+            "target_tier": target_tier,
             "partial_count": 0,
             "fees": 0.0,
             "paper_fee_rate": float(paper_fee_rate) if paper_fee_rate is not None else None,
@@ -522,6 +526,9 @@ class SignalState:
             "ledger_version": pp.get("ledger_version", 1) if pp else 0,
             "module": pp.get("module", "UNKNOWN") if pp else "UNKNOWN",
             "tp1_hit": pp.get("tp1_hit") if pp else None,
+            "tp1_close_pct": pp.get("tp1_close_pct") if pp else None,
+            "quant_version": pp.get("quant_version") if pp else None,
+            "target_tier": pp.get("target_tier") if pp else None,
             "tp1": pp.get("tp1") if pp else None,
             "partial_realized": pp.get("realized", 0.0) if pp else None,
             "fees": pp.get("fees", 0.0) + fees if pp and pp.get("ledger_version") == 2 else None,

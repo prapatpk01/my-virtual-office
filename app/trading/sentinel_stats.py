@@ -105,6 +105,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     out = dict(snapshot)
     out.update(metrics(rows))
     out["quant_only"] = metrics([r for r in rows if module_name(r) in MODULES[:2]])
+    out["quant_v21"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.1"])
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
         by_strategy=group(rows, lambda r: str(r.get("strategy") or "UNKNOWN")),
@@ -163,6 +164,10 @@ async def build_paper_snapshot(bot):
                               tp1=pp.get("tp1") if pp else None,
                               tp1_hit=pp.get("tp1_hit") if pp and not legacy else None,
                               tp2=p.get("take_profit"), legacy=legacy,
+                              tp1_close_pct=pp.get("tp1_close_pct") if pp else None,
+                              target_tier=pp.get("target_tier") if pp else None,
+                              quant_version=pp.get("quant_version") if pp else None,
+                              initial_risk=number(pp.get("risk_price")) if pp else None,
                               module=module_name(pp) if pp else "UNKNOWN",
                               ts=pp.get("ts") if pp else None))
     def complete_sum(key):
@@ -192,8 +197,8 @@ def render_paper_stats(s):
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL QUANT V2 — PAPER", f"Stats since: {dt(s['since'])}",
-             "Window: Quant V2.0 fresh ledger" if s.get("stats_epoch") else "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
+    lines = ["📊 SENTINEL QUANT V2.1 — PAPER", f"Stats since: {dt(s['since'])}",
+             "Window: Quant V2 ledger (retained since reset)" if s.get("stats_epoch") else "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
@@ -204,6 +209,11 @@ def render_paper_stats(s):
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
                   f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
                   f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
+        if p["module"]=="VOLATILITY_EXPANSION":
+            trim = number(p.get("tp1_close_pct"),.30)
+            risk = p.get("initial_risk")
+            tp2_r = abs(p["tp2"]-p["entry"])/risk if risk and p["tp2"] and p["entry"] else None
+            lines.append(f"Exit: TP1 1.5R / {trim:.0%} | TP2 {fmt(tp2_r,'.2f')}R / {1-trim:.0%} | {p.get('target_tier') or 'V2.0 LEGACY'}")
         if p["legacy"]:
             lines.append(f"Legacy ledger size: {fmt(p['ledger_amount'],'.8g')} (estimated PnL/margin)")
         lines.append("")
@@ -232,12 +242,15 @@ def render_paper_stats(s):
               f"Quant time exits: {s['exit_counts'].get('quant_time',0)}",
               f"Signals: {s['signals_fired']} | Pending: {s['pending']}",
               f"Legacy closes: {s['legacy']} (historical sizing/R may be estimated)",
-              "Account realized includes open partials and all prior history.",
+              "Account realized includes open partials since stats baseline.",
               ""]
     q=s.get("quant_only",{})
     lines += ["📊 QUANT V2 ONLY (excludes MS1.3 history)",line,
               f"Trades: {q.get('trades',0)} | WR: {fmt(q.get('win_rate'),'.1f')}% | Net: {usd(q.get('net_pnl'),True)}",
               f"PF: {q.get('profit_factor','N/A')} | Avg R: {fmt(q.get('avg_r'),'+.2f')}R", ""]
+    q21=s.get("quant_v21",{})
+    lines += ["📊 V2.1 ONLY",line,
+              f"Trades: {q21.get('trades',0)} | WR: {fmt(q21.get('win_rate'),'.1f')}% | Net: {usd(q21.get('net_pnl'),True)}", ""]
     for title, key in (("🎯 BY STRATEGY","by_strategy"),("🌐 BY SYMBOL","per_symbol"),("🧩 BY MODULE","by_module")):
         lines += [title,line]
         for name,d in s[key].items():

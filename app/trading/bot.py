@@ -111,7 +111,7 @@ class TradingBot:
         kwargs = {"path": state_file} if state_file else {}
         self._sig = SignalState(**kwargs)
         if connector.paper and strategies and all(
-            getattr(st, "VERSION", None) == "QUANT2.0" for st in strategies
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1") for st in strategies
         ):
             self._sig.reset_paper_stats_once("sentinel_quant_v2_fresh_20261222")
 
@@ -1639,7 +1639,7 @@ class TradingBot:
 
         quant = meta.get("engine") == "SENTINEL_QUANT"
         if quant:
-            from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE
+            from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE, min_net_rr, EXPANSION_TRIM
             from .sentinel_stats import build_paper_snapshot
             from .signal_state import PAPER_TAKER_FEE
             def reject(reason):
@@ -1653,8 +1653,13 @@ class TradingBot:
             if not limit or not sl_p or not tp_p or sign*(price-limit)>-.0001*limit or sign*(price-sl_p)<=0 or sign*(tp_p-price)<=0:
                 reject("LIMIT_NOT_MARKETABLE_OR_INVALIDATED"); return
             fee = max(FEE, PAPER_TAKER_FEE)
-            rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee)
-            if rr < (1.5 if meta.get("selected_strategy")==QUANT_MODULES[0] else 1.8):
+            module = meta.get("selected_strategy")
+            trim = float(meta.get("tp1_close_pct") or 0)
+            if module not in QUANT_MODULES or (module==QUANT_MODULES[1] and
+                    (trim!=EXPANSION_TRIM or not meta.get("tp1_price"))):
+                reject("INVALID_QUANT_PLAN"); return
+            rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee,trim=trim)
+            if rr < min_net_rr(module):
                 reject("NET_RR"); return
             try:
                 snapshot = await build_paper_snapshot(self)
@@ -1906,6 +1911,9 @@ class TradingBot:
                 leverage=leverage if is_futures else 1,
                 module=(signal.metadata or {}).get("selected_strategy"),
                 initial_sl=effective_sl, paper_fee_rate=fee if quant else None,
+                tp1_close_pct=meta.get("tp1_close_pct") if quant else None,
+                quant_version=meta.get("version") if quant else None,
+                target_tier=meta.get("target_tier") if quant else None,
             )
 
             if quant:
