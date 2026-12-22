@@ -16,9 +16,58 @@ def _num(v, digits=2):
         return "N/A"
 
 
+# Keep each V3 decision as one Railway event: no multiline stdout fragments.
+# Ordered labels and denominators replace raw Python dictionaries.
+_V3_POINTS = (("trend", "Trend", 30), ("momentum", "Momentum", 15),
+              ("volume", "Volume", 15), ("location", "Location", 20),
+              ("trigger", "Trigger", 20))
+
+
+def _bar_label(value):
+    try:
+        dt = datetime.fromisoformat(str(value))
+        if dt.tzinfo is not None:
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError):
+        pass
+    return str(value or "N/A")
+
+
+def _display_value(value, digits=2, suffix="", signed=False):
+    result = _num(value, digits)
+    if result == "N/A":
+        return result
+    if signed and float(value) >= 0:
+        result = "+" + result
+    return result + suffix
+
+
+def _v3_decision(s):
+    state = "CANDIDATE" if s.get("selected") else "WAIT"
+    reason = s.get("arbitration") or "UNKNOWN"
+    score = s.get("score")
+    threshold = s.get("threshold")
+    score_label = f"{score}/100" if score is not None else "N/E"
+    if threshold is not None:
+        score_label += f" (min {threshold})"
+    parts = s.get("components") or {}
+    points = " · ".join(f"{label} {parts[key]}/{weight}" if parts.get(key) is not None
+                        else f"{label} N/E" for key, label, weight in _V3_POINTS)
+    return (
+        f"15M | {state} [{reason}] | Score={score_label}"
+        f" | Bias={str(s.get('direction') or 'N/E').upper()}"
+        f" · Regime={s.get('regime') or 'N/E'}"
+        f" | Setup={s.get('trigger') or 'N/E'} · Structure={str(s.get('structure') or 'N/E').upper()}"
+        f" | Points: {points}"
+        f" | ROC={_display_value(s.get('roc'),3,'%',signed=True)} · RVOL={_display_value(s.get('rvol'),2,'x')}"
+        f" | ADX={_num(s.get('adx'))} · CHOP={_num(s.get('chop'))}"
+        f" | Bar={_bar_label(s.get('bar'))}"
+    )
+
+
 def compact_decision(s):
     if s.get("strategy_version") == "V3.0":
-        return (f"15M {s.get('bar','N/A')} | EMA1H={s.get('direction','N/E')} | REGIME={s.get('regime','N/E')} | TRIGGER={s.get('trigger')} | SCORE={s.get('score','N/E')}/65 | ROC={_num(s.get('roc'),3)} RVOL={_num(s.get('rvol'))} | ADX={_num(s.get('adx'))} CHOP={_num(s.get('chop'))} | structure={s.get('structure','N/E')} | components={s.get('components',{})} | {'CANDIDATE' if s.get('selected') else 'WAIT'}:{s.get('arbitration')}")
+        return _v3_decision(s)
     failed = s.get("quality_failed")
     quality = "N/E" if failed is None else f"{4-len(failed)}/4"
     failures = f" fail={','.join(failed)}" if failed else ""

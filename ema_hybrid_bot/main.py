@@ -235,8 +235,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._tg_poll_monitor = TelegramPollMonitor(self.tg)
         self.tg.get_updates = self._tg_poll_monitor.get_updates
         _LOG.info("[PAPER GUARD] strategy=%s mode=PAPER exchange=%s leverage=x%s", version, self.cfg.exchange_id, self.cfg.leverage)
-        # Keep the MA_CROSS-entry / SMC_ICT-context router created by main_core.Bot.
-        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | MA_CROSS MARKET ENTRY + SMC_ICT CONTEXT")
+        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | MA_CROSS MARKET ENTRY | context=%s",
+                  "EMA_REGIME_LOCATION" if version == "V3.0" else "SMC_ICT")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }

@@ -1119,7 +1119,8 @@ class Bot(base.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID ADAPTIVE 2-ENGINE [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
+            "=== EMA HYBRID %s [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
+            "V3.0" if self.strat.strategy_version == "V3.0" else "ADAPTIVE 2-ENGINE",
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
@@ -1176,7 +1177,8 @@ class Bot(base.Bot):
             "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
             getattr(ema_build_entry_chart, "__module__", "unknown"),
         )
-        _LOG.info("EMA Hybrid Adaptive 2-Engine startup complete: pending limit lifecycle + shared risk alerts active")
+        _LOG.info("EMA Hybrid %s startup complete: position/pending lifecycle + shared risk alerts active",
+                  self.strat.strategy_version)
 
 
 async def _main():
