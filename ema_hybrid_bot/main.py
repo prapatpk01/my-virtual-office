@@ -23,6 +23,7 @@ import main_core as core
 import strategy as strategy_module
 from entry_alert_guard import EntryAlertGuardMixin
 from adaptive_v2 import paper_required, quote_ok, strategy_version
+from adaptive_v22 import execution_quality
 from accounting_v21 import account_snapshot, entry_size, fill_metadata, VERSION
 from fx_session import fx_entry_session, format_next_open
 
@@ -185,7 +186,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if cmd == "/mode":
             await self.tg.send_text(
                 "⚙️ Runtime Configuration\n"
-                f"Mode: {'PAPER' if self.cfg.paper else 'LIVE'}\n"
+                f"Mode: {'PAPER' if self.cfg.paper else 'LIVE'} | Strategy: {self.strat.strategy_version}\n"
                 f"Leverage: x{self.cfg.leverage}\n"
                 f"Margin/position: {self.cfg.margin_per_position_usd:.2f} USDT\n"
                 f"Max positions: {self.cfg.max_positions}\n"
@@ -336,7 +337,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             status_line = f"รอยืนยัน: {elapsed}/{window} แท่ง 15M | เหลือ {remaining} แท่ง"
         elif arbitration == "WAIT_SCORE":
             state = "WATCH"
-            status_line = f"V2 score {engine_status.get('score')}/{engine_status.get('threshold')} — WAIT"
+            status_line = f"{engine_status.get('strategy_version', 'V2')} score {engine_status.get('score')}/{engine_status.get('threshold')} — WAIT"
         else:
             state = "WATCH"
             status_line = "สัญญาณขัดแย้งกัน — เฝ้าดูเท่านั้น ยังไม่อนุญาตให้เข้าเทรด"
@@ -356,7 +357,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             if core.ema_build_entry_chart is not None:
                 chart = core.ema_build_entry_chart(
                     symbol, df15, side.upper(), entry, sl, tp1, tp2,
-                    ema_fast_len=5, ema_slow_len=9, tf_label="15M WATCH",
+                    ema_fast_len=8 if self.strat.strategy_version == "V2.2" else 5, ema_slow_len=13 if self.strat.strategy_version == "V2.2" else 9, tf_label="15M WATCH",
                 )
         except Exception as exc:
             _LOG.warning("[%s] pre-trade watch chart failed: %s", symbol, exc)
@@ -391,12 +392,17 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
         st["last_bar"] = bar_key
         self._save_state()
+        if self.strat.strategy_version == "V2.2":
+            df15.attrs["symbol"] = symbol
+            self.strat.bind_v22_state(symbol, st.setdefault("v22", {}))
         sig = self.strat.generate_entry(df1h, df1h, df15, df15, has_open_position=False)
+        if self.strat.strategy_version == "V2.2":
+            self._save_state()
         engine_status = dict(getattr(self.strat, "last_engine_status", {}) or {})
         version = engine_status.get("strategy_version", self.strat.strategy_version)
-        if version == "V2":
-            _LOG.info("[%s] EMA V2 decision %s", symbol, engine_status)
-            self._view[symbol] = f"15M | V2 | {engine_status}"
+        if version in {"V2", "V2.2"}:
+            _LOG.info("[%s] EMA %s decision %s", symbol, version, engine_status)
+            self._view[symbol] = f"15M | {version} | {engine_status}"
         else:
             self._set_view_v3(symbol, df15, df15, df1h, df1h)
         if sig is None:
@@ -421,9 +427,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         elif engine == "MA_CROSS":
             if market_px <= 0:
                 return
-            if version == "V2":
-                if not quote_ok(market_px, signal_entry, float(engine_status["ema9"]), atr, signal_sl, direction):
-                    self._view[symbol] = "V2 BLOCK — live quote chase / structural risk"
+            if version in {"V2", "V2.2"}:
+                if not quote_ok(market_px, signal_entry, float(engine_status["ema13" if version == "V2.2" else "ema9"]), atr, signal_sl, direction):
+                    self._view[symbol] = f"{version} BLOCK — live quote chase / structural risk"
                     _LOG.info("[%s] V2 QUOTE_BLOCK px=%s SL=%s ATR=%s", symbol, market_px, signal_sl, atr)
                     return
                 entry, sl = market_px, signal_sl
@@ -455,6 +461,24 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if account["available"] is None or account["available"] < required:
             self._view[symbol] = "PAPER BLOCK — insufficient or unavailable estimated margin"
             return
+        if version == "V2.2":
+            # Estimate achievable trim using the same contract quantization as TP1.
+            try:
+                _, trim_base = await self.client.quantize_amount(symbol, amount*self.TP1_TRIM_PCT)
+                rem_contracts, _ = await self.client.quantize_amount(symbol, max(amount-trim_base, 0.0))
+            except Exception:
+                self._view[symbol] = "V2.2 BLOCK — partial TP metadata unavailable"
+                return
+            if trim_base <= 0 or rem_contracts <= 0 or trim_base >= amount:
+                self._view[symbol] = "V2.2 BLOCK — partial TP sizing unavailable"
+                return
+            net_rr, reason = execution_quality(ticker, entry, sl, direction, self.cfg.fee_rate, trim_base/amount)
+            if reason != "PASS":
+                self._view[symbol] = f"V2.2 {reason} | projected net RR={net_rr}"
+                _LOG.info("[%s] V2.2 execution block %s net_rr=%s", symbol, reason, net_rr)
+                return
+            engine_status["projected_net_rr"] = net_rr
+            engine_status["spread_pct"] = 100*(float(ticker["ask"])-float(ticker["bid"]))/entry
         side = "buy" if direction == "long" else "sell"
         if engine == "SMC_ICT":
             expiry = max(1, int(os.getenv("SMC_LIMIT_EXPIRY_MINUTES", "90")))
@@ -479,7 +503,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             chart = None
             try:
                 if core.ema_build_entry_chart is not None:
-                    chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), entry, sl, tp1, tp, ema_fast_len=5, ema_slow_len=9, tf_label="15M")
+                    chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), entry, sl, tp1, tp, ema_fast_len=8 if version == "V2.2" else 5, ema_slow_len=13 if version == "V2.2" else 9, tf_label="15M")
             except Exception as exc:
                 _LOG.warning("[%s] SMC chart failed: %s", symbol, exc)
             if chart: await self.tg._send_photo(chart, caption)
@@ -509,13 +533,19 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             "tp1_net_pnl": 0.0, "tp1_gross_pnl": 0.0, "tp1_fees": 0.0}
         st["pos"].update(fill_metadata(order, fill, st["pos"]["initial_amount"], self.cfg.leverage,
                                        self.cfg.exchange_id, self.cfg.fee_rate))
+        if version == "V2.2":
+            st["v22"]["consumed_wave"] = engine_status.get("wave")
+            st["pos"]["entry_diagnostics"] = {k: engine_status.get(k) for k in
+                ("adx", "chop", "rsi", "rsi_sma", "pdi", "mdi", "smc", "wave",
+                 "distance_atr", "candle_atr", "projected_net_rr", "spread_pct")}
+            st["pos"].update(mfe_r=0.0, mae_r=0.0)
         self._save_state()
         caption = (f"🟢 *{symbol.split('/')[0]} MA_CROSS {direction.upper()}*\nEntry `{fill:.8g}` | SL `{sl:.8g}` | TP1 `{tp1:.8g}` | TP2 `{tp:.8g}`\n"
             f"Engine: `MA_CROSS` | Strategy: `{version}` | TF: `15M + 1H`\n{str(sig.reason)[:220]}")
         chart = None
         try:
             if core.ema_build_entry_chart is not None:
-                chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), fill, sl, tp1, tp, ema_fast_len=5, ema_slow_len=9, tf_label="15M")
+                chart = core.ema_build_entry_chart(symbol, df15, direction.upper(), fill, sl, tp1, tp, ema_fast_len=8 if version == "V2.2" else 5, ema_slow_len=13 if version == "V2.2" else 9, tf_label="15M")
         except Exception as exc:
             _LOG.warning("[%s] MA_CROSS chart failed: %s", symbol, exc)
         if chart: await self.tg._send_photo(chart, caption)
@@ -622,6 +652,13 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     async def _report_close(self, symbol: str, st: dict, hint=None):
         import time
+        if self.strat.strategy_version == "V2.2":
+            pos = st.get("pos") or {}
+            if pos.get("side") in {"long", "short"}:
+                v22 = st.setdefault("v22", {})
+                v22["last_close"] = {"side": pos["side"], "time_ms": int(time.time()*1000)}
+                v22.pop("pending", None)
+                self._save_state()
         # Set cooldown on every completed close path, including exchange-side SL/TP.
         self._symbol_cooldowns[symbol] = time.time() + self._cooldown_seconds
         self._save_symbol_cooldowns()

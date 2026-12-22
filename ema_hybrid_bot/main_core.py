@@ -330,6 +330,8 @@ class Bot(base.Bot):
             "strategy_id": str(pos.get("strategy_id") or self._engine_from_record(pos)),
             "strategy_version": record_version(pos),
             "entry_score": pos.get("entry_score"),
+            "entry_diagnostics": pos.get("entry_diagnostics"),
+            "mfe_r": pos.get("mfe_r"), "mae_r": pos.get("mae_r"),
             "entry_trigger": pos.get("entry_trigger"),
             "setup": setup_key,
             "trigger": trigger,
@@ -546,6 +548,13 @@ class Bot(base.Bot):
         if price <= 0:
             return await super()._manage(symbol, st)
 
+        # Sample excursion for new V2.2 positions only; no change to exit decisions.
+        if record_version(pos) == "V2.2" and risk > 0 and pos.get("mfe_r") is not None:
+            move = (price-entry)/risk * (1 if side == "long" else -1)
+            mfe, mae = max(pos["mfe_r"], move), max(pos["mae_r"], -move)
+            if mfe != pos["mfe_r"] or mae != pos["mae_r"]:
+                pos.update(mfe_r=mfe, mae_r=mae)
+                self._save_state()
         await settle_funding(self, symbol, pos)
         active_sl = float(pos.get("sl") or 0.0)
         trigger_tag = str(pos.get("trigger") or "").upper()
@@ -943,6 +952,7 @@ class Bot(base.Bot):
             return "N/A" if v is None else f"${v:+.2f}"
         out = [
             "📊 EMA HYBRID — STATS V5",
+            f"Active Strategy: {self.strat.strategy_version}",
             f"Accounting {VERSION} | {self.cfg.exchange_id.upper()} | Taker {self.cfg.fee_rate*100:.3f}%",
             f"Wallet {money(balance)} | Equity {money(account['equity'])}",
             f"Used margin {money(account['used'])} | Reserved {money(account['reserved'])}",
@@ -1002,6 +1012,24 @@ class Bot(base.Bot):
                     "", sep, "BY ARBITRATION", *group_lines("arbitration", rows),
                     "", sep, "BY SETUP", *group_lines("setup", rows),
                     "", "Net PnL = gross realized PnL minus trading fees and modeled signed funding; legacy estimates may apply."])
+        v22_rows = [r for r in version_rows if r["strategy_version"] == "V2.2"]
+        if v22_rows:
+            diag = []
+            for r in v22_rows:
+                d = r.get("entry_diagnostics") or {}
+                score, adx, chop = r.get("entry_score"), d.get("adx"), d.get("chop")
+                diag.append(dict(r, score_band=("80–89" if score < 90 else "90–100") if score is not None else "UNKNOWN",
+                                 adx_band=("20–25" if adx <= 25 else ">25") if adx is not None else "UNKNOWN",
+                                 chop_band=("<45" if chop < 45 else "45–58") if chop is not None else "UNKNOWN"))
+            excursions = [r for r in diag if r.get("mfe_r") is not None and r.get("mae_r") is not None]
+            out.extend(["", sep, "V2.2 DIAGNOSTICS",
+                        "BY ENTRY TRIGGER", *group_lines("entry_trigger", diag),
+                        "BY SMC / ARBITRATION", *group_lines("arbitration", diag),
+                        "BY SCORE", *group_lines("score_band", diag),
+                        "BY ADX", *group_lines("adx_band", diag),
+                        "BY CHOP", *group_lines("chop_band", diag),
+                        f"Sampled average MFE / MAE: {sum(r['mfe_r'] for r in excursions)/len(excursions):.2f}R / {sum(r['mae_r'] for r in excursions)/len(excursions):.2f}R ({len(excursions)} trades)" if excursions else "MFE/MAE: N/A",
+                        "Excursions sampled from runtime quotes, not tick-complete."])
         return "\n".join(out)
 
     def _set_view_v3(self, symbol: str, _df15_alias, df15, df1h, _df1h_alias):
@@ -1053,7 +1081,11 @@ class Bot(base.Bot):
                 "*ENTRY ENGINE — MA_CROSS MARKET*\n"
                 "MA_CROSS is the ONLY order-entry trigger; SMC_ICT is context/direction filter only.\n"
                 "*1) MA_CROSS — PRIMARY ENTRY*\n"
-                + (("V2: 1H HMA16/32 bias; 15M EMA5/9 cross <=3 bars or pullback rejection.\n"
+                + (("V2.2: 1H HMA16/32 + mandatory RSI/ADX/CHOP/DI; 15M EMA8/13 cross or pullback.\n"
+                    "SMC confirmed, score >=80; neutral waits up to 4 bars; one entry per wave.\n"
+                    "Spread and projected weighted net RR >=1.0 checked before PAPER entry.\n")
+                   if self.strat.strategy_version == "V2.2" else
+                   ("V2: 1H HMA16/32 bias; 15M EMA5/9 cross <=3 bars or pullback rejection.\n"
                     "Score 0–100: trend/structure/momentum/entry. SMC confirmed >=60, neutral >=70; opposite/unavailable blocked.\n"
                     "Chase <=0.8 ATR, candle <=1.8 ATR, structural SL 0.35–1%, <=2 ATR.\n")
                    if self.strat.strategy_version == "V2" else
@@ -1064,7 +1096,7 @@ class Bot(base.Bot):
                 "*2) SMC_ICT — CONTEXT / DIRECTION FILTER*\n"
                 "15M structure + liquidity sweep/MSS + fresh OB/FVG + OTE 62–79% analysis. SMC_ICT does NOT place orders independently.\n"
                 "*ENTRY ARBITRATION*\n"
-                "MA + SMC same direction or neutral: apply active version entry gates.\n"
+                "MA + SMC: apply active version entry gates; V2.2 requires confirmation.\n"
                 "MA + SMC opposite: BLOCK | SMC-only: WAIT for MA_CROSS trigger.\n"
                 "TIMEFRAMES: 15M Entry/SMC Analysis + 1H MA Quality Context. No 5M, 1M, 4H or Daily strategy feeds.\n"
                 "SHARED POSITION MANAGEMENT\n"

@@ -1,6 +1,6 @@
 # EMA Hybrid Adaptive Momentum & Structure V2.0 (PAPER)
 
-Default: EMA_STRATEGY_VERSION=V2. Set EMA_STRATEGY_VERSION=V1 to select the
+Select EMA_STRATEGY_VERSION=V2 for this version. Set EMA_STRATEGY_VERSION=V1 to select the
 unchanged legacy MultiEngineRouter. Both versions require PAPER_TRADING=true
 before creating an exchange client. No exchange adapter, leverage, position
 sizing, slot count, position management, or TP constants are changed.

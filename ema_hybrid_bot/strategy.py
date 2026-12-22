@@ -4,6 +4,7 @@ import os
 from typing import Callable, Optional
 import strategy_v12 as base
 from adaptive_v2 import AdaptiveV2Router, strategy_version
+from adaptive_v22 import AdaptiveV22Router
 
 Side = base.Side
 EntrySignal = base.EntrySignal
@@ -33,12 +34,18 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
         d["atr"] = self._atr(d, self.cfg.atr_len)
         return d
 
+    def bind_v22_state(self, symbol, state):
+        if self.strategy_version == "V2.2":
+            if self._multi_engine_router is None:
+                self._multi_engine_router = AdaptiveV22Router(self)
+            self._multi_engine_router.states[symbol] = state
+
     def generate_entry(self, df4h, df1h, df15, df5, has_open_position=False, daily=None, df1m=None):
         if has_open_position:
             return None
         from multi_engine import MultiEngineRouter
         if self._multi_engine_router is None:
-            self._multi_engine_router = (AdaptiveV2Router if self.strategy_version == "V2" else MultiEngineRouter)(self)
+            self._multi_engine_router = ({"V2.2": AdaptiveV22Router, "V2": AdaptiveV2Router}.get(self.strategy_version, MultiEngineRouter))(self)
         sig = self._multi_engine_router.generate(df1h, df15)
         self.last_engine_status = dict(self._multi_engine_router.strategy.last_engine_status)
         self.last_engine_status["strategy_version"] = self.strategy_version
@@ -47,5 +54,5 @@ class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
     def entry_status(self, df4h, df1h, df15, df5, daily=None, df1m=None):
         from multi_engine import MultiEngineRouter
         if self._multi_engine_router is None:
-            self._multi_engine_router = (AdaptiveV2Router if self.strategy_version == "V2" else MultiEngineRouter)(self)
+            self._multi_engine_router = ({"V2.2": AdaptiveV22Router, "V2": AdaptiveV2Router}.get(self.strategy_version, MultiEngineRouter))(self)
         return f"ENGINE MONITOR | {self.strategy_version} | " + self._multi_engine_router.status_text(df1h, df15)

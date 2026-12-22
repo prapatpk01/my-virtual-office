@@ -100,6 +100,29 @@ with tempfile.TemporaryDirectory() as state:
         assert old in p.read_text()
         report=await bot._build_stats_report()
         assert "STATS V5" in report and "BY ACCOUNTING VERSION" in report
+        # V2.2 actual scan path: missing/wide spread and net R block, valid PAPER fill.
+        bot.strat.strategy_version="V2.2"
+        sig22=MultiEngineRouter(bot.strat)._signal("long",100,99.1,101.512,"MA_CROSS|V2.2",0.5,"fixture",df)
+        bot.strat.generate_entry=lambda *args,**kwargs:sig22
+        bot.strat.last_engine_status={"strategy_version":"V2.2","selected":"MA_CROSS","arbitration":"MA_TRIGGER_SMC_CONFIRMED","ema13":100,"score":90,"trigger":"FRESH_EMA_CROSS","wave":"long|fixture","adx":26,"chop":45}
+        bot.client.quantize_amount=AsyncMock(side_effect=lambda symbol,amt:(round(amt,2),round(amt,2)))
+        bot.client.fetch_ticker.return_value={"last":100}
+        await bot._scan_active_engines(symbol,{})
+        assert bot.client.create_order.await_count==1
+        bot.client.fetch_ticker.return_value={"last":100,"bid":99.8,"ask":100.2}
+        await bot._scan_active_engines(symbol,{})
+        assert bot.client.create_order.await_count==1
+        bot.client.fetch_ticker.return_value={"last":100,"bid":99.99,"ask":100.01}
+        st22={}
+        await bot._scan_active_engines(symbol,st22)
+        assert bot.client.create_order.await_count==2
+        assert st22["pos"]["strategy_version"]=="V2.2"
+        assert st22["v22"]["consumed_wave"]=="long|fixture"
+        assert st22["pos"]["entry_diagnostics"]["projected_net_rr"]>=1.0
+        assert st22["pos"]["mfe_r"]==0 and st22["pos"]["mae_r"]==0
+        row22=bot._paper_trade_finalize(symbol,st22["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
+        assert row22["strategy_version"]=="V2.2"
+        assert "V2.2 DIAGNOSTICS" in await bot._build_stats_report()
         bot.client.paper=False
         try: await bot._scan_active_engines(symbol,{})
         except RuntimeError: pass
