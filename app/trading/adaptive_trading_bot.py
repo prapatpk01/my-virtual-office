@@ -386,6 +386,15 @@ class TradingBot:
             p.tp2_hit=True; return self._close(price,"TP2")
         return None
 
+    def aegis_exit(self, price: float):
+        """Experimental PAPER-only close via the existing accounting pipeline."""
+        if not self.paper or not self.position:
+            return None
+        event = self._close(price, "AEGIS_M5_SHOCK")
+        self.symbol_pause_until = max(self.symbol_pause_until, time.time()+900)
+        self.save_state()
+        return event
+
     def reconcile_flat(self,price:float,reason:str="EXCHANGE_CLOSED"):
         return self.reconcile_exchange_closed(price,reason) if self.position else None
 
@@ -515,3 +524,4 @@ class TradingBot:
                 "gross_rr_tp1":TP1_R,"gross_rr_tp2":TP2_R,
                 "actual_entry_price":actual_entry_price,"initial_risk_usdt":initial_risk_usdt,
                 "accounting_version":accounting_version,"opened_at":self.position.opened_at}
+

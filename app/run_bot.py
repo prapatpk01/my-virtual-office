@@ -30,8 +30,9 @@ import ccxt
 from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
+from trading import aegis
 
-BUILD_ID = "adaptive-smc-v9.0-bitget-accounting"
+BUILD_ID = "adaptive-smc-v9.1-aegis"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -157,6 +158,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
         f"Gross PnL: ${gross_pnl:+.2f} · Fees: ${fees:.4f}\n"
         f"Net PnL (fee status: {'complete' if fee_complete else 'incomplete'}): ${pnl:+.2f}\n"
         f"Gross R: {float(payload.get('gross_r_multiple',0)):+.3f}R · {r_line}"
+        + (f"\n🛡 AEGIS: {payload['aegis_detail']}\nRe-entry cooldown: 15m" if payload.get("aegis_detail") else "")
     )
 
 
@@ -339,6 +341,7 @@ def _performance_metrics(rows):
 def _format_pf(value): return "∞" if value == float("inf") else "{:.2f}".format(value)
 def _exit_bucket(reason):
     reason = str(reason or "").upper()
+    if reason.startswith("AEGIS_"): return "AEGIS EXIT"
     if reason == "TP2": return "TP2"
     if reason in {"TP1_EXCHANGE_FULL", "TP1"}: return "TP1"
     if reason in {"SL", "LOCKED_SL"}: return "SL"
@@ -367,7 +370,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V9.0 · Accounting Stats", "",
+        "📊 Adaptive SMC MTF V9.1 · AEGIS · Accounting Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
@@ -453,6 +456,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"M15 CHOCH runner exits: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT'} for t in closed)}",
         f"M5 opposite-distribution exits: {sum(t.get('reason') == 'RUNNER_M5_OPPOSITE_DISTRIBUTION' for t in closed)}",
         f"SMC runner exits total: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT', 'RUNNER_M5_OPPOSITE_DISTRIBUTION'} for t in closed)}",
+        f"AEGIS exits: {sum(str(t.get('reason','')).startswith('AEGIS_') for t in closed)}",
         f"Exchange reconciles: {sum(str(t.get('reason','')).startswith('EXCHANGE_') for t in closed)}",
         f"Completed Position PnL (legacy mixed): ${net:+.2f}",
         f"Gross PnL: ${metrics['gross_pnl']:+.2f}",
@@ -956,6 +960,49 @@ async def main() -> None:
     if not paper and not env_bool("BITGET_LIVE_ARMED", False):
         raise RuntimeError("LIVE EXECUTION LOCKED: set BITGET_LIVE_ARMED=true only after verifying the Bitget account and API key")
     bitget_readonly_account_diagnostic()
+    requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
+    aegis_mode = aegis.effective_mode(requested_aegis, paper)  # LIVE always shadow/off
+    aegis_status = {}
+    aegis_sources = {"BLS": "NOT LOADED", "NEWS": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
+    aegis_events = {"BLS": [], "NEWS": [], "CUSTOM": []}
+    aegis_counts = {"critical": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0}
+    aegis_alerts = {}
+    try:
+        raw_schedule = os.getenv("AEGIS_CALENDAR_JSON", "[]")
+        aegis_events["CUSTOM"] = aegis.parse_events(raw_schedule)
+        if aegis_events["CUSTOM"]:
+            aegis_sources["CUSTOM"] = "READY"
+    except Exception as exc:
+        aegis_sources["CUSTOM"] = f"INVALID ({type(exc).__name__})"
+
+    async def aegis_feed_worker():
+        last_calendar = 0.0
+        while True:
+            now = time.time()
+            feeds = [("NEWS", os.getenv("AEGIS_NEWS_RSS_URL", aegis.FED_NEWS_URL), lambda raw: aegis.parse_news(raw,time.time()))]
+            if now-last_calendar >= 21600:
+                feeds.append(("BLS", os.getenv("AEGIS_BLS_ICS_URL", aegis.CALENDAR_URL), aegis.parse_bls_ics))
+                last_calendar = now
+            for name,url,parser in feeds:
+                if not url:
+                    aegis_sources[name] = "DISABLED"
+                    aegis_events[name] = []
+                    continue
+                try:
+                    events = await asyncio.to_thread(lambda: parser(aegis.get_text(url)))
+                    aegis_events[name] = events
+                    aegis_sources[name] = "READY"
+                except Exception as exc:
+                    # Last-known timed events expire naturally; unavailable sources never imply a clear calendar.
+                    aegis_sources[name] = f"UNAVAILABLE ({type(exc).__name__}); cached={len(aegis_events[name])}"
+                    logger.warning("AEGIS %s %s",name,aegis_sources[name])
+                    if name == "BLS":
+                        last_calendar = now-21300  # retry next M5 interval
+            await asyncio.sleep(300)
+
+    def all_aegis_events():
+        return [event for values in aegis_events.values() for event in values]
+
     symbols = [s.strip() for s in os.getenv(
         "SYMBOLS", "XAU/USDT:USDT,SOL/USDT:USDT,XAG/USDT:USDT,XRP/USDT:USDT,HYPE/USDT:USDT,BTC/USDT:USDT"
     ).split(",") if s.strip()]
@@ -1276,6 +1323,9 @@ async def main() -> None:
                         "/exitstats — แยกผลตามประเภทการออก: TP1 partial, TP2, SL, Runner Exit และ Exchange",
                         "/excursion — ค่าเฉลี่ย MAE/MFE (หน่วย R) จากข้อมูลราคาที่บันทึกระหว่างถือ Position",
                         "/healthstats — เปรียบเทียบผลลัพธ์ตาม Entry Health: HEALTHY, CAUTION และ WEAK",
+                        "/aegis (หรือ /risk) — AEGIS M5 risk และสถานะแหล่งข้อมูล",
+                        "/calendar — เหตุการณ์ที่โหลดไว้ (UTC)",
+                        "/aegisstats — จำนวนสัญญาณ/การบล็อกและการออก PAPER",
                         "",
                         "🧹 DATA MANAGEMENT",
                         "/restats — รีเซ็ต Trade Stats และ Trade Ledger ที่ใช้คำนวณสถิติ เริ่มนับใหม่จากศูนย์",
@@ -1300,6 +1350,26 @@ async def main() -> None:
                         chunk += ("\n" if chunk else "") + line
                     if chunk:
                         queue.put_nowait({"kind": "text", "text": chunk})
+                elif command in {"/aegis", "/risk", "/guardian"}:
+                    lines = [f"🛡 AEGIS PROTOCOL | {aegis_mode.upper()} | CLOSED M5 ONLY"]
+                    lines += [f"{name}: {status}" for name,status in aegis_sources.items()]
+                    lines += [f"{symbol.split('/')[0]}: {value.status()}" + (" | STALE" if value.start and time.time()-value.start>=600 else "") for symbol,value in aegis_status.items()]
+                    if not aegis_status: lines.append("Waiting for closed M5 data")
+                    queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
+                elif command == "/calendar":
+                    now = time.time()
+                    lines = ["📅 AEGIS CALENDAR · UTC"] + [f"{k}: {v}" for k,v in aegis_sources.items()]
+                    for event in sorted(all_aegis_events(), key=lambda e:e.at):
+                        if now-1800 <= event.at <= now+14*86400 and len(lines)<25:
+                            lines.append(f"{datetime.fromtimestamp(event.at,timezone.utc):%m-%d %H:%M} | {event.scope} | {event.title}")
+                    if len(lines)==4: lines.append("No loaded events in next 14 days; not proof of low risk.")
+                    queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
+                elif command in {"/aegisstats", "/guardianstats"}:
+                    rows = [r for r in _trade_analytics(trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]
+                    lines = ["🛡 AEGIS STATS · session counters (since restart)"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
+                    if rows: lines.extend(_performance_report(rows,"AEGIS CLOSED POSITIONS · retained ledger"))
+                    lines.append("No counterfactual SL avoidance or false-exit estimate inferred.")
+                    queue.put_nowait({"kind":"text","text":"\n".join(lines)})
                 elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
@@ -1484,16 +1554,17 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V8.3b Net R:R | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
+        "Adaptive SMC V9.1 AEGIS | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
         "CONFIGURED" if telegram_enabled else "DISABLED",
     )
 
     if telegram_enabled:
         queue.put_nowait({"kind": "text", "text": (
-            f"🤖 Adaptive SMC MTF V8.3 started\nMode: {'PAPER' if paper else 'LIVE'}\n"
+            f"🤖 Adaptive SMC MTF V9.1 — AEGIS started\nMode: {'PAPER' if paper else 'LIVE'}\n"
             "Pipeline: 1H Trend → M15 Market Structure → M5 AMD + Momentum + IFVG/BOS/Pullback\n"
             "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
+            f"AEGIS: {aegis_mode.upper()} | CLOSED M5 | /aegis /calendar /aegisstats\n"
             "No 1M data or entry checks. 1H sets direction; M15 validates structure; M5 confirms AMD and momentum and times entry.\n"
             f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
@@ -1544,6 +1615,7 @@ async def main() -> None:
             tf_bucket[key] = bucket
         return closed
 
+    aegis_task = asyncio.create_task(aegis_feed_worker()) if aegis_mode != "off" else None
     telemetry_task = asyncio.create_task(heartbeat_loop(
         lambda: {"openPositions": sum(1 for item in bots.values() if item.position_open)}
     ))
@@ -1576,9 +1648,11 @@ async def main() -> None:
                     reconciled = await reconcile_live_position(symbol, bot, live_price)
                     if reconciled:
                         continue
+                    managed_event = None
                     if bot.position_open and live_price:
                         position_before_check = bot.position
                         event = bot.check_price(live_price)
+                        managed_event = event
                         if event:
                             record_event(event)
                             notify_close_event(event)
@@ -1605,6 +1679,43 @@ async def main() -> None:
                     if bar_ts == last_5m_bar.get(symbol):
                         continue
                     last_5m_bar[symbol] = bar_ts
+
+                    # AEGIS uses exactly the newly closed M5 bar; no additional market-data call.
+                    # It runs only after existing TP/SL checks, and never changes LIVE orders.
+                    shock = None
+                    aegis_block = False
+                    if aegis_mode != "off":
+                        aegis_now = time.time()
+                        shock = aegis.inspect_m5(closed_5m, aegis_now)
+                        aegis_status[symbol] = shock
+                        events = aegis.active_events(all_aegis_events(), symbol, aegis_now)
+                        aegis_block = aegis.entry_block(shock,events)
+                        if shock.critical: aegis_counts["critical"] += 1
+                        should_exit = not managed_event and aegis.should_exit(shock, bot.position, live_price)
+                        if should_exit:
+                            aegis_counts["would_exit"] += 1
+                        if should_exit or (aegis_block and not bot.position_open):
+                            logger.info("[AEGIS][%s] %s | mode=%s | event=%s | %s",
+                                symbol, "EXIT_CANDIDATE" if should_exit else "ENTRY_BLOCK",
+                                aegis_mode, ", ".join(e.title for e in events) or "-", shock.status())
+                        if should_exit and aegis_mode == "paper_active" and paper:
+                            pos = bot.position
+                            exit_event = bot.aegis_exit(live_price)
+                            if exit_event:
+                                exit_event["aegis_detail"] = shock.status()
+                                exit_event["aegis_score"] = shock.score
+                                exit_event["aegis_bar_start"] = shock.start
+                                record_event(exit_event)
+                                record_position_health(symbol,pos,live_price,latest_indicators.get(symbol,{}),"EXIT",exit_event)
+                                notify_close_event(exit_event)
+                                aegis_counts["paper_exit"] += 1
+                                logger.info("[AEGIS][%s] PAPER_EXIT %s",symbol,shock.status())
+                                continue
+                        elif should_exit and telegram_enabled:
+                            key = (symbol,shock.start)
+                            if aegis_alerts.get(symbol) != key:
+                                aegis_alerts[symbol] = key
+                                queue.put_nowait({"kind":"text","text":f"🟠 AEGIS SHADOW | {symbol} | WOULD EXIT (no order)\n{shock.status()}"})
 
                     closed_15m = await get_closed_cached(symbol, "15m", 140, 15 * 60)
                     closed_1h = await get_closed_cached(symbol, "1h", 90, 60 * 60)
@@ -1702,6 +1813,13 @@ async def main() -> None:
                             log_status(symbol, "[%s] WAIT max positions", symbol)
                             continue
 
+                    if not bot.position_open and aegis_block and (indicators.get("long_signal") or indicators.get("short_signal")):
+                        aegis_counts["would_block"] += 1
+                        if aegis_mode == "paper_active" and paper:
+                            aegis_counts["paper_block"] += 1
+                            log_status(symbol, "[%s] AEGIS ENTRY BLOCK | %s",symbol,shock.status())
+                            continue
+
                     position_before_bar = bot.position
                     event = bot.on_bar(indicators, price=live_price)
                     if event:
@@ -1739,6 +1857,12 @@ async def main() -> None:
             except asyncio.TimeoutError:
                 pass
     finally:
+        if aegis_task:
+            aegis_task.cancel()
+            try:
+                await aegis_task
+            except asyncio.CancelledError:
+                pass
         telemetry_task.cancel()
         try:
             await telemetry_task
@@ -1772,3 +1896,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+

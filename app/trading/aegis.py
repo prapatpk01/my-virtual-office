@@ -1,0 +1,211 @@
+"""AEGIS Protocol: deterministic closed-M5 risk overlay; no execution or API keys."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from statistics import median
+from zoneinfo import ZoneInfo
+import json
+import math
+import re
+import urllib.request
+import xml.etree.ElementTree as ET
+
+BAR = 300
+CALENDAR_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
+FED_NEWS_URL = "https://www.federalreserve.gov/feeds/press_monetary.xml"
+
+def epoch(value):
+    if isinstance(value, datetime):
+        return value.timestamp() if value.tzinfo else float("nan")
+    value = float(value)
+    return value / 1000 if value > 1e11 else value
+
+def field(c, name, idx):
+    if isinstance(c, (list, tuple)):
+        return float(c[idx])
+    if isinstance(c, dict):
+        return float(c[name])
+    return float(getattr(c, name))
+
+def candle(c):
+    ts = c[0] if isinstance(c, (list, tuple)) else c["timestamp"] if isinstance(c, dict) else c.timestamp
+    return (epoch(ts), *(field(c, k, i) for i, k in enumerate(("open", "high", "low", "close", "volume"), 1)))
+
+@dataclass(frozen=True)
+class Shock:
+    score: int = 0
+    direction: str = "NONE"
+    range_ratio: float = 0.0
+    volume_ratio: float = 0.0
+    displacement_ratio: float = 0.0
+    structure_break: bool = False
+    fresh: bool = False
+    start: float = 0.0
+    reason: str = "WARMUP"
+    close: float = 0.0
+    previous_close: float = 0.0
+    high: float = 0.0
+    low: float = 0.0
+
+    @property
+    def critical(self):
+        return self.fresh and self.score >= 80 and self.structure_break and self.range_ratio >= 2 and self.displacement_ratio >= 2
+
+    @property
+    def block(self):
+        return not self.fresh or self.score >= 60
+
+    def status(self):
+        return f"{self.score}/100 {self.direction} | range {self.range_ratio:.1f}x | vol {self.volume_ratio:.1f}x | displacement {self.displacement_ratio:.1f}x | break={int(self.structure_break)} | {self.reason}"
+
+def inspect_m5(closed, now):
+    """Use 24 prior closed M5 bars, excluding the candidate. No future or 1M data."""
+    try:
+        rows = [candle(c) for c in closed[-25:]]
+        if len(rows) != 25:
+            return Shock()
+        if any(not all(math.isfinite(v) for v in r) or not (0 < r[3] <= min(r[1], r[4]) <= max(r[1], r[4]) <= r[2]) or r[5] < 0 for r in rows):
+            return Shock(reason="INVALID_OHLCV")
+        if any(abs(b[0]-a[0]-BAR) > 1 for a,b in zip(rows, rows[1:])):
+            return Shock(reason="BAR_GAP")
+        t,o,h,l,c,v = rows[-1]
+        if not (0 <= now-(t+BAR) < BAR):
+            return Shock(reason="STALE_OR_UNCLOSED")
+        base = rows[:-1]
+        tr = median(max(r[2]-r[3], abs(r[2]-p[4]), abs(r[3]-p[4])) for p,r in zip(base,base[1:]))
+        vol = median(r[5] for r in base)
+        if tr <= 0:
+            return Shock(reason="FLAT_BASELINE")
+        prev = base[-1][4]
+        change = c-prev
+        direction = "LONG" if change > 0 else "SHORT" if change < 0 else "NONE"
+        if direction == "NONE":
+            return Shock(fresh=True,start=t,reason="NORMAL")
+        rng = max(h-l,abs(h-prev),abs(l-prev))/tr
+        disp = abs(change)/tr
+        vr = v/vol if vol > 0 else 0
+        body = abs(c-o)/max(h-l,1e-12)
+        close_edge = (c-l)/max(h-l,1e-12) if direction == "LONG" else (h-c)/max(h-l,1e-12)
+        broken = c > max(r[2] for r in base[-6:]) if direction == "LONG" else c < min(r[3] for r in base[-6:])
+        # Volume is optional confirmation, never fabricated order flow.
+        score = (35 if disp >= 2 else 20 if disp >= 1.25 else 0)
+        score += 25 if rng >= 2.5 else 15 if rng >= 2 else 0
+        score += 15 if vr >= 2 else 8 if vr >= 1.5 else 0
+        score += 15 if broken else 0
+        score += 10 if body >= .65 and close_edge >= .8 and (c-o)*change > 0 else 0
+        return Shock(score,direction,rng,vr,disp,broken,True,t,"CLOSED_M5",c,prev,h,l)
+    except (ValueError, TypeError, IndexError, KeyError, AttributeError, OverflowError):
+        return Shock(reason="INVALID_OHLCV")
+
+def should_exit(shock, position, price):
+    """Only a fully post-entry, adverse critical candle with continuing adverse price."""
+    if not position or not shock.critical or position.direction not in {"LONG","SHORT"} or position.direction == shock.direction:
+        return False
+    if not math.isfinite(price) or price <= 0 or position.opened_at > shock.start:
+        return False
+    # Hard SL/TP management gets priority in the runner; never pretend to escape a hit SL.
+    risk = abs(position.entry-position.initial_sl)
+    if risk <= 0 or abs(shock.close-shock.previous_close) < .25*risk:
+        return False
+    if (position.direction == "LONG" and shock.low <= position.sl) or (position.direction == "SHORT" and shock.high >= position.sl):
+        return False  # candle already touched stop: cannot claim an early exit
+    midpoint = (shock.close+shock.previous_close)/2
+    if (position.direction == "LONG" and price > midpoint) or (position.direction == "SHORT" and price < midpoint):
+        return False
+    return (position.sl < price < position.tp1 if not position.tp1_hit else position.sl < price < position.tp2) if position.direction == "LONG" else (position.tp1 < price < position.sl if not position.tp1_hit else position.tp2 < price < position.sl)
+
+@dataclass(frozen=True)
+class Event:
+    title: str
+    at: float
+    scope: str = "ALL"
+    kind: str = "CALENDAR"
+
+    def applies(self,symbol):
+        base = symbol.split("/")[0].upper()
+        return self.scope == "ALL" or self.scope == "OIL" and base in {"CL","WTI","BRENT"} or self.scope == "METALS" and base in {"XAU","XAG"} or self.scope == "CRYPTO" and base not in {"CL","WTI","BRENT","XAU","XAG"} or self.scope == base
+
+def parse_events(raw):
+    rows = json.loads(raw or "[]")
+    if not isinstance(rows,list):
+        raise ValueError("calendar must be an array")
+    result = []
+    for r in rows:
+        dt = datetime.fromisoformat(r["at"].replace("Z","+00:00"))
+        if dt.tzinfo is None:
+            raise ValueError("calendar timestamp requires timezone")
+        result.append(Event(str(r["title"])[:160],dt.timestamp(),str(r.get("scope","ALL")).upper()))
+    return result
+
+def parse_bls_ics(raw):
+    raw = re.sub(r"\r?\n[ \t]", "", raw)
+    result = []
+    if "BEGIN:VCALENDAR" not in raw:
+        raise ValueError("not a calendar")
+    for part in raw.split("BEGIN:VEVENT")[1:]:
+        title = re.search(r"(?m)^SUMMARY[^:]*:([^\r\n]+)",part)
+        start = re.search(r"(?m)^DTSTART([^:]*):([^\r\n]+)",part)
+        if not title or not start:
+            continue
+        name = title[1].strip()
+        if not re.search(r"consumer price index|employment situation|producer price index",name,re.I):
+            continue
+        value = start[2].strip()
+        if "T" not in value:
+            continue
+        try:
+            utc = value.endswith("Z")
+            dt = datetime.strptime(value.rstrip("Z"),"%Y%m%dT%H%M%S")
+            tzid = re.search(r"TZID=([^;:]+)",start[1])
+            tz = timezone.utc if utc else ZoneInfo(tzid[1].strip('"') if tzid else "America/New_York")
+            result.append(Event(name[:160],dt.replace(tzinfo=tz).timestamp()))
+        except (ValueError, KeyError):
+            continue
+    if not result:
+        raise ValueError("no recognized timed BLS events")
+    return result
+
+def parse_news(raw, now):
+    root = ET.fromstring(raw)
+    output = []
+    for item in root.findall(".//item"):
+        name = (item.findtext("title") or "").strip()
+        stamp = item.findtext("pubDate")
+        if not stamp or not name or not re.search(r"FOMC|monetary policy|interest rate|emergency|rate decision|rate cut|rate hike|OPEC|oil supply|crude oil|ETF approval|exchange hack|liquidation|sanction|ceasefire",name,re.I):
+            continue
+        try:
+            dt = parsedate_to_datetime(stamp)
+            if dt.tzinfo is None:
+                continue
+            at = dt.timestamp()
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if 0 <= now-at <= 1800:
+            scope = "OIL" if re.search(r"OPEC|oil supply|crude oil",name,re.I) else "CRYPTO" if re.search(r"ETF approval|exchange hack|liquidation",name,re.I) else "ALL"
+            output.append(Event(name[:160],at,scope,"NEWS"))
+    return output
+
+def get_text(url):
+    if not url.startswith("https://"):
+        raise ValueError("HTTPS source required")
+    req = urllib.request.Request(url,headers={"User-Agent":"Adaptive-AEGIS/1.0"})
+    with urllib.request.urlopen(req,timeout=8) as response:
+        data = response.read(2_000_001)
+    if len(data)>2_000_000:
+        raise ValueError("source too large")
+    return data.decode("utf-8-sig")
+
+def active_events(events,symbol,now):
+    return [e for e in events if e.applies(symbol) and (e.at-600 <= now <= e.at+1800 if e.kind=="CALENDAR" else e.at <= now <= e.at+1800)]
+
+def entry_block(shock, events):
+    """Scheduled releases block entry; news alone never triggers an order."""
+    return shock.block or any(e.kind == "CALENDAR" for e in events) or (shock.score >= 40 and any(e.kind == "NEWS" for e in events))
+
+def effective_mode(requested, paper):
+    mode = requested.strip().lower()
+    if mode not in {"off","shadow","paper_active"}:
+        mode = "shadow"
+    return "shadow" if not paper and mode == "paper_active" else mode
