@@ -1,0 +1,73 @@
+"""Presentation-only Railway log format for Sentinel Structure.
+
+Stable strategy keys, ledger schemas, risk decisions and cadence are unchanged.
+Every event is one physical log record for Railway mobile.
+"""
+from math import isfinite
+
+MODULE_SHORT = {
+    "BB_TRENDLINE": "BB/TL",
+    "OB_STRUCTURE_VWAP": "OB/VWAP",
+    "FIB_TRENDLINE_PROFILE": "FIB/VP",
+}
+
+
+def label(version):
+    return f"SENTINEL V{str(version).removeprefix('STRUCTURE')}"
+
+
+def symbol_short(symbol):
+    return str(symbol).split("/")[0]
+
+
+def _value(x, spec=".2f"):
+    try:
+        val = float(x)
+        return format(val, spec) if isfinite(val) else "N/A"
+    except (ValueError, TypeError):
+        return "N/A"
+
+
+def _counts(counts):
+    return ", ".join(f"{key}={value}" for key,value in sorted(counts.items())) or "none"
+
+
+def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module):
+    statuses=q.get("modules") or {}
+    parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
+           f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
+           f"Context={q.get('regime','N/A')}",
+           " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items()),
+           f"Veto={q.get('veto','N/A')}"]
+    if module and module!="NONE":
+        parts.append(f"Selected={MODULE_SHORT.get(module,module)}")
+    for side,p in sorted((q.get("veto_candidates") or {}).items()):
+        parts.append(f"{side.upper()} {MODULE_SHORT.get(p.get('module'),p.get('module','?'))}"
+                     f"{' WATCH' if p.get('watch') else ''} Q={_value(p.get('score'))} RR={_value(p.get('net_rr'))}")
+    return " | ".join(parts)
+
+
+def replay(version, symbol, checked, setups, vetoes, reasons):
+    modules=" ".join(f"{short}={setups.get(raw,0)}" for raw,short in MODULE_SHORT.items())
+    return (f"[{label(version)} | REPLAY] {symbol_short(symbol)} | {checked} closed 15M bars | "
+            f"Setups={sum(setups.values())} ({modules}) | Veto P/S/H={vetoes.get('PASS',0)}/{vetoes.get('SOFT_VETO',0)}/{vetoes.get('HARD_VETO',0)}"
+            f" | Wait: {_counts(reasons)} | Historical same-bar setups only; no pending-watch or fills/PnL")
+
+
+def heartbeat(version, paper, elapsed, delay, interval, positions, status):
+    return (f"[{label(version)} | HEARTBEAT 30M] {'PAPER' if paper else 'LIVE'} | "
+            f"{status} | Open={positions} | Cycle={elapsed:.1f}s | Next={delay:.0f}s | Exec={interval}s")
+
+
+def activity(version, counts, rejects):
+    scans={k.removeprefix("SCAN:"):v for k,v in counts.items() if k.startswith("SCAN:")}
+    candidates={k.removeprefix("CANDIDATE:").upper():v for k,v in counts.items() if k.startswith("CANDIDATE:")}
+    return (f"[{label(version)} | ACTIVITY] Since start | Scan records={sum(scans.values())} | "
+            f"Reasons: {_counts(scans)} | Candidates: {_counts(candidates)} | Entry blocks: {_counts(rejects)}")
+
+
+def stats(version, snapshot):
+    p=snapshot["structure_v3_view"]
+    return (f"[{label(version)} | STATS] PAPER V3 series | "
+            f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
+            f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")

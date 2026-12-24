@@ -355,7 +355,8 @@ def _install_fx_sleep_entry_gate(bot, config: dict) -> None:
     risk.can_open = _session_aware_can_open
     risk._fx_sleep_gate_installed = True
     logger.info("FX-week Sleep Mode entry gate installed for ALL symbols")
-    logger.info("TrendConfirm diagnostic metadata enabled: 1H/15M/5M context will be present on HOLD signals")
+    if not config.get("sentinel_display_version"):
+        logger.info("TrendConfirm diagnostic metadata enabled: 1H/15M/5M context will be present on HOLD signals")
 
 
 async def _fx_sleep_monitor(config: dict):
@@ -391,6 +392,9 @@ async def _fx_sleep_monitor(config: dict):
 
 def _install_trendconfirm_scan_logger(bot) -> None:
     """Compact ViewLog for 4H macro -> 1H quality -> 15M EMA cross."""
+    if getattr(bot, "_structure_log_version", None):
+        # Structure has its own formatter; don't install a legacy display wrapper.
+        return
     original = getattr(bot, "_log_scan", None)
     if original is None or getattr(bot, "_trendconfirm_scan_logger_installed", False):
         return
@@ -833,11 +837,16 @@ async def main():
         if config.get("strategy_mode") == "simple_precision"
         else "AI Expert Bot"
     )
-    logger.info(
-        "=== %s starting [%s] mode=%s symbols=%s ===",
-        bot_label, "PAPER" if config["paper"] else "LIVE",
-        config["strategy_mode"], config["symbols"],
-    )
+    if config.get("sentinel_display_version"):
+        from trading.sentinel_log_format import label
+        logger.info("[%s | START] %s | Bitget futures", label(config["sentinel_display_version"]),
+                    "PAPER" if config["paper"] else "LIVE")
+    else:
+        logger.info(
+            "=== %s starting [%s] mode=%s symbols=%s ===",
+            bot_label, "PAPER" if config["paper"] else "LIVE",
+            config["strategy_mode"], config["symbols"],
+        )
 
     telegram    = _make_telegram(config)
     crypto_bot  = build_crypto_bot(config, telegram)

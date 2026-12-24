@@ -55,6 +55,24 @@ class PositionMonitor:
         symbol = payload.get("symbol", "N/A")
         strategy = payload.get("strategy", "N/A")
         header = "[POSITION HEALTH HISTORY]"
+        from .sentinel_log_format import MODULE_SHORT, label, symbol_short
+        saved = self._entry_meta.get(self._key(symbol,strategy),{})
+        module = payload.get("module") or saved.get("module")
+        health = payload.get("health") or payload.get("last_health") or {}
+        version = saved.get("version") or str(health.get("model") or "")
+        if module in MODULE_SHORT or version.startswith("STRUCTURE"):
+            banner = label(version if version.startswith("STRUCTURE") else "STRUCTURE3.1")
+            header = f"[{banner} | POSITION {event}]"
+            if event == "MONITOR":
+                status=health.get("label","UNKNOWN")
+                logger.info("%s %s %s %s | %s %s/100 | Entry=%s Mark=%s PnL=%s | SL=%s TP1=%s (%s) TP2=%s | Context=%s Risk=%s/40 Fit=%s/30 Progress=%s/30 | %s",
+                            header,symbol_short(symbol),payload.get("side","N/A"),MODULE_SHORT.get(module,module or "-"),
+                            self._health_icon(status),health.get("score","N/A"),
+                            _price(payload.get("entry")),_price(payload.get("mark")),_pnl(payload.get("unrealized_pnl_gross"),payload.get("pnl_pct_on_notional")),
+                            _price(payload.get("sl")),_price(payload.get("tp1")),payload.get("tp1_status","N/A"),_price(payload.get("tp2")),
+                            health.get("regime","WAIT_DATA"),health.get("risk","N/A"),health.get("fit","N/A"),health.get("progress","N/A"),health.get("decision","WAIT_DATA"))
+                return
+            strategy = strategy.replace("SentinelV9(", "SentinelStructure(")
         lines = [f"[{event}] {symbol} | {strategy}"]
         if event == "ENTRY":
             lines += [
@@ -121,9 +139,9 @@ class PositionMonitor:
         message = " | ".join(part.strip() for part in lines if part.strip())
         logger.info("%s %s", header, message)
 
-    def on_entry(self, *, symbol, strategy, side, entry, amount, stop_loss=None, tp1=None, tp2=None, paper=True, setup=None, module=None, confidence=None):
+    def on_entry(self, *, symbol, strategy, side, entry, amount, stop_loss=None, tp1=None, tp2=None, paper=True, setup=None, module=None, confidence=None, version=None):
         key = self._key(symbol, strategy)
-        self._entry_meta[key] = {"tp1": _num(tp1, None), "tp2": _num(tp2, None), "setup": setup, "module": module, "confidence": _num(confidence, None)}
+        self._entry_meta[key] = {"tp1": _num(tp1, None), "tp2": _num(tp2, None), "setup": setup, "module": module, "confidence": _num(confidence, None), "version": version}
         self._last_emit.pop(key, None)
         self._tp1_seen.discard(key)
         self._event("ENTRY", {"symbol": symbol, "strategy": strategy, "side": side, "entry": _num(entry), "amount": _num(amount), "sl": _num(stop_loss, None), "tp1": _num(tp1, None), "tp2": _num(tp2, None), "setup": setup, "module": module, "confidence": _num(confidence, None), "mode": "PAPER" if paper else "LIVE"})
@@ -133,7 +151,7 @@ class PositionMonitor:
         key = self._key(symbol, strategy)
         self._entry_meta[key] = {"tp1": _num(saved.get("tp1"), None),
                                  "tp2": _num(saved.get("tp"), None),
-                                 "module": saved.get("module")}
+                                 "module": saved.get("module"), "version": saved.get("quant_version")}
         if saved.get("tp1_hit"):
             self._tp1_seen.add(key)
 
@@ -186,7 +204,8 @@ class PositionMonitor:
             return {"price": round(d, 8), "pct": round(d / mark * 100, 4)}
         if getattr(strategy_inst,"quant_module",None):
             q=getattr(strategy_inst,"quant_health",{})
-            health=q if q and 0<=now*1000-q.get("bar_close",0)<=960_000 else {"model":"QUANT2.0","label":"UNKNOWN","score":"N/A","decision":"WAIT_DATA"}
+            model=getattr(strategy_inst,"VERSION","QUANT2.0") if getattr(strategy_inst,"quant_module",None) in ("BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE") else "QUANT2.0"
+            health=q if q and 0<=now*1000-q.get("bar_close",0)<=960_000 else {"model":model,"label":"UNKNOWN","score":"N/A","decision":"WAIT_DATA"}
         elif hasattr(strategy_inst, "adaptive_position_update"):
             snapshot = getattr(strategy_inst, "_adaptive_health", {})
             health = snapshot if (snapshot.get("ready") and snapshot.get("side") == side

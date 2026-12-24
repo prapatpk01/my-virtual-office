@@ -314,4 +314,5 @@ def replay_setup_counts(candles,hourly,symbol,now_ms):
             vetoes[d["veto"]]+=1
         if p: counts[p["module"]]+=1
         else: reasons[d["reason"]]+=1
-    return f"[V3 SETUP REPLAY READ ONLY] {symbol} | Closed bars={checked} | Setup count={sum(counts.values())} | " + " | ".join(f"{m}={counts[m]}" for m in V3_MODULES) + f" | Veto PASS={vetoes['PASS']} SOFT={vetoes['SOFT_VETO']} HARD={vetoes['HARD_VETO']} | Wait reasons={dict(reasons)} | Same-bar setups only; pending-watch veto not simulated | Not fills/PnL"
+    from ..sentinel_log_format import replay
+    return replay(VERSION, symbol, checked, counts, vetoes, reasons)

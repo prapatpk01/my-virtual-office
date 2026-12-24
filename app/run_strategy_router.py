@@ -47,6 +47,7 @@ def _build_config() -> dict:
     legacy_symbols = _env_symbols("SIMPLE_PRECISION_SYMBOLS", config.get("symbols") or [])
     config["symbols"] = _env_symbols("SENTINEL_SYMBOLS", legacy_symbols)
     config["strategy_mode"] = "simple_precision"
+    config["sentinel_display_version"] = SentinelStructureStrategy.VERSION
     config["candle_tf"] = "15m"
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
     os.environ["CANDLE_TF"] = "15m"
@@ -56,13 +57,14 @@ def _build_config() -> dict:
         raise RuntimeError("Sentinel Structure V3 is PAPER-only; live trading is not enabled")
     config["max_positions"] = min(2, int(config.get("max_positions", 2)))
     config["leverage"] = min(20, int(config.get("leverage", 20)))
-    logger.warning(
-        "[PRODUCTION CONFIG] Sentinel %s | symbols=%s | scan=%ss closed-bars-only | "
-        "BB_TRENDLINE / OB_STRUCTURE_VWAP / FIB_TRENDLINE_PROFILE | TP1=1.5R/50%% TP2=2.0-2.2R | netRR floor=1.15 | Adaptive Veto PASS/SOFT/HARD | "
-        "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
-        SentinelStructureStrategy.VERSION, config["symbols"], config["interval"],
-    )
-    logger.info("[SENTINEL LOG CONFIG] Market=15M closed candle | Health=5M | Heartbeat=30M | execution=%ds | trade and data events immediate", config["interval"])
+    from trading.sentinel_log_format import label, symbol_short
+    banner = label(SentinelStructureStrategy.VERSION)
+    logger.info("[%s | CONFIG] PAPER | Symbols=%s | Entry=15M closed | Context=1H",
+                banner, ", ".join(symbol_short(sym) for sym in config["symbols"]))
+    logger.info("[%s | ENGINES] BB/TL + OB/Structure/VWAP + FIB/TL/VP | Adaptive Veto P/S/H", banner)
+    logger.info("[%s | RISK] TP1=1.5R/50%% | TP2=2.0-2.2R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
+                banner, config["max_positions"], config["leverage"])
+    logger.info("[%s | CADENCE] Scan=15M | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
     return config
 
 
@@ -201,14 +203,10 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
         if meta.get("version") == SentinelStructureStrategy.VERSION:
-            statuses = q.get("modules", {})
-            logging.getLogger("trading_bot").info(
-                "[SENTINEL V3.1] [%s] %s | Price=%.6g | Closed=%s | 1H=%s | BB+TL=%s | OB+STRUCT+VWAP=%s | FIB+TL+VP=%s | Veto=%s | L/S=%s | Selected=%s | %s: %s",
-                kind, symbol, price, closed_at, q.get("regime"), *(statuses.get(m,"-") for m in V3_MODULES),
-                q.get("veto","N/A"), " / ".join(
-                    f"{side.upper()}:{p['module']}{'(WATCH)' if p.get('watch') else ''} Q={p['score']:.2f} RR={p['net_rr']:.2f}"
-                    for side,p in q.get("veto_candidates",{}).items()) or "-",
-                module, signal.type.value.upper(), reason)
+            from trading.sentinel_log_format import scan
+            logging.getLogger("trading_bot").info("%s", scan(
+                SentinelStructureStrategy.VERSION, symbol, price, closed_at, kind,
+                signal.type.value.upper(), reason, q, module))
         else:
             logging.getLogger("trading_bot").info("[SENTINEL LEGACY] %s %s | %s | %s", symbol, module, kind, reason)
         return
@@ -519,7 +517,7 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
         if module in ALL_PILOT_MODULES:
             exit_text = ("VWAP fixed target / 12-bar time stop (full close)" if module==QUANT_MODULES[0]
                          else f"TP1 1.5R trim{float(ctx.get('tp1_close_pct') or .30):.0%} / TP2 {float(ctx.get('tp2_r') or 2.5):.2f}R ({ctx.get('target_tier') or 'LEGACY'}) / BE+0.15R / ATR trail / time stop")
-            text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 Quant Exit : "+exit_text)
+            text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", ("🏁 Structure Exit : " if module in V3_MODULES else "🏁 Quant Exit : ")+exit_text)
             if module==QUANT_MODULES[0]: text=text.replace("🎯 TP2 :", "🎯 VWAP Target :")
             if ctx: text += "\n" + "\n".join(_context_lines(ctx))
             return _humanize_strategy_text(text)
@@ -723,9 +721,9 @@ signal_state_module.SignalState.record_outcome = _sentinel_record_outcome
 signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
-logger.warning(
-    "[PRODUCTION] Sentinel %s active | PAPER-only | 3 independent price-action modules | legacy positions retained",
-    SentinelStructureStrategy.VERSION,
+logger.info(
+    "[SENTINEL V%s | BOOT] Structure engine | PAPER only | existing positions preserved",
+    SentinelStructureStrategy.VERSION.removeprefix("STRUCTURE"),
 )
 
 

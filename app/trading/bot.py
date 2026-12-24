@@ -152,6 +152,8 @@ class TradingBot:
             getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2", "STRUCTURE3.0", "STRUCTURE3.1") for st in strategies
         ) else None
 
+        self._structure_log_version = next((st.VERSION for st in strategies
+                                            if getattr(st,"VERSION","") in ("STRUCTURE3.0","STRUCTURE3.1")),None)
         self._quant_replay_done = set()
 
         # Warm-up: skip opening new positions for the first N ticks after
@@ -666,11 +668,18 @@ class TradingBot:
             elif self._quant_log_cadence is None:
                 logger.info("Scan cycle done in %.0fs — next scan in %.0fs", elapsed, delay)
             if self._quant_log_cadence is not None and tick_ok and self._quant_log_cadence.heartbeat(time.monotonic()):
-                logger.info("[SENTINEL HEARTBEAT 30M] mode=%s | cycle=%.1fs | next=%.0fs | execution=%ds | positions=%d | status=%s",
-                            "PAPER" if self.connector.paper else "LIVE", elapsed, delay, self.interval,
-                            len(self.risk.get_positions()), self.state.error or "CYCLE_COMPLETE")
                 counts, rejects = self._quant_log_cadence.summary()
-                logger.info("[QUANT FUNNEL SINCE START] scans=%s | execution_rejects=%s", counts, rejects)
+                if getattr(self, "_structure_log_version", None):
+                    from .sentinel_log_format import heartbeat, activity
+                    logger.info("%s", heartbeat(self._structure_log_version, self.connector.paper,
+                                elapsed, delay, self.interval, len(self.risk.get_positions()),
+                                self.state.error or "CYCLE_COMPLETE"))
+                    logger.info("%s", activity(self._structure_log_version, counts, rejects))
+                else:
+                    logger.info("[SENTINEL HEARTBEAT 30M] mode=%s | cycle=%.1fs | next=%.0fs | execution=%ds | positions=%d | status=%s",
+                                "PAPER" if self.connector.paper else "LIVE", elapsed, delay, self.interval,
+                                len(self.risk.get_positions()), self.state.error or "CYCLE_COMPLETE")
+                    logger.info("[QUANT FUNNEL SINCE START] scans=%s | execution_rejects=%s", counts, rejects)
             await asyncio.sleep(delay)
 
     async def _tick(self):
@@ -869,7 +878,11 @@ class TradingBot:
                             report = format_setup_replay(strategy.symbol, result)
                         logger.info("%s", report)
                     except Exception as exc:
-                        logger.warning("[QUANT SETUP REPLAY] %s unavailable: %s", strategy.symbol, exc)
+                        if getattr(self, "_structure_log_version", None):
+                            from .sentinel_log_format import label
+                            logger.warning("[%s | REPLAY] %s unavailable: %s", label(self._structure_log_version), strategy.symbol, exc)
+                        else:
+                            logger.warning("[QUANT SETUP REPLAY] %s unavailable: %s", strategy.symbol, exc)
 
 
                 # 5m-entry strategies print one scan line only after a NEW
@@ -958,7 +971,11 @@ class TradingBot:
         if self._warmup_ticks_remaining > 0:
             self._warmup_ticks_remaining -= 1
             if self._warmup_ticks_remaining == 0:
-                logger.info("[WARMUP] Complete — entries allowed from the next scan onward")
+                if getattr(self, "_structure_log_version", None):
+                    from .sentinel_log_format import label
+                    logger.info("[%s | WARMUP] Ready; entries eligible next cycle", label(self._structure_log_version))
+                else:
+                    logger.info("[WARMUP] Complete — entries allowed from the next scan onward")
 
         self.state.signals         = (new_signals + self.state.signals)[:20]
         self.state.open_positions  = self.risk.get_positions()
@@ -1684,7 +1701,11 @@ class TradingBot:
             def reject(reason):
                 if self._quant_log_cadence is not None:
                     self._quant_log_cadence.reject(reason)
-                logger.info("[QUANT BLOCK] %s %s", sym, reason)
+                if getattr(self, "_structure_log_version", None):
+                    from .sentinel_log_format import label
+                    logger.info("[%s | ENTRY BLOCK] %s | %s", label(self._structure_log_version), sym, reason)
+                else:
+                    logger.info("[QUANT BLOCK] %s %s", sym, reason)
                 self._sig.unlock_strategy(sym, strategy_name)
                 self._cancel_pending_entry(strategy_name, reason=reason)
             if not self.connector.paper:
@@ -1981,6 +2002,7 @@ class TradingBot:
                 setup=(signal.metadata or {}).get("setup_family"),
                 module=(signal.metadata or {}).get("selected_strategy"),
                 confidence=(signal.metadata or {}).get("strategy_confidence"),
+                version=meta.get("version"),
             )
 
             # Attach the hard SL/TP on the exchange itself (OKX algo orders), so
@@ -2078,7 +2100,7 @@ class TradingBot:
                         _chart_context = []
                         if quant:
                             q=meta.get("quant") or {}
-                            _chart_context=[f"QUANT: {meta.get('selected_strategy')} | REGIME: {q.get('regime')}",
+                            _chart_context=[f"MODULE: {meta.get('selected_strategy')} | REGIME: {q.get('regime')}",
                                             f"VWAP: {q.get('mean')} | NET RR: {meta.get('net_rr'):.2f}",
                                             "15M CLOSED CANDLE / PAPER LIMIT PROXY"]
                         if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY":
@@ -2231,9 +2253,13 @@ class TradingBot:
         if self.connector.paper:
             from .sentinel_stats import build_paper_snapshot
             snapshot = await build_paper_snapshot(self)
-            logger.info("[Stats] PAPER ledger v2: closes=%d wins=%d losses=%d BE=%d open=%d",
-                        snapshot["trades"], snapshot["wins"], snapshot["losses"],
-                        snapshot["breakeven"], snapshot["open_positions"])
+            if getattr(self, "_structure_log_version", None):
+                from .sentinel_log_format import stats
+                logger.info("%s", stats(self._structure_log_version, snapshot))
+            else:
+                logger.info("[Stats] PAPER ledger: closes=%d wins=%d losses=%d BE=%d open=%d",
+                            snapshot["trades"], snapshot["wins"], snapshot["losses"],
+                            snapshot["breakeven"], snapshot["open_positions"])
             return snapshot
         from .adaptive_stats import build_adaptive_stats, since_ts_for
         since = since_ts_for(os.getenv("ADAPTIVE_STATS_SINCE_DATE",
