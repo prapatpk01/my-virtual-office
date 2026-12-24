@@ -1,9 +1,16 @@
-# Sentinel Structure V3.0 (PAPER only)
+# Sentinel Structure V3.1 (PAPER only)
 
 15-minute closed-bar independent setups; 1-hour directional context is a score
-bonus, not a universal entry gate. A single qualified engine may enter. Opposing
-qualified directions on the same bar are blocked; agreeing engines are ranked
-by confidence then net RR. Confirmed pivots require two subsequent closed bars.
+bonus, not a universal entry gate. A single qualified engine may enter. Agreeing engines are ranked by setup quality then net RR. Adaptive Veto only
+compares independently risk-qualified candidates in a conflict: same-side/single
+candidate PASS; SOFT VETO permits the 1H-aligned side when quality improves by
+>=0.06 and net RR is no worse than 0.10, or quality improves by >=0.03 and net
+RR by >=0.25. Otherwise HARD VETO waits for the next closed 15M bar and a fresh
+setup. Neutral modules never block, and no old plan carries across a veto.
+A still-pending opposite setup from the immediately previous closed bar may
+challenge a fresh setup for one bar only; a breached SL/TP invalidates it.
+It is veto context only and can never be executed as a stale entry. These
+quality values are heuristic scores, not probabilities. Confirmed pivots require two subsequent closed bars.
 
 - **BB + Trendline:** Bollinger Bands 20/2 combined with confirmed swing trendline
   breakout (price crosses line and closes on the appropriate side of the middle
@@ -25,4 +32,5 @@ and correlation gates unchanged; history and existing position rules retained.
 New version stats are separate from historical Quant V2 records.
 
 Read-only startup replay checks up to 96 completed 15m setups with time-aligned
-1h series. It reports setup counts only, not fills, profit, win rate or expectancy.
+1h series. It reports same-bar setup/veto counts only; it does not simulate pending-watch
+state, fills, profit, win rate or expectancy.

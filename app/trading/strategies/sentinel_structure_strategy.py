@@ -12,7 +12,8 @@ from .sentinel_quant_strategy import (
 
 V3_MODULES = ("BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
 ALL_PILOT_MODULES = QUANT_MODULES + V3_MODULES
-VERSION = "STRUCTURE3.0"
+VERSION = "STRUCTURE3.1"
+STRUCTURE_VERSIONS = ("STRUCTURE3.0", VERSION)
 MIN_NET_RR = 1.15
 
 
@@ -145,13 +146,59 @@ def make_plan(candidate,module,b,atr):
                 ts=b[-1].timestamp,target_r=target_r,target_tier=tier,net_rr=rr)
 
 
-def arbitrate(plans):
-    if len({p["side"] for p in plans})>1: return None,"OPPOSING_MODULES"
-    if not plans: return None,"WAIT_SETUP"
-    return max(plans,key=lambda p:(p["score"],p["net_rr"])),"LIMIT_ARMED"
+def best_by_side(plans):
+    # A candidate that did not pass its own fee-aware risk gate is not a vote.
+    valid = [p for p in plans if p.get("side") in ("long", "short")
+             and math.isfinite(p.get("score", float("nan")))
+             and math.isfinite(p.get("net_rr", float("nan")))
+             and p["net_rr"] >= MIN_NET_RR]
+    return {side: max((p for p in valid if p["side"] == side),
+                      key=lambda p: (p["score"], p["net_rr"]), default=None)
+            for side in ("long", "short")}
 
 
-def evaluate(b,h,symbol=""):
+def arbitrate(plans, htf="neutral"):
+    """Independent engines; soft override only with a measurable contextual edge.
+
+    Scores are uncalibrated setup-quality heuristics, not probabilities.
+    Never waive a risk/data/execution gate or use the number of engines as a vote.
+    """
+    best = best_by_side(plans)
+    long, short = best["long"], best["short"]
+    if not long and not short:
+        return None, "WAIT_SETUP"
+    if long is None or short is None:
+        return long or short, "PASS"
+    if htf not in best:
+        return None, "HARD_VETO"
+    preferred, opposing = best[htf], best["short" if htf == "long" else "long"]
+    score_edge = preferred["score"] - opposing["score"]
+    rr_edge = preferred["net_rr"] - opposing["net_rr"]
+    # Both rules require higher setup quality AND no material loss of net RR.
+    # The second accepts a smaller quality edge only with substantially better RR.
+    quality_edge = score_edge >= .06 - 1e-9 and rr_edge >= -.10 - 1e-9
+    reward_edge = score_edge >= .03 - 1e-9 and rr_edge >= .25 - 1e-9
+    if quality_edge or reward_edge:
+        return preferred, "SOFT_VETO"
+    return None, "HARD_VETO"
+
+
+def active_prior_watch(prior, bar):
+    """One-bar veto context for an unfilled opposite setup, never an entry."""
+    if not prior or prior.get("kind") != "limit" or prior.get("ts") != bar.timestamp-TF:
+        return None
+    side=prior.get("side")
+    if side not in ("long","short"):
+        return None
+    # If the new bar breached either original exit level, the old setup is dead.
+    if side=="long" and (bar.low<=prior["sl"] or bar.high>=prior["tp"]):
+        return None
+    if side=="short" and (bar.high>=prior["sl"] or bar.low<=prior["tp"]):
+        return None
+    return dict(prior,veto_watch=True)
+
+
+def evaluate(b,h,symbol="",prior_plan=None):
     d=dict(regime="WARMUP",reason="INSUFFICIENT_DATA",modules={})
     if len(b)<100 or len(h)<25: return d,None
     # 20 fresh bars after session interruptions; never synthesize missing bars.
@@ -172,8 +219,25 @@ def evaluate(b,h,symbol=""):
         plan=make_plan(candidate,module,b,atr)
         d["modules"][module]=candidate["side"].upper() if plan else "RISK_BLOCK"
         if plan: plans.append(plan)
-    selected,reason=arbitrate(plans)
-    d["reason"]=reason
+    # All three engines require a directional rejection/confirmation candle.
+    # A still-unfilled, uninvalidated opposite plan from the immediately prior
+    # candle can challenge a fresh setup as veto context, never as an entry.
+    watch=active_prior_watch(prior_plan,b[-1])
+    if plans and watch and all(p["side"]!=watch["side"] for p in plans):
+        plans.append(watch)
+    selected,veto=arbitrate(plans,htf)
+    if selected and selected.get("veto_watch"):
+        selected=None
+        veto="HARD_VETO"
+    d["veto"]=veto
+    d["veto_candidates"]={
+        side: {"module": p["module"], "score": p["score"], "net_rr": p["net_rr"], "watch": bool(p.get("veto_watch"))}
+        for side,p in best_by_side(plans).items() if p is not None
+    }
+    d["reason"] = {"PASS":"LIMIT_ARMED", "SOFT_VETO":"LIMIT_ARMED_SOFT_VETO",
+                   "HARD_VETO":"HARD_VETO_WAIT_NEXT_BAR"}.get(veto,veto)
+    if selected:
+        selected=dict(selected,veto=veto)
     return d,selected
 
 
@@ -201,7 +265,7 @@ class SentinelStructureStrategy(SentinelQuantStrategy):
         bar=b[-1].timestamp
         if bar!=self.quant_bar:
             self.quant_bar=bar
-            self.quant_diag,p=evaluate(b,h,self.symbol)
+            self.quant_diag,p=evaluate(b,h,self.symbol,prior_plan=self.quant_plan)
             self.quant_plan=None if self._open_position else p
             if self.quant_plan: self.quant_plan["armed_ms"]=now
         if self._open_position: return self._quant_hold(current_price,"MANAGING_STRUCTURE_POSITION")
@@ -217,7 +281,7 @@ class SentinelStructureStrategy(SentinelQuantStrategy):
         self._open_position=p["side"];self._pending_entry=True;self.quant_plan=None
         meta=dict(engine="SENTINEL_QUANT",strategy="SENTINEL_V9",version=self.VERSION,
                   selected_strategy=p["module"],setup_family=p["module"],entry_trigger="CONFIRMED_RETEST",
-                  structure_trigger=p["trigger"],market_regime=self.quant_diag["regime"],setup_score=p["score"],
+                  structure_trigger=p["trigger"],market_regime=self.quant_diag["regime"],setup_score=p["score"],veto=p.get("veto","PASS"),
                   stop_loss=p["sl"],take_profit=p["tp"],tp1_price=p["tp1"],limit_price=p["entry"],
                   rr_ratio=p["target_r"],net_rr=p["net_rr"],tp1_close_pct=.5,tp1_lock_r=.15,
                   target_tier=p["target_tier"],tp2_source="STRUCTURE_R_MULTIPLE",quant=dict(self.quant_diag))
@@ -240,12 +304,14 @@ def replay_setup_counts(candles,hourly,symbol,now_ms):
     """Bounded read-only V3 setups; entry/fills/PnL are deliberately not simulated."""
     from collections import Counter
     b=closed(candles,TF,now_ms);h=closed(hourly,4*TF,now_ms)
-    counts=Counter();reasons=Counter();checked=0
+    counts=Counter();reasons=Counter();vetoes=Counter();checked=0
     for i in range(max(99,len(b)-96),len(b)):
         aligned=[x for x in h if x.timestamp+4*TF<=b[i].timestamp+TF]
         if len(aligned)<25: continue
         d,p=evaluate(b[max(0,i-299):i+1],aligned[-100:],symbol)
         checked+=1
+        if d.get("veto") in ("PASS","SOFT_VETO","HARD_VETO"):
+            vetoes[d["veto"]]+=1
         if p: counts[p["module"]]+=1
         else: reasons[d["reason"]]+=1
-    return f"[V3 SETUP REPLAY READ ONLY] {symbol} | Closed bars={checked} | Setup count={sum(counts.values())} | " + " | ".join(f"{m}={counts[m]}" for m in V3_MODULES) + f" | Wait reasons={dict(reasons)} | Not fills/PnL"
+    return f"[V3 SETUP REPLAY READ ONLY] {symbol} | Closed bars={checked} | Setup count={sum(counts.values())} | " + " | ".join(f"{m}={counts[m]}" for m in V3_MODULES) + f" | Veto PASS={vetoes['PASS']} SOFT={vetoes['SOFT_VETO']} HARD={vetoes['HARD_VETO']} | Wait reasons={dict(reasons)} | Same-bar setups only; pending-watch veto not simulated | Not fills/PnL"

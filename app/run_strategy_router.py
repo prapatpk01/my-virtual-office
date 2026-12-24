@@ -58,7 +58,7 @@ def _build_config() -> dict:
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     logger.warning(
         "[PRODUCTION CONFIG] Sentinel %s | symbols=%s | scan=%ss closed-bars-only | "
-        "BB_TRENDLINE / OB_STRUCTURE_VWAP / FIB_TRENDLINE_PROFILE | TP1=1.5R/50%% TP2=2.0-2.2R | netRR floor=1.15 | "
+        "BB_TRENDLINE / OB_STRUCTURE_VWAP / FIB_TRENDLINE_PROFILE | TP1=1.5R/50%% TP2=2.0-2.2R | netRR floor=1.15 | Adaptive Veto PASS/SOFT/HARD | "
         "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
         SentinelStructureStrategy.VERSION, config["symbols"], config["interval"],
     )
@@ -109,6 +109,7 @@ def _context_from_v9_meta(meta: dict) -> dict:
         "target_tier": meta.get("target_tier"),
         "net_rr": meta.get("net_rr"),
         "quant_version": meta.get("version"),
+        "veto": meta.get("veto"),
     }
 
 
@@ -132,7 +133,7 @@ def _context_lines(ctx: dict) -> list[str]:
         f"🧩 Selected Strategy Module : `{setup}`{module_text}",
         f"🌐 Market Regime : `{regime}`",
         f"⚡ Execution : `{ctx.get('execution_engine') or 'UNKNOWN'}`",
-    ]
+    ] + ([f"🛡 Adaptive Veto : `{ctx['veto']}`"] if ctx.get("veto") else [])
 
 
 def _load_context(sig_state, key: str) -> dict:
@@ -169,6 +170,8 @@ def _persist_context(bot, key: str, ctx: dict, signal=None) -> None:
                     "setup_score": ctx.get("setup_score"),
                     "market_regime": ctx.get("market_regime"),
                     "selected_module_confidence": ctx.get("selected_module_confidence"),
+                    "veto": ctx.get("veto"),
+                    "quant_version": ctx.get("quant_version"),
                 })
                 break
     try:
@@ -200,8 +203,11 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         if meta.get("version") == SentinelStructureStrategy.VERSION:
             statuses = q.get("modules", {})
             logging.getLogger("trading_bot").info(
-                "[SENTINEL V3] [%s] %s | Price=%.6g | Closed=%s | 1H=%s | BB+TL=%s | OB+STRUCT+VWAP=%s | FIB+TL+VP=%s | Selected=%s | %s: %s",
+                "[SENTINEL V3.1] [%s] %s | Price=%.6g | Closed=%s | 1H=%s | BB+TL=%s | OB+STRUCT+VWAP=%s | FIB+TL+VP=%s | Veto=%s | L/S=%s | Selected=%s | %s: %s",
                 kind, symbol, price, closed_at, q.get("regime"), *(statuses.get(m,"-") for m in V3_MODULES),
+                q.get("veto","N/A"), " / ".join(
+                    f"{side.upper()}:{p['module']}{'(WATCH)' if p.get('watch') else ''} Q={p['score']:.2f} RR={p['net_rr']:.2f}"
+                    for side,p in q.get("veto_candidates",{}).items()) or "-",
                 module, signal.type.value.upper(), reason)
         else:
             logging.getLogger("trading_bot").info("[SENTINEL LEGACY] %s %s | %s | %s", symbol, module, kind, reason)

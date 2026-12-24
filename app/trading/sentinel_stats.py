@@ -109,7 +109,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     out["quant_only"] = metrics([r for r in rows if module_name(r) in MODULES[:2]])
     out["quant_v21"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.1"])
     out["quant_v22"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.2"])
-    v3 = [r for r in rows if r.get("quant_version") == "STRUCTURE3.0" and module_name(r) in ACTIVE_MODULES]
+    v3 = [r for r in rows if r.get("quant_version") in ("STRUCTURE3.0", "STRUCTURE3.1") and module_name(r) in ACTIVE_MODULES]
     out["structure_v3"] = metrics(v3)
     out["structure_v3_view"] = {
         **metrics(v3),
@@ -218,8 +218,8 @@ def render_paper_stats(s):
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL STRUCTURE V3.0 — PAPER", f"Account since: {dt(s['since'])}",
-             "Performance: V3 only | Account: full PAPER ledger", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
+    lines = ["📊 SENTINEL STRUCTURE V3.1 — PAPER", f"Account since: {dt(s['since'])}",
+             "Performance: V3 series | Account: full PAPER ledger", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
