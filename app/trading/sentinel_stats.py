@@ -59,7 +59,9 @@ def symbol_name(row):
     return str(row.get("symbol") or "UNKNOWN").split("/")[0].split("-")[0].upper()
 
 
-MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT", "BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
+ACTIVE_MODULES = ("BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
+MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT") + ACTIVE_MODULES
+MODULE_LABELS = dict(zip(ACTIVE_MODULES, ("BB + Trendline", "OB + Structure + VWAP", "Fib + Trendline + VP")))
 
 def module_name(row):
     for value in (row.get("module"), row.get("setup_engine"), (row.get("engine_context") or {}).get("setup_engine")):
@@ -107,7 +109,19 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     out["quant_only"] = metrics([r for r in rows if module_name(r) in MODULES[:2]])
     out["quant_v21"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.1"])
     out["quant_v22"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.2"])
-    out["structure_v3"] = metrics([r for r in rows if r.get("quant_version")=="STRUCTURE3.0"])
+    v3 = [r for r in rows if r.get("quant_version") == "STRUCTURE3.0" and module_name(r) in ACTIVE_MODULES]
+    out["structure_v3"] = metrics(v3)
+    out["structure_v3_view"] = {
+        **metrics(v3),
+        "by_strategy": group(v3, lambda r: str(r.get("strategy") or "UNKNOWN")),
+        "by_module": {**{m: metrics([]) for m in ACTIVE_MODULES}, **group(v3, module_name)},
+        "per_symbol": group(v3, symbol_name),
+        "last5": list(reversed(v3[-5:])),
+        "tp1": sum(r.get("tp1_hit") is True for r in v3),
+        "tp1_unknown": sum(r.get("tp1_hit") is None for r in v3),
+        "exit_counts": {k: sum(exit_kind(r) == k for r in v3)
+                        for k in ("tp2", "target", "sl", "locked_sl", "runner", "adaptive", "quant_time", "reconcile", "other")},
+    }
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
         by_strategy=group(rows, lambda r: str(r.get("strategy") or "UNKNOWN")),
@@ -191,22 +205,27 @@ async def build_paper_snapshot(bot):
 
 def render_paper_stats(s):
     line = "――――――――――――――"
+    perf = s["structure_v3_view"]
     def fmt(v, spec=".2f"):
         return "N/A" if v is None else format(v,spec)
+    def pct(v):
+        return "N/A" if v is None else f"{v:.1f}%"
+    def rfmt(v):
+        return "N/A" if v is None else f"{v:+.2f}R"
     def usd(v, signed=False):
         if v is None:
             return "N/A"
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL STRUCTURE V3.0 — PAPER", f"Stats since: {dt(s['since'])}",
-             "Window: Quant V2 ledger (retained since reset)" if s.get("stats_epoch") else "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
+    lines = ["📊 SENTINEL STRUCTURE V3.0 — PAPER", f"Account since: {dt(s['since'])}",
+             "Performance: V3 only | Account: full PAPER ledger", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
         held = "N/A" if not p["ts"] else f"{max(0,(time.time()-p['ts']/1000)/3600):.1f}h"
         lines += [f"{icon} {p['symbol']} {p['side'].upper()}", f"Strategy: {p['strategy']}",
-                  f"Module: {p['module']}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
+                  f"Module: {MODULE_LABELS.get(p['module'], p['module'])}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
                   f"Size  : {fmt(p['amount'],'.8g')} | PnL : {usd(p['upnl'],True)}",
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
                   f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
@@ -229,48 +248,42 @@ def render_paper_stats(s):
               f"Realized PnL     : {usd(s['realized_pnl'],True)}",
               f"Unrealized PnL   : {usd(s['unrealized_pnl'],True)} (est. net)",
               f"ROI              : {fmt(s['return_pct'],'+.2f')}%",
-              "", "📈 OVERALL — CLOSED ROUND TRIPS", line,
-              f"Trades: {s['trades']} ({s['wins']}W / {s['losses']}L / {s['breakeven']}BE)",
-              f"Win Rate: {fmt(s['win_rate'],'.1f')}%",
-              f"Net PnL: {usd(s['net_pnl'],True)}",
-              f"Total R: {fmt(s['total_r'],'+.2f')}R | Avg R: {fmt(s['avg_r'],'+.2f')}R",
-              f"Avg Win/Loss: {fmt(s['avg_win_r'],'+.2f')}R / {fmt(s['avg_loss_r'],'+.2f')}R",
-              f"Profit Factor: {s['profit_factor'] if isinstance(s['profit_factor'],str) else fmt(s['profit_factor'])} | Streak: {s['streak_label']}",
-              f"TP1 hit: {s['tp1']} (unknown: {s['tp1_unknown']})",
-              f"TP2: {s['exit_counts']['tp2']} | Other target: {s['exit_counts']['target']}",
-              f"SL: {s['exit_counts']['sl']} | Locked SL: {s['exit_counts']['locked_sl']}",
-              f"Runner exits: {s['exit_counts']['runner']} | Reconciles: {s['exit_counts']['reconcile']} | Other: {s['exit_counts']['other']}",
-              f"Adaptive early exits: {s['exit_counts'].get('adaptive', 0)}",
-              f"Quant time exits: {s['exit_counts'].get('quant_time',0)}",
-              f"Signals: {s['signals_fired']} | Pending: {s['pending']}",
-              f"Legacy closes: {s['legacy']} (historical sizing/R may be estimated)",
+              "", "📈 V3 — CLOSED ROUND TRIPS", line,
+              f"Trades: {perf['trades']} ({perf['wins']}W / {perf['losses']}L / {perf['breakeven']}BE)",
+              f"Win Rate: {pct(perf['win_rate'])}",
+              f"Net PnL: {usd(perf['net_pnl'],True)}",
+              f"Total R: {rfmt(perf['total_r'])} | Avg R: {rfmt(perf['avg_r'])}",
+              f"Avg Win/Loss: {rfmt(perf['avg_win_r'])} / {rfmt(perf['avg_loss_r'])}",
+              f"Profit Factor: {perf['profit_factor'] if isinstance(perf['profit_factor'],str) else fmt(perf['profit_factor'])} | Streak: {perf['streak_label']}",
+              f"TP1 hit: {perf['tp1']} (unknown: {perf['tp1_unknown']})",
+              f"TP2: {perf['exit_counts']['tp2']} | Other target: {perf['exit_counts']['target']}",
+              f"SL: {perf['exit_counts']['sl']} | Locked SL: {perf['exit_counts']['locked_sl']}",
+              f"Runner exits: {perf['exit_counts']['runner']} | Reconciles: {perf['exit_counts']['reconcile']} | Other: {perf['exit_counts']['other']}",
+              f"Adaptive early exits: {perf['exit_counts'].get('adaptive', 0)}",
+              f"Time exits: {perf['exit_counts'].get('quant_time',0)}",
+              f"Account signals: {s['signals_fired']} | Pending: {s['pending']}",
               "Account realized includes open partials since stats baseline.",
               ""]
-    v3=s.get("structure_v3",{})
-    lines += ["📊 STRUCTURE V3 ONLY",line,
-              f"Trades: {v3.get('trades',0)} | WR: {fmt(v3.get('win_rate'),'.1f')}% | Net: {usd(v3.get('net_pnl'),True)}", ""]
-    q=s.get("quant_only",{})
-    lines += ["📊 QUANT V2 ONLY (excludes MS1.3 history)",line,
-              f"Trades: {q.get('trades',0)} | WR: {fmt(q.get('win_rate'),'.1f')}% | Net: {usd(q.get('net_pnl'),True)}",
-              f"PF: {q.get('profit_factor','N/A')} | Avg R: {fmt(q.get('avg_r'),'+.2f')}R", ""]
-    q21=s.get("quant_v21",{})
-    lines += ["📊 V2.1 ONLY",line,
-              f"Trades: {q21.get('trades',0)} | WR: {fmt(q21.get('win_rate'),'.1f')}% | Net: {usd(q21.get('net_pnl'),True)}", ""]
-    q22=s.get("quant_v22",{})
-    lines += ["📊 V2.2 ONLY",line,
-              f"Trades: {q22.get('trades',0)} | WR: {fmt(q22.get('win_rate'),'.1f')}% | Net: {usd(q22.get('net_pnl'),True)}", ""]
     for title, key in (("🎯 BY STRATEGY","by_strategy"),("🌐 BY SYMBOL","per_symbol"),("🧩 BY MODULE","by_module")):
         lines += [title,line]
-        for name,d in s[key].items():
-            lines.append(f"{name}: {d['trades']} closes | {fmt(d['win_rate'],'.1f')}% WR | {usd(d['net_pnl'],True)} | {fmt(d['total_r'],'+.2f')}R")
-        if not s[key]:
+        for name,d in perf[key].items():
+            if key == "by_module":
+                lines.append(MODULE_LABELS[name])
+            else:
+                lines.append(name)
+            wr = f"{d['win_rate']:.1f}%" if d['win_rate'] is not None else "N/A"
+            rr = f"{d['total_r']:+.2f}R" if d['total_r'] is not None else "N/A"
+            lines.append(f"{d['trades']} closes | WR {wr} | {usd(d['net_pnl'],True)} | {rr}")
+        if not perf[key]:
             lines.append("None")
         lines.append("")
     lines += ["📝 LAST 5 CLOSES",line]
-    for i,r in enumerate(s["last5"],1):
+    for i,r in enumerate(perf["last5"],1):
         pnl = number(r.get("pnl_usd"),0)
         icon = "✅" if pnl>0 else "❌" if pnl<0 else "➖"
         lines.append(f"{i}. {icon} {symbol_name(r)} {str(r.get('side','')).upper()} {usd(pnl,True)} | {fmt(number(r.get('pnl_r')),'+.2f')}R — {r.get('reason','')}")
+    if not perf["last5"]:
+        lines.append("None")
     lines += ["", f"⏱ Updated: {dt(time.time())}"]
     return "\n".join(lines)
 

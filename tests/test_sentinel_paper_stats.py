@@ -92,6 +92,31 @@ class PaperStatsTest(unittest.TestCase):
         s.record_paper_partial("BTC",110,.5,"S",filled_amount=.1)
         self.assertAlmostEqual(s._paper_positions["BTC||S"]["amount"],old*.5)
 
+
+    def test_v3_render_hides_retired_modules_without_deleting_ledger(self):
+        now = int(time.time()*1000)
+        self.sig._outcomes = [
+            dict(ts=now-2000, symbol="XAU", side="short", module="TREND",
+                 strategy="old", pnl_usd=-10, pnl_r=-1, paper_mode=True),
+            dict(ts=now-1000, symbol="SOL", side="long", module="BB_TRENDLINE",
+                 strategy="SentinelV9(SOL)", quant_version="STRUCTURE3.0",
+                 pnl_usd=3, pnl_r=1.5, paper_mode=True),
+        ]
+        bot = SimpleNamespace(_sig=self.sig, connector=SimpleNamespace(paper=True),
+                              risk=SimpleNamespace(get_positions=lambda: []))
+        snap = asyncio.run(build_paper_snapshot(bot))
+        rendered = render_paper_stats(snap)
+        self.assertEqual(snap["trades"], 2)
+        self.assertEqual(len(self.sig._outcomes), 2)
+        self.assertEqual(snap["structure_v3_view"]["trades"], 1)
+        self.assertIn("Trades: 1 (1W / 0L / 0BE)", rendered)
+        self.assertIn("BB + Trendline", rendered)
+        self.assertIn("OB + Structure + VWAP", rendered)
+        self.assertIn("Fib + Trendline + VP", rendered)
+        for retired in ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND:", "RANGE:",
+                        "BREAKOUT:", "SMC_ICT", "V2.1 ONLY", "V2.2 ONLY", "QUANT V2 ONLY", "XAU"):
+            self.assertNotIn(retired, rendered)
+
     def test_telegram_chunks(self):
         msg="🟢 abc\n"*1500
         chunks=list(telegram_chunks(msg))
