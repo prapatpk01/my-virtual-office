@@ -20,6 +20,7 @@ from trading import signal_state as signal_state_module
 from trading.strategies.sentinel_v9_strategy import SentinelV9Strategy
 from trading.strategies.independent_multi_strategy import IndependentMultiStrategy
 from trading.strategies.sentinel_quant_strategy import SentinelQuantStrategy, QUANT_MODULES
+from trading.strategies.sentinel_structure_strategy import SentinelStructureStrategy, V3_MODULES, ALL_PILOT_MODULES
 
 logger = logging.getLogger("run_strategy_router")
 
@@ -50,23 +51,23 @@ def _build_config() -> dict:
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
     os.environ["CANDLE_TF"] = "15m"
     if config.get("exchange") != "bitget" or not config.get("futures") or not config.get("hedge_mode"):
-        raise RuntimeError("Sentinel Quant requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
+        raise RuntimeError("Sentinel Structure requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
     if not config.get("paper"):
-        raise RuntimeError("Sentinel Quant V2 is PAPER-only; live trading is not enabled")
+        raise RuntimeError("Sentinel Structure V3 is PAPER-only; live trading is not enabled")
     config["max_positions"] = min(2, int(config.get("max_positions", 2)))
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     logger.warning(
-        "[PRODUCTION CONFIG] Sentinel Quant v%s | symbols=%s | scan=%ss closed-bars-only | "
-        "MEAN_REVERSION / VOLATILITY_EXPANSION | TP1=1.5R/50%% TP2=1.8-2.2R | netRR floor=1.30 (both) | ER<=0.40 | compression30%% | retest4 bars | adaptive shock | capped retest LIMIT | 1H regime / 30M VWAP / 15M closed entry | "
+        "[PRODUCTION CONFIG] Sentinel %s | symbols=%s | scan=%ss closed-bars-only | "
+        "BB_TRENDLINE / OB_STRUCTURE_VWAP / FIB_TRENDLINE_PROFILE | TP1=1.5R/50%% TP2=2.0-2.2R | netRR floor=1.15 | "
         "PAPER only | risk 0.5%% equity | margin <=20 | max positions 2 | legacy positions unchanged",
-        SentinelQuantStrategy.VERSION, config["symbols"], config["interval"],
+        SentinelStructureStrategy.VERSION, config["symbols"], config["interval"],
     )
     logger.info("[SENTINEL LOG CONFIG] Market=15M closed candle | Health=5M | Heartbeat=30M | execution=%ds | trade and data events immediate", config["interval"])
     return config
 
 
 def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strategy]:
-    strategies = [SentinelQuantStrategy(symbol) for symbol in symbols]
+    strategies = [SentinelStructureStrategy(symbol) for symbol in symbols]
     if not strategies:
         raise RuntimeError("SENTINEL_SYMBOLS/SIMPLE_PRECISION_SYMBOLS/SYMBOLS is empty")
     return strategies
@@ -82,7 +83,7 @@ def _humanize_strategy_text(text: str) -> str:
     """Hide the legacy lifecycle key from all user-facing Telegram text."""
     return re.sub(
         r"\bSentinelV9\(([^)]+)\)",
-        lambda match: f"SentinelQuant({match.group(1)})",
+        lambda match: f"SentinelStructure({match.group(1)})",
         str(text or ""),
     )
 
@@ -95,7 +96,7 @@ def _context_from_v9_meta(meta: dict) -> dict:
         "entry_engine": str(meta.get("engine") or "INDEPENDENT_MULTI_STRATEGY+ARBITER"),
         "setup_engine": str(meta.get("selected_strategy") or meta.get("setup_family") or a.get("selected_setup") or "UNKNOWN"),
         "setup_family": str(meta.get("setup_family") or "UNKNOWN"),
-        "execution_engine": str(meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
+        "execution_engine": str(meta.get("structure_trigger") or meta.get("entry_trigger") or s.get("trigger") or "UNKNOWN"),
         "setup_score": meta.get("setup_score") if meta.get("setup_score") is not None else a.get("selected_score"),
         "market_regime": str(meta.get("market_regime") or a.get("market_regime") or "UNKNOWN"),
         "selected_module_confidence": next(
@@ -196,13 +197,14 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         bar = getattr(inst,"quant_bar",None)
         closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
-        logging.getLogger("trading_bot").info(
-            "[SCAN SENTINEL %s] [%s] %s | Price=%.6g | Closed=%s | 1H Regime=%s ER=%s ATRpct=%s | 30M VWAP=%s Z=%s | 15M RVOL=%s BBW=%s Ztrigger=%s ATRratio=%s | Module=%s | TP2R=%s Tier=%s NetRR=%s | %s: %s",
-            SentinelQuantStrategy.VERSION, kind, symbol, price, closed_at, q.get("regime","WAIT_DATA"),
-            _fmt_diag(q.get("er")), _fmt_diag(q.get("atr_percentile")), _fmt_diag(q.get("mean")), _fmt_diag(q.get("z")),
-            _fmt_diag(q.get("rvol")), _fmt_diag(q.get("band_width")), _fmt_diag(q.get("z_trigger")), _fmt_diag(q.get("bar_atr")), module,
-            _fmt_diag(meta.get("rr_ratio",plan.get("target_r",q.get("target_r")))), meta.get("target_tier") or plan.get("target_tier") or q.get("target_tier") or "-",
-            _fmt_diag(meta.get("net_rr",q.get("net_rr"))), signal.type.value.upper(), reason)
+        if meta.get("version") == SentinelStructureStrategy.VERSION:
+            statuses = q.get("modules", {})
+            logging.getLogger("trading_bot").info(
+                "[SENTINEL V3] [%s] %s | Price=%.6g | Closed=%s | 1H=%s | BB+TL=%s | OB+STRUCT+VWAP=%s | FIB+TL+VP=%s | Selected=%s | %s: %s",
+                kind, symbol, price, closed_at, q.get("regime"), *(statuses.get(m,"-") for m in V3_MODULES),
+                module, signal.type.value.upper(), reason)
+        else:
+            logging.getLogger("trading_bot").info("[SENTINEL LEGACY] %s %s | %s | %s", symbol, module, kind, reason)
         return
 
     # Independent Multi-Strategy has its own diagnostics. Do not route it
@@ -436,7 +438,7 @@ def _sentinel_record_outcome(self, *args, **kwargs):
     outcome = _ORIGINAL_RECORD_OUTCOME(self, *args, **kwargs)
     if ctx:
         outcome["engine_context"] = dict(ctx)
-        if outcome.get("module") in (None, "UNKNOWN") and ctx.get("setup_engine") in ("TREND","RANGE","BREAKOUT","SMC_ICT",*QUANT_MODULES):
+        if outcome.get("module") in (None, "UNKNOWN") and ctx.get("setup_engine") in ("TREND","RANGE","BREAKOUT","SMC_ICT",*ALL_PILOT_MODULES):
             outcome["module"] = ctx["setup_engine"]
         for field in ("entry_engine", "setup_engine", "execution_engine", "setup_score", "market_regime", "selected_module_confidence"):
             outcome[field] = ctx.get(field)
@@ -508,7 +510,7 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
     if "SentinelV9" in str(strategy or "") or "SentinelV9" in text:
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
-        if module in QUANT_MODULES:
+        if module in ALL_PILOT_MODULES:
             exit_text = ("VWAP fixed target / 12-bar time stop (full close)" if module==QUANT_MODULES[0]
                          else f"TP1 1.5R trim{float(ctx.get('tp1_close_pct') or .30):.0%} / TP2 {float(ctx.get('tp2_r') or 2.5):.2f}R ({ctx.get('target_tier') or 'LEGACY'}) / BE+0.15R / ATR trail / time stop")
             text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 Quant Exit : "+exit_text)
@@ -610,7 +612,7 @@ _ORIGINAL_NOTIFY_BOT_STARTED = TelegramNotifier.notify_bot_started
 
 def _multi_notify_bot_started(self, paper: bool, strategies: list[str], symbols: list[str]):
     display = [
-        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelQuant(\1)", str(name))
+        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelStructure(\1)", str(name))
         for name in strategies
     ]
     return _ORIGINAL_NOTIFY_BOT_STARTED(self, paper, display, symbols)
@@ -657,7 +659,7 @@ async def _sentinel_tick_hard_stop_first(self):
                 trigger_px = pos_info.get("stop_loss") if trigger == "stop_loss" else pos_info.get("take_profit") if trigger == "take_profit" else price
                 trigger_px = float(trigger_px or price)
                 saved = self._sig._paper_positions.get(key) or {}
-                if saved.get("module") in QUANT_MODULES and trigger=="stop_loss":
+                if saved.get("module") in ALL_PILOT_MODULES and trigger=="stop_loss":
                     trigger_px = min(trigger_px,price) if pos_info["side"]=="long" else max(trigger_px,price)
                 side = "sell" if pos_info["side"] == "long" else "buy"
                 pos_side = pos_info["side"] if self._hedge_mode else None
@@ -716,8 +718,8 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.warning(
-    "[PRODUCTION] Sentinel Quant %s active | PAPER-only | statistical regime controller | legacy MS1.3 positions retained",
-    SentinelQuantStrategy.VERSION,
+    "[PRODUCTION] Sentinel %s active | PAPER-only | 3 independent price-action modules | legacy positions retained",
+    SentinelStructureStrategy.VERSION,
 )
 
 

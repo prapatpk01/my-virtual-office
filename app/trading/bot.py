@@ -149,7 +149,7 @@ class TradingBot:
         # [SCAN] lines during the same candle when the bot loop ticks faster.
         self._last_scan_log_bar_ts: dict[str, int] = {}
         self._quant_log_cadence = QuantLogCadence() if strategies and all(
-            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2") for st in strategies
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2", "STRUCTURE3.0") for st in strategies
         ) else None
 
         self._quant_replay_done = set()
@@ -858,10 +858,16 @@ class TradingBot:
                         and candles and mtf_candles.get("1h")):
                     self._quant_replay_done.add(strategy.symbol)
                     try:
-                        from .quant_setup_replay import compare_setups, format_setup_replay
-                        result = await asyncio.to_thread(compare_setups, candles, mtf_candles["1h"],
-                                                         strategy.symbol, int(time.time()*1000))
-                        logger.info("%s", format_setup_replay(strategy.symbol, result))
+                        if getattr(strategy,"VERSION","") == "STRUCTURE3.0":
+                            from .strategies.sentinel_structure_strategy import replay_setup_counts
+                            report = await asyncio.to_thread(replay_setup_counts, candles, mtf_candles["1h"],
+                                                             strategy.symbol, int(time.time()*1000))
+                        else:
+                            from .quant_setup_replay import compare_setups, format_setup_replay
+                            result = await asyncio.to_thread(compare_setups, candles, mtf_candles["1h"],
+                                                             strategy.symbol, int(time.time()*1000))
+                            report = format_setup_replay(strategy.symbol, result)
+                        logger.info("%s", report)
                     except Exception as exc:
                         logger.warning("[QUANT SETUP REPLAY] %s unavailable: %s", strategy.symbol, exc)
 
@@ -1672,6 +1678,7 @@ class TradingBot:
         quant = meta.get("engine") == "SENTINEL_QUANT"
         if quant:
             from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE, min_net_rr, EXPANSION_TRIM, limit_price_valid
+            from .strategies.sentinel_structure_strategy import V3_MODULES, MIN_NET_RR, VERSION as STRUCTURE_VERSION
             from .sentinel_stats import build_paper_snapshot
             from .signal_state import PAPER_TAKER_FEE
             def reject(reason):
@@ -1689,11 +1696,13 @@ class TradingBot:
             fee = max(FEE, PAPER_TAKER_FEE)
             module = meta.get("selected_strategy")
             trim = float(meta.get("tp1_close_pct") or 0)
-            if module not in QUANT_MODULES or (module==QUANT_MODULES[1] and
+            v3 = meta.get("version") == STRUCTURE_VERSION
+            valid_modules = V3_MODULES if v3 else QUANT_MODULES
+            if module not in valid_modules or ((v3 or module==QUANT_MODULES[1]) and
                     (trim!=EXPANSION_TRIM or not meta.get("tp1_price"))):
                 reject("INVALID_QUANT_PLAN"); return
             rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee,trim=trim)
-            if rr < min_net_rr(module):
+            if rr < (MIN_NET_RR if v3 else min_net_rr(module)):
                 reject("NET_RR"); return
             try:
                 snapshot = await build_paper_snapshot(self)
@@ -2070,7 +2079,7 @@ class TradingBot:
                         if quant:
                             q=meta.get("quant") or {}
                             _chart_context=[f"QUANT: {meta.get('selected_strategy')} | REGIME: {q.get('regime')}",
-                                            f"VWAP: {q.get('mean')} | Z: {q.get('z')} | NET RR: {meta.get('net_rr'):.2f}",
+                                            f"VWAP: {q.get('mean')} | NET RR: {meta.get('net_rr'):.2f}",
                                             "15M CLOSED CANDLE / PAPER LIMIT PROXY"]
                         if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY":
                             _chart_context = [

@@ -59,7 +59,7 @@ def symbol_name(row):
     return str(row.get("symbol") or "UNKNOWN").split("/")[0].split("-")[0].upper()
 
 
-MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT")
+MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT", "BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
 
 def module_name(row):
     for value in (row.get("module"), row.get("setup_engine"), (row.get("engine_context") or {}).get("setup_engine")):
@@ -107,6 +107,7 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     out["quant_only"] = metrics([r for r in rows if module_name(r) in MODULES[:2]])
     out["quant_v21"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.1"])
     out["quant_v22"] = metrics([r for r in rows if r.get("quant_version")=="QUANT2.2"])
+    out["structure_v3"] = metrics([r for r in rows if r.get("quant_version")=="STRUCTURE3.0"])
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
         by_strategy=group(rows, lambda r: str(r.get("strategy") or "UNKNOWN")),
@@ -198,7 +199,7 @@ def render_paper_stats(s):
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL QUANT V2.2 — PAPER", f"Stats since: {dt(s['since'])}",
+    lines = ["📊 SENTINEL STRUCTURE V3.0 — PAPER", f"Stats since: {dt(s['since'])}",
              "Window: Quant V2 ledger (retained since reset)" if s.get("stats_epoch") else "Window: retained ledger / last reset", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
@@ -210,7 +211,7 @@ def render_paper_stats(s):
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
                   f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
                   f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
-        if p["module"]=="VOLATILITY_EXPANSION":
+        if p["module"] in ("VOLATILITY_EXPANSION","BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE"):
             trim = number(p.get("tp1_close_pct"),.30)
             risk = p.get("initial_risk")
             tp2_r = abs(p["tp2"]-p["entry"])/risk if risk and p["tp2"] and p["entry"] else None
@@ -245,6 +246,9 @@ def render_paper_stats(s):
               f"Legacy closes: {s['legacy']} (historical sizing/R may be estimated)",
               "Account realized includes open partials since stats baseline.",
               ""]
+    v3=s.get("structure_v3",{})
+    lines += ["📊 STRUCTURE V3 ONLY",line,
+              f"Trades: {v3.get('trades',0)} | WR: {fmt(v3.get('win_rate'),'.1f')}% | Net: {usd(v3.get('net_pnl'),True)}", ""]
     q=s.get("quant_only",{})
     lines += ["📊 QUANT V2 ONLY (excludes MS1.3 history)",line,
               f"Trades: {q.get('trades',0)} | WR: {fmt(q.get('win_rate'),'.1f')}% | Net: {usd(q.get('net_pnl'),True)}",
