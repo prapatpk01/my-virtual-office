@@ -79,6 +79,7 @@ class Position:
     paper_funding_rate: float = 0.0
     funding_cursor: float = 0.0
     funding_total: float = 0.0
+    entry_build: str = ""
     v92_profile: str = ""
     v92_m15_seen: str = ""
     v92_opposing_count: int = 0
@@ -321,7 +322,7 @@ class TradingBot:
                  "funding_usdt":funding,"accounting_version":p.accounting_version if self.paper else "live_provisional","opened_at":p.opened_at,
                  "actual_entry_price":accounting_entry,"initial_risk_usdt":initial_risk,
                  "r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,"amd_cycle_id":p.amd_cycle_id,
-                 "quality_score":p.quality_score,"v92_profile":p.v92_profile,"position_id":self._position_id(p),
+                 "quality_score":p.quality_score,"entry_build":p.entry_build,"v92_profile":p.v92_profile,"position_id":self._position_id(p),
                  "entry_health_score":int(p.entry_health_score),"mae_price":float(p.mae_price),
                  "mfe_price":float(p.mfe_price),"mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
                  "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
@@ -379,7 +380,7 @@ class TradingBot:
                  "funding_usdt":funding,"accounting_version":p.accounting_version if self.paper else "live_provisional","opened_at":p.opened_at,
                  "actual_entry_price":accounting_entry,"initial_risk_usdt":initial_risk,
                  "fee_data_complete":p.fee_data_complete,"r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,
-                 "position_id":self._position_id(p),"v92_profile":p.v92_profile,"entry_health_score":int(p.entry_health_score),
+                 "position_id":self._position_id(p),"entry_build":p.entry_build,"v92_profile":p.v92_profile,"entry_health_score":int(p.entry_health_score),
                  "mae_price":float(p.mae_price),"mfe_price":float(p.mfe_price),
                  "mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
                  "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
@@ -535,7 +536,7 @@ class TradingBot:
         if not payload:
             if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V9.2 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
             return None
-        payload["symbol"]=self.symbol; result=self.execution_callback("OPEN_"+direction,payload) if self.execution_callback else None
+        payload["symbol"]=self.symbol; payload["entry_build"]=getattr(self,"entry_build",""); result=self.execution_callback("OPEN_"+direction,payload) if self.execution_callback else None
         actual_size=payload["size"]
         if isinstance(result,dict):actual_size=float(result.get("_filled_coins") or actual_size)
         entry_fee_ccy=str(result.get("_entry_fee_ccy","") or "").upper() if isinstance(result,dict) else ""
@@ -565,7 +566,7 @@ class TradingBot:
                                fees_paid_usdt=entry_fee_usdt,fee_data_complete=fee_data_complete,
                                actual_entry_price=actual_entry_price,initial_risk_usdt=initial_risk_usdt,
                                accounting_version=accounting_version,paper_fee_rate=paper_fee,paper_slippage=paper_slip,
-                               v92_profile=str(payload.get("v92_profile") or ""),
+                               entry_build=str(payload.get("entry_build") or ""),v92_profile=str(payload.get("v92_profile") or ""),
                                paper_funding_rate=paper_funding,funding_cursor=time.time())
         self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"
         return {"event":"OPEN",**payload,"position_id":self._position_id(self.position),

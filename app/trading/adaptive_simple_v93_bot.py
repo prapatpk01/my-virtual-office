@@ -45,7 +45,7 @@ class SimpleV93Bot(TradingBot):
               cooldown_remaining=self.cooldown_remaining,blocked_amd_cycle_id=self.blocked_amd_cycle_id,
               recent_outcomes=self.recent_outcomes[-3:],symbol_pause_until=self.symbol_pause_until,
               simple_last=self.simple_last,simple_pending=self.simple_pending,simple_context=self.simple_context,
-              simple_gap=self.simple_gap)),f,allow_nan=False)
+              simple_gap=self.simple_gap,smc_last=getattr(self,"smc_last",None),hybrid_build_seen=getattr(self,"hybrid_build_seen",None))),f,allow_nan=False)
             f.flush();os.fsync(f.fileno())
         os.replace(tmp,self.state_file)
     def check_price(self,price,i=None):
@@ -86,14 +86,14 @@ class SimpleV93Bot(TradingBot):
         sg=1 if plan['side']=='LONG' else -1;qty=min(plan['size'],self.risk_usdt/(plan['estimated_max_risk']/plan['size']))
         entry=plan['entry'];fill=entry*(1+sg*SLIP);fee=fill*qty*FEE;netrisk=plan['estimated_max_risk']*qty/plan['size']
         payload=dict(symbol=self.symbol,direction=plan['side'],entry=entry,sl=plan['sl'],tp=plan['tp'],tp1=plan['tp'],tp2=plan['tp'],
-                     style=STYLE,strategy=profile_for(self.symbol)['name'],trigger='4H EMA20/50 | M15 EMA9/21 pullback+BOS | profile RVOL',
+                     style=STYLE,entry_build=getattr(self,"entry_build",""),strategy=profile_for(self.symbol)['name'],trigger='4H EMA20/50 | M15 EMA9/21 pullback+BOS | profile RVOL',
                      size=qty,risk_usdt=netrisk,net_risk_usdt=netrisk,net_rr=plan['net_rr'],v93_profile=profile_for(self.symbol)['name'],
                      tss_bias='LONG' if d['bias_4h']==1 else 'SHORT',rvol=d['rvol'],atr_1h=d['atr_1h'],
                      sl_pct=100*abs(entry-plan['sl'])/entry,paper_event_ts=t,fee_data_complete=True)
         if self.execution_callback:self.execution_callback('OPEN_'+plan['side'],payload)
         self.position=Position(direction=plan['side'],entry=entry,sl=plan['sl'],initial_sl=plan['sl'],tp=plan['tp'],tp1=plan['tp'],tp2=plan['tp'],
             size=qty,initial_size=qty,strategy=profile_for(self.symbol)['name'],trigger=payload['trigger'],opened_at=t,style=STYLE,
-            tss_bias=payload['tss_bias'],structure='M15_PULLBACK_BOS',entry_fee_usdt=fee,entry_fee_remaining_usdt=fee,fees_paid_usdt=fee,
+            entry_build=payload['entry_build'],tss_bias=payload['tss_bias'],structure='M15_PULLBACK_BOS',entry_fee_usdt=fee,entry_fee_remaining_usdt=fee,fees_paid_usdt=fee,
             fee_data_complete=True,actual_entry_price=fill,initial_risk_usdt=netrisk,accounting_version='paper_v9',
             paper_fee_rate=FEE,paper_slippage=SLIP,paper_funding_rate=self.simple_funding_rate,funding_cursor=t)
         self.counts['entries']+=1
