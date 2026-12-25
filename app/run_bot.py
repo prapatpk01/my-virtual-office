@@ -344,19 +344,21 @@ def _install_fx_sleep_entry_gate(bot, config: dict) -> None:
     original_can_open = risk.can_open
 
     def _session_aware_can_open(symbol: str, strategy: str = ""):
+        if config.get("fx_sleep_commodities_only") and str(symbol).split("/")[0].upper() in ("BTC","SOL"):
+            return original_can_open(symbol, strategy=strategy)
         status = _fx_entry_session_status(config)
         if not status["entry_allowed"]:
             nxt = status.get("next_transition")
             resume_text = nxt.strftime("%Y-%m-%d %H:%M %Z") if nxt else "unknown"
             return False, (
-                f"SLEEP MODE: {status['reason']} — no new positions for any symbol; "
+                f"SLEEP MODE: {status['reason']} — no new positions for {'commodities' if config.get('fx_sleep_commodities_only') else 'any symbol'}; "
                 f"next entry window {resume_text}"
             )
         return original_can_open(symbol, strategy=strategy)
 
     risk.can_open = _session_aware_can_open
     risk._fx_sleep_gate_installed = True
-    logger.info("FX-week Sleep Mode entry gate installed for ALL symbols")
+    logger.info("FX-week Sleep Mode entry gate installed for %s","commodities only; BTC/SOL 24/7" if config.get("fx_sleep_commodities_only") else "ALL symbols")
     if not config.get("sentinel_display_version"):
         logger.info("TrendConfirm diagnostic metadata enabled: 1H/15M/5M context will be present on HOLD signals")
 
@@ -371,16 +373,17 @@ async def _fx_sleep_monitor(config: dict):
             now_ny = status["now_ny"]
             nxt = status.get("next_transition")
             next_text = nxt.strftime("%Y-%m-%d %H:%M %Z") if nxt else "n/a"
+            scope="commodities (BTC/SOL 24/7)" if config.get("fx_sleep_commodities_only") else "ALL symbols"
             if status["sleep"]:
                 logger.warning(
-                    "🌙 SLEEP MODE | ALL symbols: NEW positions BLOCKED | "
+                    f"🌙 SLEEP MODE | {scope}: NEW positions BLOCKED | "
                     "open positions still managed normally | reason=%s | "
                     "NY=%s | entries resume=%s",
                     status["reason"], now_ny.strftime("%Y-%m-%d %H:%M %Z"), next_text,
                 )
             else:
                 logger.info(
-                    "🟢 ACTIVE MODE | ALL symbols: new entries ALLOWED | "
+                    f"🟢 ACTIVE MODE | {scope}: new entries ALLOWED | "
                     "reason=%s | NY=%s | next sleep=%s",
                     status["reason"], now_ny.strftime("%Y-%m-%d %H:%M %Z"), next_text,
                 )

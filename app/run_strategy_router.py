@@ -21,6 +21,9 @@ from trading.strategies.sentinel_v9_strategy import SentinelV9Strategy
 from trading.strategies.independent_multi_strategy import IndependentMultiStrategy
 from trading.strategies.sentinel_quant_strategy import SentinelQuantStrategy, QUANT_MODULES
 from trading.strategies.sentinel_structure_strategy import SentinelStructureStrategy, V3_MODULES, ALL_PILOT_MODULES
+from trading.strategies.sentinel_v6_runtime import SentinelV6PaperStrategy
+from trading import sentinel_v6_config as v6cfg
+ALL_PILOT_MODULES = (*ALL_PILOT_MODULES, v6cfg.MODULE)
 
 logger = logging.getLogger("run_strategy_router")
 
@@ -47,29 +50,30 @@ def _build_config() -> dict:
     legacy_symbols = _env_symbols("SIMPLE_PRECISION_SYMBOLS", config.get("symbols") or [])
     config["symbols"] = _env_symbols("SENTINEL_SYMBOLS", legacy_symbols)
     config["strategy_mode"] = "simple_precision"
-    config["sentinel_display_version"] = SentinelStructureStrategy.VERSION
+    config["sentinel_display_version"] = SentinelV6PaperStrategy.VERSION
+    config["fx_sleep_commodities_only"] = True
     config["candle_tf"] = "15m"
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
     os.environ["CANDLE_TF"] = "15m"
     if config.get("exchange") != "bitget" or not config.get("futures") or not config.get("hedge_mode"):
         raise RuntimeError("Sentinel Structure requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
     if not config.get("paper"):
-        raise RuntimeError("Sentinel Structure V3 is PAPER-only; live trading is not enabled")
+        raise RuntimeError("Sentinel V6 is PAPER-only; live trading is not enabled")
     config["max_positions"] = min(2, int(config.get("max_positions", 2)))
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     from trading.sentinel_log_format import label, symbol_short
-    banner = label(SentinelStructureStrategy.VERSION)
+    banner = label(SentinelV6PaperStrategy.VERSION)
     logger.info("[%s | CONFIG] PAPER | Symbols=%s | Entry=15M closed | Context=1H",
                 banner, ", ".join(symbol_short(sym) for sym in config["symbols"]))
-    logger.info("[%s | ENGINES] BB/TL + OB/Structure/VWAP + FIB/TL/VP | Adaptive Veto P/S/H | staged confirmation 2 bars | pending 3 bars", banner)
-    logger.info("[%s | RISK] TP1=1.5R/50%% | TP2=2.0-2.2R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
+    logger.info("[%s | ENGINE] EMA9/21 + H1 HH/HL or LH/LL | M15 staged pullback (4 bars), rejection, micro BOS | ADX14>=20 OR RVOL>=1.15 | 90s entry window", banner)
+    logger.info("[%s | RISK] TP1=1.22R/50%% | TP2=1.80R/50%% | BE+0.15R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
                 banner, config["max_positions"], config["leverage"])
     logger.info("[%s | CADENCE] Scan=15M | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
     return config
 
 
 def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strategy]:
-    strategies = [SentinelStructureStrategy(symbol) for symbol in symbols]
+    strategies = [SentinelV6PaperStrategy(symbol) for symbol in symbols]
     if not strategies:
         raise RuntimeError("SENTINEL_SYMBOLS/SIMPLE_PRECISION_SYMBOLS/SYMBOLS is empty")
     return strategies
@@ -108,6 +112,7 @@ def _context_from_v9_meta(meta: dict) -> dict:
         "tp2_r": meta.get("tp2_r_dynamic") or meta.get("rr_ratio"),
         "tp2_source": meta.get("tp2_source") or "FALLBACK_2R",
         "tp1_close_pct": meta.get("tp1_close_pct"),
+        "tp1_r": meta.get("tp1_r"),
         "target_tier": meta.get("target_tier"),
         "net_rr": meta.get("net_rr"),
         "quant_version": meta.get("version"),
@@ -202,10 +207,10 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         bar = getattr(inst,"quant_bar",None)
         closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
-        if meta.get("version") == SentinelStructureStrategy.VERSION:
+        if meta.get("version") in (SentinelStructureStrategy.VERSION, v6cfg.VERSION):
             from trading.sentinel_log_format import scan
             logging.getLogger("trading_bot").info("%s", scan(
-                SentinelStructureStrategy.VERSION, symbol, price, closed_at, kind,
+                meta.get("version"), symbol, price, closed_at, kind,
                 signal.type.value.upper(), reason, q, module))
         else:
             logging.getLogger("trading_bot").info("[SENTINEL LEGACY] %s %s | %s | %s", symbol, module, kind, reason)
@@ -514,6 +519,11 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
     if "SentinelV9" in str(strategy or "") or "SentinelV9" in text:
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
+        if module == v6cfg.MODULE:
+            exit_text = "V6 EMA9/21 + Structure | TP1 1.22R trim50% / TP2 1.80R trim50% | BE+0.15R | fixed TP2 (no trail)"
+            text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 V6 Exit : "+exit_text)
+            if ctx: text += "\n" + "\n".join(_context_lines(ctx))
+            return _humanize_strategy_text(text).replace("SentinelStructure(", "SentinelV6(")
         if module in ALL_PILOT_MODULES:
             exit_text = ("VWAP fixed target / 12-bar time stop (full close)" if module==QUANT_MODULES[0]
                          else f"TP1 1.5R trim{float(ctx.get('tp1_close_pct') or .30):.0%} / TP2 {float(ctx.get('tp2_r') or 2.5):.2f}R ({ctx.get('target_tier') or 'LEGACY'}) / BE+0.15R / ATR trail / time stop")
@@ -547,6 +557,8 @@ def _sentinel_notify(self, text: str):
             ctx = _V9_ENTRY_CONTEXT.get(f"{sym_m.group(1)}||{strat_m.group(1)}") or {}
             if ctx:
                 text += "\n" + "\n".join(_context_lines(ctx))
+                if ctx.get("quant_version")==v6cfg.VERSION:
+                    text=text.replace("SentinelV9(", "SentinelV6(")
     return _ORIGINAL_NOTIFY(self, _humanize_strategy_text(text))
 
 
@@ -570,9 +582,10 @@ def _sentinel_notify_trade_closed(self, symbol: str, outcome: dict, stats: dict)
     if outcome.get("paper_mode") is not True and fill.get("net_pnl") is not None:
         pnl_usd = float(fill.get("net_pnl") or 0.0)
     sign = "+" if pnl_usd >= 0 else "-"
+    display=strategy.replace("SentinelV9(","SentinelV6(") if outcome.get("quant_version")==v6cfg.VERSION or ctx.get("quant_version")==v6cfg.VERSION else _humanize_strategy_text(strategy)
     lines = [
         f"{result_emoji} *{label}*",
-        f"`{symbol}` {side} · `{_humanize_strategy_text(strategy)}`",
+        f"`{symbol}` {side} · `{display}`",
         f"Entry `{entry:,.4f}` → Exit `{exit_px:,.4f}`",
         f"💵 Net P&L `{sign}${abs(pnl_usd):,.4f}` | `{pnl_r:+.2f}R`",
     ]
@@ -616,7 +629,7 @@ _ORIGINAL_NOTIFY_BOT_STARTED = TelegramNotifier.notify_bot_started
 
 def _multi_notify_bot_started(self, paper: bool, strategies: list[str], symbols: list[str]):
     display = [
-        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelStructure(\1)", str(name))
+        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelV6(\1)", str(name))
         for name in strategies
     ]
     return _ORIGINAL_NOTIFY_BOT_STARTED(self, paper, display, symbols)
@@ -663,6 +676,18 @@ async def _sentinel_tick_hard_stop_first(self):
                 trigger_px = pos_info.get("stop_loss") if trigger == "stop_loss" else pos_info.get("take_profit") if trigger == "take_profit" else price
                 trigger_px = float(trigger_px or price)
                 saved = self._sig._paper_positions.get(key) or {}
+                if saved.get("module")==v6cfg.MODULE and trigger=="take_profit" and not saved.get("tp1_hit"):
+                    # On a jump through both targets, book the first half at its
+                    # configured TP1 before closing the remaining half at TP2.
+                    inst=self._resolve_strategy_inst(strategy_name)
+                    update=inst.tick_open_position(price,key) if inst else None
+                    if update and update.action=="partial_tp":
+                        await self._handle_pos_update(pos_info,update,price,inst)
+                        pos_info=next((p for p in self.risk.get_positions() if p.get("symbol")==sym and p.get("strategy")==strategy_name),None)
+                        if pos_info is None:continue
+                        saved=self._sig._paper_positions.get(key) or {}
+                        if not saved.get("tp1_hit"):
+                            logger.warning("[SENTINEL V6] TP1 proxy incomplete; protecting remaining position at TP2")
                 if saved.get("module") in ALL_PILOT_MODULES and trigger=="stop_loss":
                     trigger_px = min(trigger_px,price) if pos_info["side"]=="long" else max(trigger_px,price)
                 side = "sell" if pos_info["side"] == "long" else "buy"
@@ -722,8 +747,8 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.info(
-    "[SENTINEL V%s | BOOT] Structure engine | PAPER only | existing positions preserved",
-    SentinelStructureStrategy.VERSION.removeprefix("STRUCTURE"),
+    "[SENTINEL V%s | BOOT] Adaptive Trend Pullback | PAPER only | existing positions preserved",
+    SentinelV6PaperStrategy.VERSION.removeprefix("STRUCTURE"),
 )
 
 

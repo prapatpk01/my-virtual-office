@@ -4,7 +4,8 @@ import logging
 import math
 import os
 import tempfile
-from .sentinel_log_format import MODULE_SHORT, symbol_short
+from .sentinel_log_format import MODULE_SHORT, symbol_short, label
+from . import sentinel_v6_config as v6cfg
 
 logger=logging.getLogger('trading_bot')
 
@@ -25,6 +26,32 @@ def watch_payload(q,reason):
         if (q.get('modules') or {}).get(module)=='WATCH' and w.get('alertable'): rows.append(dict(w,module=module))
     return dict(status='MODULE WATCH',rows=rows,plan=None) if rows else None
 
+
+def v6_watch_payload(q,reason):
+    if reason not in ("WATCH_MICRO_BOS","WATCH_QUALITY","WAIT_LIMIT_TOUCH","ENTRY_GAP"):
+        return None
+    p=q.get("preview_plan")
+    if not p or p.get("net_rr",0)<v6cfg.MIN_NET_RR or q.get('regime') not in ('LONG','SHORT'):
+        return None
+    return dict(status="SETUP WATCH",rows=[dict(module=v6cfg.MODULE,side=q.get('side') or p['side'],missing=[reason],
+                net_rr=p['net_rr'],values={k:q.get(k) for k in ('zone_low','zone_high','micro_level')})],plan=p,version=v6cfg.VERSION)
+
+def _fmt(value,precision=".4g"):
+    try:
+        n=float(value)
+        return format(n,precision) if math.isfinite(n) else "N/A"
+    except (TypeError,ValueError):return "N/A"
+
+def v6_caption(symbol,price,q,payload):
+    r=payload['rows'][0];p=payload['plan']
+    return "\n".join([f'👀 SENTINEL V6.0 — PAPER {payload["status"]}',f'{symbol_short(symbol)} {r["side"].upper()} | Price {_fmt(price)}',
+        f'H1 {q.get("structure","N/A")} EMA9/21 {_fmt(q.get("ema9_1h"))}/{_fmt(q.get("ema21_1h"))}',
+        f'ADX1H {_fmt(q.get("adx"),".1f")} OR RVOL15M {_fmt(q.get("rvol"),".2f")}',
+        f'M15 EMA zone {_fmt(q.get("zone_low"))}–{_fmt(q.get("zone_high"))}',
+        'Wait: '+', '.join(r['missing']).replace('_',' '),
+        f'Indicative (not an order): Entry {_fmt(p["entry"])} SL {_fmt(p["sl"])}',
+        f'TP1 {_fmt(p["tp1"])} (1.22R / 50%) | TP2 {_fmt(p["tp"])} (1.80R / 50%)',
+        f'Net RR {_fmt(p["net_rr"],".2f")} | No order placed.'])[:1000]
 
 def caption(symbol,price,q,payload):
     status=payload['status']; rows=payload['rows']; plan=payload.get('plan')
@@ -59,11 +86,15 @@ def render_watch(candles,symbol,q,payload):
             for k in ('BBmid','BBupper','BBlower','TL'): line(k,v.get(k),'#60a5fa')
         elif r['module']=='OB_STRUCTURE_VWAP':
             for k in ('OBnear','OBfar','VWAP'): line(k,v.get(k),'#c084fc')
+        elif r['module']==v6cfg.MODULE:
+            for k in ('zone_low','zone_high','micro_level'):line(k,v.get(k),'#38bdf8')
         else:
             for k in ('TL','POC','VAH','VAL'): line(k,v.get(k),'#38bdf8')
     fd,path=tempfile.mkstemp(prefix='sentinel_watch_',suffix='.png');os.close(fd)
     try:
         kwargs=dict(type='candle',volume=True,style=mpf.make_mpf_style(base_mpf_style='nightclouds',rc={'font.family':'DejaVu Sans','figure.titleweight':'bold'}),figsize=(11,6),title=f'{symbol_short(symbol)} | 15M CLOSED | {payload["status"]}',returnfig=True)
+        if payload.get('version')==v6cfg.VERSION:
+            kwargs['mav']=(9,21)
         if levels: kwargs['hlines']=dict(hlines=levels,colors=colors,linestyle='--',linewidths=.8)
         fig,axes=mpf.plot(df,**kwargs)
         if labels: axes[0].text(.01,.98,'  |  '.join(labels),transform=axes[0].transAxes,va='top',fontsize=6,color='white',wrap=True)
@@ -77,9 +108,10 @@ def render_watch(candles,symbol,q,payload):
 
 def notify_watch(bot,strategy,signal,price):
     if not getattr(bot.connector,'paper',False) or not bot.telegram or not getattr(bot.telegram,'_enabled',False): return
-    if getattr(strategy,'VERSION','')!='STRUCTURE3.2' or getattr(strategy,'_open_position',None): return
+    version=getattr(strategy,'VERSION','')
+    if version not in ('STRUCTURE3.2',v6cfg.VERSION) or getattr(strategy,'_open_position',None): return
     q=(signal.metadata or {}).get('quant') or {}; reason=(signal.metadata or {}).get('hold_reason')
-    p=watch_payload(q,reason)
+    p=v6_watch_payload(q,reason) if version==v6cfg.VERSION else watch_payload(q,reason)
     if not p: return
     bar=getattr(strategy,'quant_bar',None)
     if bar is None: return
@@ -87,12 +119,12 @@ def notify_watch(bot,strategy,signal,price):
     last=getattr(strategy,'_sentinel_last_watch',None)
     # One consolidated alert per symbol/bar, unchanged conditions no more than
     # once every 3 bars. A confirmed entry does not wait for a WATCH alert.
-    if last and (bar==last[0] or (p['status']=='MODULE WATCH' and bar-last[0]<3*900000) or (last[1]==sig and bar-last[0]<3*900000)): return
+    if last and (bar==last[0] or (p['status'] in ('MODULE WATCH','SETUP WATCH') and bar-last[0]<3*900000) or (last[1]==sig and bar-last[0]<3*900000)): return
     strategy._sentinel_last_watch=(bar,sig)
-    text=caption(strategy.symbol,price,q,p)
+    text=v6_caption(strategy.symbol,price,q,p) if version==v6cfg.VERSION else caption(strategy.symbol,price,q,p)
     try: chart=render_watch(getattr(strategy,'_latest_15m',[]),strategy.symbol,q,p)
     except Exception as exc:
-        logger.warning('[SENTINEL V3.2 | WATCH] chart fallback %s: %s',strategy.symbol,exc);chart=None
+        logger.warning('[%s | WATCH] chart fallback %s: %s',label(version),strategy.symbol,exc);chart=None
     if chart: bot.telegram.notify_photo(chart,text)
     else: bot.telegram.notify(text)
-    logger.info('[SENTINEL V3.2 | WATCH] %s | %s | %s',symbol_short(strategy.symbol),p['status'],', '.join(MODULE_SHORT.get(r['module'],r['module'])+' '+r['side'].upper() for r in p['rows']))
+    logger.info('[%s | WATCH] %s | %s | %s',label(version),symbol_short(strategy.symbol),p['status'],', '.join(MODULE_SHORT.get(r['module'],r['module'])+' '+r['side'].upper() for r in p['rows']))

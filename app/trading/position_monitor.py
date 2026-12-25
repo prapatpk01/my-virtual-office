@@ -204,7 +204,7 @@ class PositionMonitor:
             return {"price": round(d, 8), "pct": round(d / mark * 100, 4)}
         if getattr(strategy_inst,"quant_module",None):
             q=getattr(strategy_inst,"quant_health",{})
-            model=getattr(strategy_inst,"VERSION","QUANT2.0") if getattr(strategy_inst,"quant_module",None) in ("BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE") else "QUANT2.0"
+            model=getattr(strategy_inst,"VERSION","QUANT2.0") if getattr(strategy_inst,"quant_module",None) in ("BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE","EMA_STRUCTURE_PULLBACK") else "QUANT2.0"
             health=q if q and 0<=now*1000-q.get("bar_close",0)<=960_000 else {"model":model,"label":"UNKNOWN","score":"N/A","decision":"WAIT_DATA"}
         elif hasattr(strategy_inst, "adaptive_position_update"):
             snapshot = getattr(strategy_inst, "_adaptive_health", {})
