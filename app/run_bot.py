@@ -1,4 +1,4 @@
-"""Adaptive SMC MTF V8.3 runner.
+"""Adaptive SMC MTF V9.2 runner.
 
 Closed-candle decision pipeline:
   1H  Trend direction
@@ -30,16 +30,16 @@ import ccxt
 from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
-from trading import aegis
+from trading import aegis, adaptive_v92 as v92
 
-BUILD_ID = "adaptive-smc-v9.1-aegis"
+BUILD_ID = "adaptive-smc-v9.2-aegis"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     stream=sys.stdout,
     force=True,
 )
-logger = logging.getLogger("adaptive_smc_v8")
+logger = logging.getLogger("adaptive_smc_v9_2")
 
 
 def env_bool(key: str, default: bool = False) -> bool:
@@ -129,9 +129,12 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     style = str(payload.get("style", "LEGACY"))
 
     if order_type.startswith("OPEN_"):
+        profile = v92.by_name(payload.get("v92_profile"))
+        tp1_r, tp2_r = (profile.tp1_r, profile.tp2_r) if profile else (TP1_R, TP2_R)
+        lock_text = "cost-aware BE lock" if profile and profile.cost_lock else f"BE+{BE_LOCK_R:g}R"
         return "\n".join([
-            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V8 {direction} — {symbol}",
-            f"Mode: {mode} | Entry TF: M5 CLOSED",
+            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE SMC V9.2 {direction} — {symbol}",
+            f"Mode: {mode} | Entry TF: M5 CLOSED | {profile.name if profile else 'legacy'}",
             f"1H Trend: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
             f"M15 Structure: {payload.get('structure','-')}",
             f"M5 AMD: {payload.get('amd_phase','-')}",
@@ -140,8 +143,8 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
             "",
             f"Entry: {float(payload.get('entry',0)):,.4f}",
             f"SL: {float(payload.get('sl',0)):,.4f} ({float(payload.get('sl_pct',0)):.2f}%)",
-            f"TP1: {float(payload.get('tp1',0)):,.4f} (Gross {TP1_R:g}R · close 50% · SL→BE+{BE_LOCK_R:g}R)",
-            f"TP2: {float(payload.get('tp2',0)):,.4f} (Gross {TP2_R:g}R · close remaining)",
+            f"TP1: {float(payload.get('tp1',0)):,.4f} (Gross {tp1_r:g}R · close 50% · SL→{lock_text})",
+            f"TP2: {float(payload.get('tp2',0)):,.4f} (Gross {tp2_r:g}R · close remaining)",
             "Runner after TP1: M15/M5 invalidation can exit early",
             f"Size: {float(payload.get('size',0)):,.6g} | Risk: ${float(payload.get('risk_usdt',0)):.2f}",
         ])
@@ -358,6 +361,7 @@ def _performance_report(rows, heading):
         "Gross PF: {} · Gross Expectancy: {:+.3f}R · Gross PnL: ${:+.2f}".format(_format_pf(m["profit_factor"]), m["expectancy_r"], m["gross_pnl"]),
         net_line]
 def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_at: float, paper_account: dict | None = None) -> str:
+    profile=v92.active_profile()
     closed = [t for t in trades if t.get("event") == "CLOSE"]
     partials = [t for t in trades if t.get("event") == "PARTIAL"]
     rows=sorted(_trade_analytics(trades),key=lambda row:float(row["close"].get("timestamp",0)))
@@ -370,15 +374,16 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     started = datetime.fromtimestamp(stats_started_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     lines = [
-        "📊 Adaptive SMC MTF V9.1 · AEGIS · Accounting Stats", "",
+        "📊 Adaptive SMC MTF V9.2 · AEGIS · Accounting Stats", "",
         f"Mode: {'PAPER' if paper else 'LIVE'}",
         "Pipeline: 1H Trend → M15 Structure → M5 AMD + Momentum + IFVG/BOS/Pullback",
         "Signals: CLOSED candles only · M5 entry cadence",
         "1H: WMA10/20 + RSI14/SMARSI14 (LONG: WMA10>WMA20, close>WMA10, RSI>SMARSI | SHORT: WMA10<WMA20, close<WMA10, RSI<SMARSI)",
         "M15: HH/HL · LH/LL · BOS/CHOCH",
-        "M5: Accumulation → liquidity sweep → Distribution",
-        "M5: inverted FVG + fresh retest/rejection + Micro BOS + Pullback",
-        f"Risk: TP1 {TP1_R:g}R 50% → BE+{BE_LOCK_R:g}R · TP2 {TP2_R:g}R closes remaining",
+        f"Profile: {profile.name} · cost-aware PAPER",
+        f"M5: sweep/MSS + zone rejection; fresh={profile.fresh_trigger} | AMD veto={profile.amd_guard}",
+        f"Net RR ≥{profile.min_net_rr:g} | No-Chase {profile.chase_atr or 'not gated'} ATR",
+        f"Risk: TP1 {profile.tp1_r:g}R 50% → cost-aware lock · TP2 {profile.tp2_r:g}R",
         "Early runner exit: M15 CHOCH or opposite M5 distribution after TP1",
         f"Stats since: {started}", "",
         f"OPEN POSITIONS ({sum(int(bot.position_open) for bot in bots.values())})",
@@ -401,7 +406,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         used_margin+=actual_entry*p.size/max(float(getattr(bot,"leverage",20)),1)
         unallocated_fees+=float(getattr(p,"entry_fee_remaining_usdt",0) or 0)
         lines += [
-            f"{'🟢' if p.direction == 'LONG' else '🔴'} {symbol.split('/')[0]} {p.style} {p.direction}",
+            f"{'🟢' if p.direction == 'LONG' else '🔴'} {symbol.split('/')[0]} {p.v92_profile or ('LEGACY ' + p.style)} {p.direction}",
             f"Entry : {p.entry:,.4f}",
             f"Now   : {current:,.4f}",
             f"PnL   : ${pnl:+.2f}",
@@ -441,11 +446,18 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
             "Exchange available balance: N/A", "",
         ]
 
+    current_rows=[r for r in eligible if r.get("close",{}).get("v92_profile")]
+    current_metrics=_performance_metrics(current_rows)
+    current_wins=sum(float(r["pnl"])>0 for r in current_rows)
+    lines += ["V9.2 CLOSED ROUND TRIPS", "――――――――――――――――",
+              f"Trades: {len(current_rows)} | Net wins: {current_wins}/{len(current_rows)}",
+              f"Net PnL: ${sum(float(r['pnl']) for r in current_rows):+.2f}",
+              f"Net PF: {_format_pf(current_metrics['net_profit_factor'])}" if current_metrics["net_trades"] else "Net PF: N/A",""]
     lines += [
         "EXPOSURE", "――――――――――――――――",
         f"Margin Target : ${count * margin:.2f}",
         f"Floating PnL  : ${floating:+.2f}", "",
-        "OVERALL", "――――――――――――――――",
+        "OVERALL (includes legacy)", "――――――――――――――――",
         f"Trades   : {len(eligible)} ({len(wins)}W / {len(losses)}L / {breakeven}BE)",
         f"Pending/Unverified LIVE: {len(rows)-len(eligible)}",
         f"Win rate : {wr:.0f}%",
@@ -537,7 +549,7 @@ def chart(candles, payload: dict, path: str) -> bool:
     axis.grid(alpha=0.2)
     volume_axis.grid(alpha=0.15)
     axis.set_title(
-        f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V8.3')} | "
+        f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V9.2')} | "
         f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
     fig.tight_layout()
@@ -957,11 +969,11 @@ def bitget_readonly_account_diagnostic() -> None:
 
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
-    if not paper and not env_bool("BITGET_LIVE_ARMED", False):
-        raise RuntimeError("LIVE EXECUTION LOCKED: set BITGET_LIVE_ARMED=true only after verifying the Bitget account and API key")
+    if not paper:raise RuntimeError("Adaptive V9.2 is PAPER-only; LIVE disabled")
+    profile=v92.active_profile()
     bitget_readonly_account_diagnostic()
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
-    aegis_mode = aegis.effective_mode(requested_aegis, paper)  # LIVE always shadow/off
+    aegis_mode = "paper_active"  # entry blocking remains active; exit policy is profile-specific
     aegis_status = {}
     bls_snapshot, macro_snapshot = aegis.official_snapshot()
     aegis_sources = {"BLS": "SNAPSHOT FALLBACK (through Mar 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Mar 2027)", "NEWS": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
@@ -1010,11 +1022,11 @@ async def main() -> None:
     symbols = [s.strip() for s in os.getenv(
         "SYMBOLS", "XAU/USDT:USDT,SOL/USDT:USDT,XAG/USDT:USDT,XRP/USDT:USDT,HYPE/USDT:USDT,BTC/USDT:USDT"
     ).split(",") if s.strip()]
-    leverage = int(os.getenv("LEVERAGE", "20"))
-    margin = float(os.getenv("ADAPTIVE_MARGIN_USDT", "20"))
+    leverage = min(20, int(os.getenv("LEVERAGE", "20")))
+    margin = min(20.,float(os.getenv("ADAPTIVE_MARGIN_USDT", "20")))
     interval = max(10, int(os.getenv("INTERVAL_SECONDS", "30")))
-    max_positions = int(os.getenv("MAX_POSITIONS", "2"))
-    risk_usdt = float(os.getenv("MOM_RISK_USDT", "5.0"))
+    max_positions = min(2,int(os.getenv("MAX_POSITIONS", "2")))
+    risk_usdt = min(5.,float(os.getenv("MOM_RISK_USDT", "5.0")))
     token = first_env("TELEGRAM_BOT_TOKEN", "TELEGRAM_TOKEN", "TG_BOT_TOKEN")
     chat_id = first_env("TELEGRAM_CHAT_ID", "TG_CHAT_ID", "CHAT_ID")
     telegram_enabled = bool(token and chat_id)
@@ -1214,7 +1226,7 @@ async def main() -> None:
         pid=event.get("position_id")
         event_id=f"{pid}:{event.get('event')}:{event.get('reason','')}" if pid else uuid.uuid4().hex
         if any(item.get("event_id")==event_id for item in trades): return
-        trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":time.time(),"version":"adaptive-smc-v9.0-accounting"})
+        trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":time.time(),"version":BUILD_ID if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"})
         save_json(ledger_path, trades[-2000:])
         if paper and event.get("event") in {"PARTIAL", "CLOSE"}:
             paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
@@ -1355,7 +1367,7 @@ async def main() -> None:
                     if chunk:
                         queue.put_nowait({"kind": "text", "text": chunk})
                 elif command in {"/aegis", "/risk", "/guardian"}:
-                    lines = [f"🛡 AEGIS PROTOCOL | {aegis_mode.upper()} | CLOSED M5 ONLY"]
+                    lines = [f"🛡 AEGIS PROTOCOL | entry ACTIVE, new exit active={profile.aegis_exit} | CLOSED M5 ONLY"]
                     lines += [f"{name}: {status}" for name,status in aegis_sources.items()]
                     lines += [f"{symbol.split('/')[0]}: {value.status()}" + (" | STALE" if value.start and time.time()-value.start>=600 else "") for symbol,value in aegis_status.items()]
                     if not aegis_status: lines.append("Waiting for closed M5 data")
@@ -1449,7 +1461,7 @@ async def main() -> None:
                     save_json(stats_meta_path, {"started_at": stats_started_at})
                     queue.put_nowait({
                         "kind": "text",
-                        "text": "♻️ Adaptive SMC V8 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
+                        "text": "♻️ Adaptive SMC V9.2 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
                     })
         except Exception as error:
             logger.warning("Telegram polling: %s", error)
@@ -1558,19 +1570,22 @@ async def main() -> None:
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info(
-        "Adaptive SMC V9.1 AEGIS | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
+        "Adaptive SMC V9.2 AEGIS | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
         BUILD_ID, "PAPER" if paper else "LIVE", interval,
         "CONFIGURED" if telegram_enabled else "DISABLED",
     )
 
+    logger.info("[V9.2 PROFILE] %s | NetRR>=%.2f | chase=%.2fATR | AMD=%s fresh=%s | TP1=%.2fR TP2=%.2fR | AEGIS exit=%s | pre-TP exit=%s/%s | cooldown=%dm | max positions=%d",
+                profile.name,profile.min_net_rr,profile.chase_atr,profile.amd_guard,profile.fresh_trigger,
+                profile.tp1_r,profile.tp2_r,profile.aegis_exit,profile.early_exit,profile.time_stop,profile.cooldown_min,max_positions)
     if telegram_enabled:
         queue.put_nowait({"kind": "text", "text": (
-            f"🤖 Adaptive SMC MTF V9.1 — AEGIS started\nMode: {'PAPER' if paper else 'LIVE'}\n"
-            "Pipeline: 1H Trend → M15 Market Structure → M5 AMD + Momentum + IFVG/BOS/Pullback\n"
+            f"🤖 Adaptive SMC MTF V9.2 — AEGIS started\nMode: {'PAPER' if paper else 'LIVE'}\n"
+            f"Profile: {profile.name} | 1H trend / M15 structure / M5 sweep-MSS + zone rejection\n"
             "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
-            f"AEGIS: {aegis_mode.upper()} | CLOSED M5 | /aegis /calendar /aegisstats\n"
-            "No 1M data or entry checks. 1H sets direction; M15 validates structure; M5 confirms AMD and momentum and times entry.\n"
-            f"TP1 {TP1_R:g}R close 50% → BE+{BE_LOCK_R:g}R | TP2 {TP2_R:g}R closes remaining\n"
+            f"AEGIS: entry active; new-position shock exit {profile.aegis_exit} | CLOSED M5\n"
+            f"Net RR ≥{profile.min_net_rr:g} | Chase max {profile.chase_atr or 'N/A'} ATR | Cooldown {profile.cooldown_min}m\n"
+            f"TP1 {profile.tp1_r:g}R close 50% → cost-aware lock | TP2 {profile.tp2_r:g}R\n"
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
             "R:R: Gross validates SL/TP structure; Net R includes actual exchange fees when fill data is complete.\n"
@@ -1702,7 +1717,8 @@ async def main() -> None:
                             logger.info("[AEGIS][%s] %s | mode=%s | event=%s | %s",
                                 symbol, "EXIT_CANDIDATE" if should_exit else "ENTRY_BLOCK",
                                 aegis_mode, ", ".join(e.title for e in events) or "-", shock.status())
-                        if should_exit and aegis_mode == "paper_active" and paper:
+                        position_profile=v92.by_name(getattr(bot.position,"v92_profile","")) if bot.position else None
+                        if should_exit and aegis_mode == "paper_active" and paper and (position_profile is None or position_profile.aegis_exit):
                             pos = bot.position
                             exit_event = bot.aegis_exit(live_price)
                             if exit_event:
@@ -1723,6 +1739,17 @@ async def main() -> None:
 
                     closed_15m = await get_closed_cached(symbol, "15m", 140, 15 * 60)
                     closed_1h = await get_closed_cached(symbol, "1h", 90, 60 * 60)
+                    # Freshness: compare completed MTF candles to same M5 boundary.
+                    try:
+                        base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
+                        current=time.time()
+                        end15=aegis.epoch(timestamp(closed_15m[-1]))+900
+                        end1h=aegis.epoch(timestamp(closed_1h[-1]))+3600
+                        fresh=(0<=current-base_close<300 and 0<=base_close-end15<900 and 0<=base_close-end1h<3600)
+                    except (ValueError,TypeError,IndexError):fresh=False
+                    if not fresh:
+                        log_status(symbol,"[%s] WAIT V92 STALE_MTF",symbol)
+                        continue
                     indicators = compute(closed_5m, closed_15m, closed_1h)
                     if indicators:
                         latest_indicators[symbol] = indicators
@@ -1764,10 +1791,14 @@ async def main() -> None:
                                     trend = indicators.get("trend") or {}
                                     # Match the alert's quality gate to the bot's adaptive entry gate.
                                     quality_score = float(quality.get("score", 0) or 0)
-                                    quality_required = float(bot._required_quality())
+                                    quality_required = max(float(bot._required_quality()),profile.quality_min)
                                     if quality_score < quality_required:
                                         blockers = [b for b in blockers if not str(b).startswith("QUALITY_")]
                                         blockers.append(f"QUALITY_{quality_score:.0f}<{quality_required:.0f}")
+                                    if indicators.get("long_signal") or indicators.get("short_signal"):
+                                        _,why=v92.entry_plan(indicators,live_price,profile,quality_required,
+                                            fee=float(os.getenv("PAPER_FEE_RATE","0.0006")),slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001")))
+                                        if why!="PASS" and why not in blockers:blockers.append("V92_"+why)
                                     signal_payload = {
                                         "symbol": symbol, "direction": bias,
                                         "signal_label": f"{symbol.split('/')[0]} {bias} SETUP WATCH (PAPER)",
@@ -1807,7 +1838,7 @@ async def main() -> None:
 
                     if not bot.position_open:
                         base = symbol.split("/")[0].upper()
-                        if base in {"XAU", "XAG"} and not fx_open(now_utc):
+                        if base in {"XAU", "XAG","CL","WTI","BRENT"} and not fx_open(now_utc):
                             log_status(symbol, "[%s] SLEEP_MODE FX closed", symbol)
                             continue
                         if symbol in blocked_external:
@@ -1816,6 +1847,32 @@ async def main() -> None:
                         if sum(int(item.position_open) for item in bots.values()) >= max_positions:
                             log_status(symbol, "[%s] WAIT max positions", symbol)
                             continue
+                        # PAPER portfolio includes existing/legacy positions.
+                        cash=float(paper_account.get("starting_balance",1000.))+float(paper_account.get("realized_pnl",0.))
+                        equity=cash;used_margin=0.
+                        for ss,bb in bots.items():
+                            pp=bb.position
+                            if not pp:continue
+                            mark=float(prices.get(ss,pp.entry));sg=1 if pp.direction=="LONG" else -1
+                            equity+=sg*(mark-(pp.actual_entry_price or pp.entry))*pp.size-pp.entry_fee_remaining_usdt-mark*pp.size*pp.paper_fee_rate
+                            used_margin+=pp.entry*pp.size/max(1,leverage)
+                        peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
+                        if peak>float(paper_account.get("v92_peak_equity",0.)):
+                            paper_account["v92_peak_equity"]=peak;save_json(paper_account_path,paper_account)
+                        day=int(time.time()//86400)*86400
+                        daily=sum(float(row["pnl"]) for row in _trade_analytics(trades) if float(row["close"].get("timestamp",0))>=day)
+                        daybase=cash-daily
+                        if daybase<=0 or daily<=-.02*daybase or equity<=.98*daybase or equity<=.85*peak:
+                            log_status(symbol,"[%s] WAIT V92 PORTFOLIO_LOSS_GUARD",symbol);continue
+                        direction="LONG" if indicators.get("long_signal") else "SHORT" if indicators.get("short_signal") else None
+                        if profile.correlated and direction and base in {"BTC","SOL"} and any(
+                            b.position and ss.split("/")[0] in {"BTC","SOL"} and b.position.direction==direction
+                            for ss,b in bots.items()):
+                            log_status(symbol,"[%s] WAIT V92 CORRELATED_CRYPTO",symbol);continue
+                        bot.v92_risk_budget=min(risk_usdt,max(0.,min(cash,equity))*.005)
+                        bot.v92_margin_budget=min(margin,max(0.,min(cash,equity)-used_margin)*.95)
+                        if bot.v92_risk_budget<=0 or bot.v92_margin_budget<=0:
+                            log_status(symbol,"[%s] WAIT V92 NO_AVAILABLE_EQUITY",symbol);continue
 
                     if not bot.position_open and aegis_block and (indicators.get("long_signal") or indicators.get("short_signal")):
                         aegis_counts["would_block"] += 1
@@ -1853,7 +1910,7 @@ async def main() -> None:
                     if telegram_enabled:
                         queue.put_nowait({
                             "kind": "text",
-                            "text": f"❌ Adaptive SMC V8 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
+                            "text": f"❌ Adaptive SMC V9.2 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
                         })
 
             try:
@@ -1873,7 +1930,7 @@ async def main() -> None:
         except asyncio.CancelledError:
             pass
         if telegram_enabled:
-            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive SMC MTF V8 stopped"})
+            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive SMC MTF V9.2 stopped"})
             try:
                 await asyncio.wait_for(queue.join(), timeout=5)
             except asyncio.TimeoutError:

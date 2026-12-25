@@ -361,7 +361,7 @@ def _entry_zone_5m(candles,direction,ifvg):
     if len(c)<35:return {"valid":False,"reason":"WARMUP"}
     _,atr=_atr(candles); zones=[]
     if ifvg.get("valid"):
-        zones.append({"type":"IFVG","low":float(ifvg["zone_low"]),"high":float(ifvg["zone_high"]),"index":int(ifvg.get("fvg_index",0))})
+        zones.append({"type":"IFVG","low":float(ifvg["zone_low"]),"high":float(ifvg["zone_high"]),"index":int(ifvg.get("fvg_index",0)),"valid_from":int(ifvg.get("invert_index",ifvg.get("fvg_index",0)))})
     # Find the latest unmitigated three-candle FVG.
     for i in range(max(2,len(c)-24),len(c)-2):
         if direction=="LONG" and l[i]>h[i-2]:
@@ -379,11 +379,11 @@ def _entry_zone_5m(candles,direction,ifvg):
         if direction=="LONG" and c[i]>o[i]:
             candidates=[j for j in range(max(0,i-5),i) if c[j]<o[j]]
             if candidates:
-                j=candidates[-1]; zones.append({"type":"OB","low":l[j],"high":o[j],"index":j})
+                j=candidates[-1]; zones.append({"type":"OB","low":l[j],"high":o[j],"index":j,"valid_from":i})
         if direction=="SHORT" and c[i]<o[i]:
             candidates=[j for j in range(max(0,i-5),i) if c[j]>o[j]]
             if candidates:
-                j=candidates[-1]; zones.append({"type":"OB","low":o[j],"high":h[j],"index":j})
+                j=candidates[-1]; zones.append({"type":"OB","low":o[j],"high":h[j],"index":j,"valid_from":i})
     for z in sorted(zones,key=lambda x:x["index"],reverse=True):
         if z["index"]>=len(c)-1:continue
         low,high=float(z["low"]),float(z["high"]); tol=0.12*atr
@@ -394,8 +394,12 @@ def _entry_zone_5m(candles,direction,ifvg):
             touched=h[-1]>=low-tol and l[-1]<=high
             rejected=c[-1]<low and c[-1]<o[-1]
         if touched and rejected:
+            # V9.2 metadata only; V9.1 signal decisions are unchanged.
+            valid_from=int(z.get("valid_from",z["index"]))
+            prior=range(valid_from+1,len(c)-1)
+            invalid=any(c[j]<low for j in prior) if direction=="LONG" else any(c[j]>high for j in prior)
             return {"valid":True,"type":z["type"],"zone_low":low,"zone_high":high,
-                    "index":z["index"],"age":len(c)-1-z["index"],"retest":True,"rejection":True}
+                    "index":z["index"],"age":len(c)-1-z["index"],"retest":True,"rejection":True,"v92_fresh":not invalid,"v92_age":len(c)-1-valid_from}
     return {"valid":False,"reason":"NO_FRESH_ZONE_REJECTION","zones_found":len(zones)}
 
 
@@ -502,7 +506,7 @@ def compute(c5m,c15m=None,c1h=None):
     trigger=(f"1H WMA10/20+RSI/SMARSI {trend['bias']} → M15 {structure.get('state')} → "
              f"M5 SWEEP/MSS+DISPLACEMENT → {chosen.get('type','ZONE')} RETEST+REJECTION → "
              f"QUALITY={quality.get('score',0):.0f} {d}") if d!="NONE" else ""
-    return {"schema":ENGINE_SCHEMA,"timeframe":"5M_SMC_ICT_ENTRY_V10","open":o5[-1],"high":h5[-1],"low":l5[-1],
+    return {"schema":ENGINE_SCHEMA,"v92_m15_ts":_ts(c15m[-1]),"v92_micro_long":c5[-1]>max(h5[-3:-1]),"v92_micro_short":c5[-1]<min(l5[-3:-1]),"v92_event_long":_ts(c5m[int(sweep_l.get("index",mss_l.get("index",len(c5)-1)))]),"v92_event_short":_ts(c5m[int(sweep_s.get("index",mss_s.get("index",len(c5)-1)))]),"timeframe":"5M_SMC_ICT_ENTRY_V10","open":o5[-1],"high":h5[-1],"low":l5[-1],
             "close":c5[-1],"volume":v5[-1],"atr5":a5,"m15_close":c15[-1],"m15_ema20":e15[-1],
             "entry_cross":{"long_cross":False,"short_cross":False,"reason":"SMC_ICT"},
             "entry_ema8":0.0,"entry_ema13":0.0,"m15_context":context15,

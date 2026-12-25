@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import time
+from . import adaptive_v92 as v92
 
 TP1_R = float(os.getenv("SMC_TP1_R", "1.22"))
 TP2_R = float(os.getenv("SMC_TP2_R", "1.68"))
@@ -78,6 +79,9 @@ class Position:
     paper_funding_rate: float = 0.0
     funding_cursor: float = 0.0
     funding_total: float = 0.0
+    v92_profile: str = ""
+    v92_m15_seen: str = ""
+    v92_opposing_count: int = 0
 
 
 class TradingBot:
@@ -92,6 +96,8 @@ class TradingBot:
         self.state_file = state_file
         self.execution_callback = execution_callback
         self.risk_usdt = float(risk_usdt)
+        self.v92_risk_budget = min(self.risk_usdt,5.0)
+        self.v92_margin_budget = min(self.margin_usdt,20.0)
         self.position: Optional[Position] = None
         self.cooldown_remaining = 0
         self.blocked_amd_cycle_id = ""
@@ -107,7 +113,7 @@ class TradingBot:
         try:
             runner = sys.modules.get("run_bot") or sys.modules.get("__main__")
             if runner is not None and hasattr(runner, "logger"):
-                runner.logger = logging.getLogger("adaptive_smc_v8_0")
+                runner.logger = logging.getLogger("adaptive_smc_v9_2")
             if runner is not None and hasattr(runner, "BUILD_ID"):
                 pass  # runner owns build identity
         except Exception:
@@ -130,7 +136,7 @@ class TradingBot:
             self.recent_outcomes = [str(x) for x in raw.get("recent_outcomes", [])][-3:]
             self.symbol_pause_until = float(raw.get("symbol_pause_until", 0.0) or 0.0)
         except Exception as exc:
-            logging.getLogger("adaptive_smc_v8_0").warning("state load failed: %s", exc)
+            logging.getLogger("adaptive_smc_v9_2").warning("state load failed: %s", exc)
             self.position = None; self.cooldown_remaining = 0; self.blocked_amd_cycle_id = ""
             self.recent_outcomes = []; self.symbol_pause_until = 0.0
 
@@ -158,14 +164,14 @@ class TradingBot:
 
     def _debug(self, i: Dict, reason: str) -> str:
         s=self.symbol.split("/")[0]
-        if reason=="COOLDOWN": return f"SMC V8.3 · {s} · COOLDOWN {self.cooldown_remaining}x5M · WAIT"
-        if reason=="REARM": return f"SMC V8.3 · {s} · WAIT NEW AMD CYCLE"
-        if reason=="PAUSE": return f"SMC V8.3 · {s} · 3-LOSS PAUSE · WAIT"
+        if reason=="COOLDOWN": return f"SMC V9.2 · {s} · COOLDOWN {self.cooldown_remaining}x5M · WAIT"
+        if reason=="REARM": return f"SMC V9.2 · {s} · WAIT NEW AMD CYCLE"
+        if reason=="PAUSE": return f"SMC V9.2 · {s} · 3-LOSS PAUSE · WAIT"
         tss=str(i.get("tss_bias","NEUTRAL")); st=str(i.get("structure","UNKNOWN")); amd=str(i.get("amd_phase","WAIT"))
         ml=i.get("micro_long") or {}; ms=i.get("micro_short") or {}; ql=i.get("quality_long") or {}; qs=i.get("quality_short") or {}
         blockers=i.get("blockers_long") if tss=="LONG" else i.get("blockers_short") if tss=="SHORT" else (i.get("blockers_long") or [])
         gate="PASS" if not blockers else "BLOCK "+"/".join(str(x) for x in blockers[:3])
-        return (f"SMC V8.3 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
+        return (f"SMC V9.2 · {s} · 1H={tss} · M15={st}+AMD={amd} · 5M ENTRY · "
                 f"Q L={float(ql.get('score',0)):.0f}/S={float(qs.get('score',0)):.0f} · "
                 f"PB L={int(bool(ml.get('entry_ready')))}/S={int(bool(ms.get('entry_ready')))} · {gate} · WAIT")
 
@@ -175,6 +181,27 @@ class TradingBot:
         required=self._required_quality()
         if q < required:
             self.counts["quality"] += 1; self.last_signal=f"WAIT QUALITY {q:.0f} < {required:.0f}"; return None
+        p=v92.active_profile()
+        if self.paper and p.name!="v91_baseline":
+            fee=float(os.getenv("PAPER_FEE_RATE","0.0006")); slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
+            if not all(math.isfinite(x) for x in (fee,slip)) or not (0<=fee<=.01 and 0<=slip<=.01):
+                self.last_signal="WAIT V92 INVALID_COST_MODEL";return None
+            plan,why=v92.entry_plan(i,float(live_price or i.get("close",0.)),p,required,
+                risk_budget=self.v92_risk_budget,margin=self.v92_margin_budget,leverage=min(20,self.leverage),
+                fee=fee,slip=slip,min_sl_pct=MIN_SL_PCT,max_sl_pct=MAX_SL_PCT)
+            if not plan:
+                self.last_signal=f"WAIT V92 {why}";return None
+            qd=quality_data or {}
+            return {**plan,"tp":plan["tp2"],"style":"SMC_MTF_V2","strategy":"adaptive_smc_mtf_v9_2",
+                    "trigger":trigger+" | V9.2 "+p.name,"v92_profile":p.name,
+                    "tss_bias":str(i.get("tss_bias","")),"tss_score":float(i.get("tss_score",0)),
+                    "structure":str(i.get("structure","")),"structure_bias":str(i.get("structure_bias","")),
+                    "amd_phase":str(i.get("amd_phase","")),"amd_cycle_id":str(i.get("v92_event_long" if direction=="LONG" else "v92_event_short","") or ""),
+                    "ifvg_low":float(i.get("ifvg_low",0)),"ifvg_high":float(i.get("ifvg_high",0)),
+                    "manipulation_low":float(i.get("manipulation_low",0)),"manipulation_high":float(i.get("manipulation_high",0)),
+                    "atr5":float(i.get("atr5",0)),"quality_required":max(required,p.quality_min),"quality_parts":qd.get("parts",{}),
+                    "rsi5":float(qd.get("rsi5",50)),"macd_hist":float(qd.get("macd_hist",0)),"adx5":float(qd.get("adx",0)),
+                    "kdj_k":float(qd.get("kdj_k",50)),"kdj_j":float(qd.get("kdj_j",50))}
         entry=float(live_price or i.get("close",0.0)); raw_sl=float(i.get("sl",0.0) or 0.0)
         if entry<=0 or raw_sl<=0:return None
         if direction=="LONG":
@@ -294,12 +321,16 @@ class TradingBot:
                  "funding_usdt":funding,"accounting_version":p.accounting_version if self.paper else "live_provisional","opened_at":p.opened_at,
                  "actual_entry_price":accounting_entry,"initial_risk_usdt":initial_risk,
                  "r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,"amd_cycle_id":p.amd_cycle_id,
-                 "quality_score":p.quality_score,"position_id":self._position_id(p),
+                 "quality_score":p.quality_score,"v92_profile":p.v92_profile,"position_id":self._position_id(p),
                  "entry_health_score":int(p.entry_health_score),"mae_price":float(p.mae_price),
                  "mfe_price":float(p.mfe_price),"mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
                  "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
         total_trade_pnl=p.realized_pnl+net_pnl
         self._record_outcome(total_trade_pnl)
+        profile=v92.by_name(p.v92_profile)
+        if profile:
+            self.symbol_pause_until=max(self.symbol_pause_until,time.time()+profile.cooldown_min*60)
+            if p.amd_cycle_id:self.blocked_amd_cycle_id=p.amd_cycle_id
         if reason in {"SL","LOCKED_SL"}:
             self.cooldown_remaining=COOLDOWN_BARS
             if p.amd_cycle_id:self.blocked_amd_cycle_id=p.amd_cycle_id
@@ -348,7 +379,7 @@ class TradingBot:
                  "funding_usdt":funding,"accounting_version":p.accounting_version if self.paper else "live_provisional","opened_at":p.opened_at,
                  "actual_entry_price":accounting_entry,"initial_risk_usdt":initial_risk,
                  "fee_data_complete":p.fee_data_complete,"r_multiple":net_r,"net_r_multiple":net_r,"gross_r_multiple":gross_r,
-                 "position_id":self._position_id(p),"entry_health_score":int(p.entry_health_score),
+                 "position_id":self._position_id(p),"v92_profile":p.v92_profile,"entry_health_score":int(p.entry_health_score),
                  "mae_price":float(p.mae_price),"mfe_price":float(p.mfe_price),
                  "mae_r":float(p.mae_price/risk_distance) if risk_distance else 0.0,
                  "mfe_r":float(p.mfe_price/risk_distance) if risk_distance else 0.0}
@@ -358,7 +389,7 @@ class TradingBot:
         p=self.position
         if not p or not p.sl_algo_id or not self.execution_callback:return
         try:self.execution_callback("AMEND_SL",{"symbol":self.symbol,"direction":p.direction,"sl_algo_id":p.sl_algo_id,"new_sl":float(new_sl)})
-        except Exception as exc:logging.getLogger("adaptive_smc_v8_0").warning("[%s] exchange SL amend failed %.4f: %s",self.symbol,new_sl,exc)
+        except Exception as exc:logging.getLogger("adaptive_smc_v9_2").warning("[%s] exchange SL amend failed %.4f: %s",self.symbol,new_sl,exc)
 
     def check_price(self,price:float,i:Optional[Dict]=None):
         p=self.position
@@ -367,13 +398,20 @@ class TradingBot:
         if (p.direction=="LONG" and price<=p.sl) or (p.direction=="SHORT" and price>=p.sl):
             return self._close(price,"LOCKED_SL" if p.be_moved else "SL")
         if not p.tp1_hit and ((p.direction=="LONG" and price>=p.tp1) or (p.direction=="SHORT" and price<=p.tp1)):
-            qty=min(p.initial_size*.50,p.size); event=self._partial(price,qty,"TP1",TP1_R); p.size=max(0.0,p.size-float(event.get("size",qty)))
+            profile=v92.by_name(p.v92_profile)
+            qty=min(p.initial_size*.50,p.size); event=self._partial(price,qty,"TP1",profile.tp1_r if profile else TP1_R); p.size=max(0.0,p.size-float(event.get("size",qty)))
             if event.get("already_flat") or p.size<=1e-12:
                 self._record_outcome(p.realized_pnl); self.position=None; self.save_state(); event["event"]="CLOSE"; event["reason"]="TP1_EXCHANGE_FULL"; return event
             p.tp1_hit=True; p.runner_active=True; risk=abs(p.entry-p.initial_sl)
             strong=bool((i or {}).get("runner_momentum_long" if p.direction=="LONG" else "runner_momentum_short"))
             trail=float((i or {}).get("runner_trail_long" if p.direction=="LONG" else "runner_trail_short",0) or 0)
-            if strong:
+            if profile and profile.cost_lock:
+                lock=v92.runner_lock(p.entry,p.initial_sl,p.direction,p.paper_fee_rate,p.paper_slippage,BE_LOCK_R)
+                if p.direction=="LONG":p.sl=max(p.sl,min(lock,price))
+                else:p.sl=min(p.sl,max(lock,price))
+            elif profile:
+                lock=BE_LOCK_R*risk;p.sl=p.entry+lock if p.direction=="LONG" else p.entry-lock
+            elif strong:
                 # Give the runner room while guaranteeing the whole trade cannot
                 # turn into a meaningful loss after banking 50% at 1R.
                 floor=p.entry-STRONG_RUNNER_FLOOR_R*risk if p.direction=="LONG" else p.entry+STRONG_RUNNER_FLOOR_R*risk
@@ -389,6 +427,9 @@ class TradingBot:
     def aegis_exit(self, price: float):
         """Experimental PAPER-only close via the existing accounting pipeline."""
         if not self.paper or not self.position:
+            return None
+        profile = v92.by_name(self.position.v92_profile)
+        if profile and not profile.aegis_exit:
             return None
         event = self._close(price, "AEGIS_M5_SHOCK")
         self.symbol_pause_until = max(self.symbol_pause_until, time.time()+900)
@@ -463,6 +504,12 @@ class TradingBot:
         if self.position:
             event=self.check_price(live_price,i)
             if event:return event
+            p=self.position;profile=v92.by_name(p.v92_profile)
+            if profile and not p.tp1_hit:
+                why,stamp,count=v92.early_decision(profile,p.direction,p.entry,p.initial_sl,p.opened_at,p.mfe_price,time.time(),i,live_price,p.v92_m15_seen,p.v92_opposing_count)
+                if (stamp,count)!=(p.v92_m15_seen,p.v92_opposing_count):
+                    p.v92_m15_seen=stamp or "";p.v92_opposing_count=count;self.save_state()
+                if why:return self._close(live_price,why)
             event=self._manage_runner(i,live_price)
             if event:return event
             p=self.position
@@ -477,7 +524,8 @@ class TradingBot:
             self.cooldown_remaining-=1; self.counts["cooldown"]+=1; self.save_state(); self.last_signal=self._debug(i,"COOLDOWN"); return None
         direction="LONG" if i.get("long_signal") else "SHORT" if i.get("short_signal") else "NONE"
         if direction=="NONE":self.counts["wait"]+=1; self.last_signal=self._debug(i,"WAIT"); return None
-        cycle=str(i.get("amd_cycle_id","") or "")
+        selected=v92.active_profile()
+        cycle=str(i.get("v92_event_long" if direction=="LONG" else "v92_event_short","") if self.paper and selected.name!="v91_baseline" else i.get("amd_cycle_id","") or "")
         if cycle and cycle==self.blocked_amd_cycle_id:
             self.counts["rearm"]+=1; self.last_signal=self._debug(i,"REARM"); return None
         if cycle and self.blocked_amd_cycle_id and cycle!=self.blocked_amd_cycle_id:
@@ -485,7 +533,7 @@ class TradingBot:
         trigger=str(i.get("trigger") or "1H → M15 STRUCTURE+AMD → 5M MOMENTUM → IFVG → BOS → PULLBACK")
         payload=self._build(i,direction,trigger,live_price)
         if not payload:
-            if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V8.3 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
+            if not self.last_signal.startswith("WAIT"):self.last_signal=f"SMC V9.2 · {self.symbol.split('/')[0]} · WAIT RISK BUILD"
             return None
         payload["symbol"]=self.symbol; result=self.execution_callback("OPEN_"+direction,payload) if self.execution_callback else None
         actual_size=payload["size"]
@@ -506,7 +554,7 @@ class TradingBot:
             actual_entry_price=payload["entry"]*(1+paper_slip if direction=="LONG" else 1-paper_slip)
             entry_fee_usdt=actual_entry_price*actual_size*paper_fee
             fee_data_complete=True
-        initial_risk_usdt=abs(actual_entry_price-float(payload["sl"]))*max(actual_size,1e-12)
+        initial_risk_usdt=(float(payload["net_risk_usdt"]) if payload.get("v92_profile") else abs(actual_entry_price-float(payload["sl"]))*max(actual_size,1e-12))
         self.position=Position(direction=direction,entry=payload["entry"],sl=payload["sl"],initial_sl=payload["sl"],tp=payload["tp2"],
                                tp1=payload["tp1"],tp2=payload["tp2"],size=actual_size,initial_size=actual_size,strategy=payload["strategy"],
                                trigger=payload["trigger"],opened_at=time.time(),style="SMC_MTF_V2",tss_bias=payload["tss_bias"],
@@ -517,11 +565,12 @@ class TradingBot:
                                fees_paid_usdt=entry_fee_usdt,fee_data_complete=fee_data_complete,
                                actual_entry_price=actual_entry_price,initial_risk_usdt=initial_risk_usdt,
                                accounting_version=accounting_version,paper_fee_rate=paper_fee,paper_slippage=paper_slip,
+                               v92_profile=str(payload.get("v92_profile") or ""),
                                paper_funding_rate=paper_funding,funding_cursor=time.time())
         self.counts["entries"]+=1; self.save_state(); self.last_signal=f"ENTRY {direction} Q={payload['quality_score']:.0f} · {trigger}"
         return {"event":"OPEN",**payload,"position_id":self._position_id(self.position),
                 "entry_fee_usdt":entry_fee_usdt,"fee_data_complete":fee_data_complete,
-                "gross_rr_tp1":TP1_R,"gross_rr_tp2":TP2_R,
+                "gross_rr_tp1":abs(payload["tp1"]-payload["entry"])/abs(payload["sl"]-payload["entry"]),"gross_rr_tp2":abs(payload["tp2"]-payload["entry"])/abs(payload["sl"]-payload["entry"]),
                 "actual_entry_price":actual_entry_price,"initial_risk_usdt":initial_risk_usdt,
                 "accounting_version":accounting_version,"opened_at":self.position.opened_at}
 

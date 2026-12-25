@@ -1,0 +1,3957 @@
+{
+  "data": {
+    "BTCUSDT": {
+      "n": 27756,
+      "first": 1789862400000,
+      "last": 1798188900000,
+      "sha256": "baf53ded276c76577e6125208a9290b3280e4aefb63be3ea4ff91400b581221a"
+    },
+    "SOLUSDT": {
+      "n": 27756,
+      "first": 1789862400000,
+      "last": 1798188900000,
+      "sha256": "1d5ca625dea52822ffa04c7398f698c310d42c6ab183c4054ae6b618ff7055d0"
+    },
+    "XAUUSDT": {
+      "n": 27756,
+      "first": 1789862400000,
+      "last": 1798188900000,
+      "sha256": "eab3c22a25ed7472d6aee6d4d1b167de1a3000e424683aaa7cd7ae828ea0702c"
+    },
+    "CLUSDT": {
+      "n": 27756,
+      "first": 1789862400000,
+      "last": 1798188900000,
+      "sha256": "d6e154fafaad4c4c7127160759091e04b5fa9cd23c5b2a0e3672a00979724354"
+    }
+  },
+  "funding": {
+    "BTCUSDT": {
+      "n": 270,
+      "first": 1790438400000,
+      "last": 1798185600000,
+      "cadence": 28800000,
+      "sha256": "3258658b25a34d1851867d90a53e6bb3ef2cabf3c88a93f7c42ae463030f7f8c"
+    },
+    "SOLUSDT": {
+      "n": 270,
+      "first": 1790438400000,
+      "last": 1798185600000,
+      "cadence": 28800000,
+      "sha256": "2cf05696d92701b83c5c4e80f739dac4d6c8796eb029263c0c59274891a57f0a"
+    },
+    "XAUUSDT": {
+      "n": 540,
+      "first": 1790424000000,
+      "last": 1798185600000,
+      "cadence": 14400000,
+      "sha256": "35d0d6491c92600e707e3e4e732455e6327e5bada60eabd147fb2377b15d417b"
+    },
+    "CLUSDT": {
+      "n": 540,
+      "first": 1790424000000,
+      "last": 1798185600000,
+      "cadence": 14400000,
+      "sha256": "fffbc4e671a8109ee3b425f3e466fc165e057f65607005b12d4fecd4d601853b"
+    }
+  },
+  "windows": {
+    "train": [
+      1791676800000,
+      1795132800000
+    ],
+    "validation": [
+      1795132800000,
+      1796860800000
+    ],
+    "holdout": [
+      1796860800000,
+      1798189200000
+    ],
+    "earlier_check": [
+      1790467200000,
+      1791676800000
+    ]
+  },
+  "results": {
+    "v91_baseline": {
+      "train": {
+        "n": 344,
+        "wins": 160,
+        "losses": 184,
+        "net": -140.97568,
+        "pf": 0.6629,
+        "dd": 14.9248,
+        "avg_r": -0.29751,
+        "fees": 163.32565,
+        "funding": 1.53914,
+        "counts": {
+          "candidates": 938,
+          "block:session_or_shock": 254,
+          "fills": 344,
+          "exit:SL": 140,
+          "exit:TP1": 157,
+          "exit:TP2": 61,
+          "exit:OPPOSITE_DISTRIBUTION": 31,
+          "block:max_positions": 207,
+          "block:cooldown": 25,
+          "block:QUALITY": 97,
+          "exit:AEGIS": 46,
+          "exit:LOCKED_SL": 65,
+          "block:SL_INVALID": 2,
+          "block:rearm": 8,
+          "block:SL_WIDE": 1,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 102,
+            "wins": 47,
+            "losses": 55,
+            "net": -42.66043,
+            "pf": 0.6172,
+            "dd": 0,
+            "avg_r": -0.3366
+          },
+          "SOLUSDT": {
+            "n": 98,
+            "wins": 45,
+            "losses": 53,
+            "net": -51.99298,
+            "pf": 0.6432,
+            "dd": 0,
+            "avg_r": -0.30586
+          },
+          "XAUUSDT": {
+            "n": 63,
+            "wins": 29,
+            "losses": 34,
+            "net": -17.89344,
+            "pf": 0.6673,
+            "dd": 0,
+            "avg_r": -0.33309
+          },
+          "CLUSDT": {
+            "n": 81,
+            "wins": 39,
+            "losses": 42,
+            "net": -28.42882,
+            "pf": 0.7349,
+            "dd": 0,
+            "avg_r": -0.2105
+          }
+        },
+        "avg_hours": 2.64
+      },
+      "train_stress": {
+        "n": 346,
+        "wins": 143,
+        "losses": 203,
+        "net": -246.88898,
+        "pf": 0.4794,
+        "dd": 25.0814,
+        "avg_r": -0.48586,
+        "fees": 246.64613,
+        "funding": 1.73209,
+        "counts": {
+          "candidates": 947,
+          "block:session_or_shock": 250,
+          "fills": 346,
+          "exit:SL": 143,
+          "exit:TP1": 156,
+          "exit:TP2": 60,
+          "exit:OPPOSITE_DISTRIBUTION": 32,
+          "block:max_positions": 206,
+          "block:cooldown": 30,
+          "block:QUALITY": 105,
+          "exit:AEGIS": 46,
+          "exit:LOCKED_SL": 64,
+          "block:SL_INVALID": 2,
+          "block:rearm": 7,
+          "block:SL_WIDE": 1,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 101,
+            "wins": 41,
+            "losses": 60,
+            "net": -72.34406,
+            "pf": 0.4339,
+            "dd": 0,
+            "avg_r": -0.55258
+          },
+          "SOLUSDT": {
+            "n": 99,
+            "wins": 42,
+            "losses": 57,
+            "net": -81.86538,
+            "pf": 0.5005,
+            "dd": 0,
+            "avg_r": -0.4686
+          },
+          "XAUUSDT": {
+            "n": 65,
+            "wins": 25,
+            "losses": 40,
+            "net": -41.94093,
+            "pf": 0.3812,
+            "dd": 0,
+            "avg_r": -0.55992
+          },
+          "CLUSDT": {
+            "n": 81,
+            "wins": 35,
+            "losses": 46,
+            "net": -50.73861,
+            "pf": 0.558,
+            "dd": 0,
+            "avg_r": -0.36433
+          }
+        },
+        "avg_hours": 2.58
+      },
+      "validation": {
+        "n": 188,
+        "wins": 78,
+        "losses": 110,
+        "net": -80.39561,
+        "pf": 0.7257,
+        "dd": 9.8082,
+        "avg_r": -0.3117,
+        "fees": 86.80074,
+        "funding": 0.18859,
+        "counts": {
+          "candidates": 499,
+          "fills": 188,
+          "exit:SL": 88,
+          "exit:TP1": 77,
+          "exit:TP2": 48,
+          "exit:AEGIS": 22,
+          "exit:LOCKED_SL": 20,
+          "exit:OPPOSITE_DISTRIBUTION": 9,
+          "block:SL_WIDE": 10,
+          "block:session_or_shock": 144,
+          "block:QUALITY": 68,
+          "block:rearm": 14,
+          "block:cooldown": 16,
+          "block:max_positions": 59,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 51,
+            "wins": 18,
+            "losses": 33,
+            "net": -46.60848,
+            "pf": 0.5688,
+            "dd": 0,
+            "avg_r": -0.42032
+          },
+          "SOLUSDT": {
+            "n": 56,
+            "wins": 27,
+            "losses": 29,
+            "net": 7.31891,
+            "pf": 1.0785,
+            "dd": 0,
+            "avg_r": -0.12495
+          },
+          "XAUUSDT": {
+            "n": 33,
+            "wins": 9,
+            "losses": 24,
+            "net": -28.21513,
+            "pf": 0.3955,
+            "dd": 0,
+            "avg_r": -0.64488
+          },
+          "CLUSDT": {
+            "n": 48,
+            "wins": 24,
+            "losses": 24,
+            "net": -12.89091,
+            "pf": 0.7142,
+            "dd": 0,
+            "avg_r": -0.1851
+          }
+        },
+        "avg_hours": 2.33
+      },
+      "validation_stress": {
+        "n": 189,
+        "wins": 75,
+        "losses": 114,
+        "net": -126.42401,
+        "pf": 0.6049,
+        "dd": 14.0636,
+        "avg_r": -0.46051,
+        "fees": 130.93498,
+        "funding": 0.18859,
+        "counts": {
+          "candidates": 501,
+          "fills": 189,
+          "exit:SL": 88,
+          "exit:TP1": 78,
+          "exit:TP2": 49,
+          "exit:AEGIS": 22,
+          "exit:LOCKED_SL": 20,
+          "exit:OPPOSITE_DISTRIBUTION": 9,
+          "block:SL_WIDE": 10,
+          "block:session_or_shock": 145,
+          "block:QUALITY": 71,
+          "block:rearm": 13,
+          "block:cooldown": 15,
+          "block:max_positions": 58,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 52,
+            "wins": 17,
+            "losses": 35,
+            "net": -62.31021,
+            "pf": 0.4777,
+            "dd": 0,
+            "avg_r": -0.56725
+          },
+          "SOLUSDT": {
+            "n": 56,
+            "wins": 27,
+            "losses": 29,
+            "net": -0.43968,
+            "pf": 0.9954,
+            "dd": 0,
+            "avg_r": -0.21479
+          },
+          "XAUUSDT": {
+            "n": 33,
+            "wins": 9,
+            "losses": 24,
+            "net": -37.33847,
+            "pf": 0.2998,
+            "dd": 0,
+            "avg_r": -0.83831
+          },
+          "CLUSDT": {
+            "n": 48,
+            "wins": 22,
+            "losses": 26,
+            "net": -26.33564,
+            "pf": 0.4952,
+            "dd": 0,
+            "avg_r": -0.37181
+          }
+        },
+        "avg_hours": 2.3
+      },
+      "holdout": {
+        "n": 145,
+        "wins": 73,
+        "losses": 72,
+        "net": -32.30403,
+        "pf": 0.8176,
+        "dd": 5.0331,
+        "avg_r": -0.18474,
+        "fees": 68.24193,
+        "funding": 0.15995,
+        "counts": {
+          "candidates": 358,
+          "fills": 145,
+          "exit:TP1": 69,
+          "exit:LOCKED_SL": 23,
+          "exit:OPPOSITE_DISTRIBUTION": 9,
+          "exit:TP2": 37,
+          "exit:SL": 60,
+          "block:session_or_shock": 55,
+          "block:max_positions": 109,
+          "exit:AEGIS": 14,
+          "block:cooldown": 5,
+          "block:QUALITY": 35,
+          "block:rearm": 9,
+          "exit:END_MARK": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 54,
+            "wins": 30,
+            "losses": 24,
+            "net": -6.67751,
+            "pf": 0.8958,
+            "dd": 0,
+            "avg_r": -0.08796
+          },
+          "SOLUSDT": {
+            "n": 41,
+            "wins": 21,
+            "losses": 20,
+            "net": -19.34973,
+            "pf": 0.6857,
+            "dd": 0,
+            "avg_r": -0.19898
+          },
+          "XAUUSDT": {
+            "n": 28,
+            "wins": 11,
+            "losses": 17,
+            "net": -12.42797,
+            "pf": 0.5651,
+            "dd": 0,
+            "avg_r": -0.43602
+          },
+          "CLUSDT": {
+            "n": 22,
+            "wins": 11,
+            "losses": 11,
+            "net": 6.15118,
+            "pf": 1.2692,
+            "dd": 0,
+            "avg_r": -0.07594
+          }
+        },
+        "avg_hours": 3.07
+      },
+      "holdout_stress": {
+        "n": 145,
+        "wins": 70,
+        "losses": 75,
+        "net": -70.83247,
+        "pf": 0.6405,
+        "dd": 8.413,
+        "avg_r": -0.34151,
+        "fees": 102.36404,
+        "funding": 0.15995,
+        "counts": {
+          "candidates": 359,
+          "fills": 145,
+          "exit:TP1": 69,
+          "exit:LOCKED_SL": 23,
+          "exit:OPPOSITE_DISTRIBUTION": 9,
+          "exit:TP2": 37,
+          "exit:SL": 60,
+          "block:session_or_shock": 55,
+          "block:max_positions": 109,
+          "exit:AEGIS": 14,
+          "block:cooldown": 6,
+          "block:QUALITY": 35,
+          "block:rearm": 9,
+          "exit:END_MARK": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 54,
+            "wins": 30,
+            "losses": 24,
+            "net": -21.52004,
+            "pf": 0.6953,
+            "dd": 0,
+            "avg_r": -0.23979
+          },
+          "SOLUSDT": {
+            "n": 41,
+            "wins": 19,
+            "losses": 22,
+            "net": -29.22103,
+            "pf": 0.564,
+            "dd": 0,
+            "avg_r": -0.32458
+          },
+          "XAUUSDT": {
+            "n": 28,
+            "wins": 10,
+            "losses": 18,
+            "net": -20.16547,
+            "pf": 0.3967,
+            "dd": 0,
+            "avg_r": -0.64462
+          },
+          "CLUSDT": {
+            "n": 22,
+            "wins": 11,
+            "losses": 11,
+            "net": 0.07407,
+            "pf": 1.0029,
+            "dd": 0,
+            "avg_r": -0.23699
+          }
+        },
+        "avg_hours": 3.06
+      },
+      "earlier_check": {
+        "n": 133,
+        "wins": 56,
+        "losses": 77,
+        "net": -98.95321,
+        "pf": 0.4354,
+        "dd": 10.7451,
+        "avg_r": -0.42662,
+        "fees": 63.05444,
+        "funding": 0.09851,
+        "counts": {
+          "candidates": 346,
+          "block:session_or_shock": 95,
+          "fills": 133,
+          "exit:TP1": 55,
+          "exit:TP2": 27,
+          "exit:SL": 63,
+          "exit:AEGIS": 15,
+          "block:max_positions": 51,
+          "exit:OPPOSITE_DISTRIBUTION": 8,
+          "exit:LOCKED_SL": 20,
+          "block:QUALITY": 46,
+          "block:cooldown": 16,
+          "block:rearm": 5
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 38,
+            "wins": 15,
+            "losses": 23,
+            "net": -32.12054,
+            "pf": 0.3077,
+            "dd": 0,
+            "avg_r": -0.49464
+          },
+          "SOLUSDT": {
+            "n": 42,
+            "wins": 20,
+            "losses": 22,
+            "net": -30.89703,
+            "pf": 0.5146,
+            "dd": 0,
+            "avg_r": -0.32434
+          },
+          "XAUUSDT": {
+            "n": 24,
+            "wins": 8,
+            "losses": 16,
+            "net": -18.4562,
+            "pf": 0.3089,
+            "dd": 0,
+            "avg_r": -0.62427
+          },
+          "CLUSDT": {
+            "n": 29,
+            "wins": 13,
+            "losses": 16,
+            "net": -17.47943,
+            "pf": 0.5462,
+            "dd": 0,
+            "avg_r": -0.32204
+          }
+        },
+        "avg_hours": 1.98
+      },
+      "earlier_check_stress": {
+        "n": 132,
+        "wins": 51,
+        "losses": 81,
+        "net": -125.42074,
+        "pf": 0.3356,
+        "dd": 13.1052,
+        "avg_r": -0.60254,
+        "fees": 94.14765,
+        "funding": 0.00149,
+        "counts": {
+          "candidates": 353,
+          "block:session_or_shock": 96,
+          "fills": 132,
+          "exit:TP1": 56,
+          "exit:TP2": 28,
+          "exit:SL": 61,
+          "exit:AEGIS": 15,
+          "block:max_positions": 53,
+          "exit:OPPOSITE_DISTRIBUTION": 8,
+          "exit:LOCKED_SL": 20,
+          "block:QUALITY": 50,
+          "block:cooldown": 19,
+          "block:rearm": 3
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 36,
+            "wins": 12,
+            "losses": 24,
+            "net": -37.07405,
+            "pf": 0.2216,
+            "dd": 0,
+            "avg_r": -0.72303
+          },
+          "SOLUSDT": {
+            "n": 42,
+            "wins": 17,
+            "losses": 25,
+            "net": -44.39044,
+            "pf": 0.3825,
+            "dd": 0,
+            "avg_r": -0.49139
+          },
+          "XAUUSDT": {
+            "n": 25,
+            "wins": 8,
+            "losses": 17,
+            "net": -27.01313,
+            "pf": 0.1819,
+            "dd": 0,
+            "avg_r": -0.90811
+          },
+          "CLUSDT": {
+            "n": 29,
+            "wins": 14,
+            "losses": 15,
+            "net": -16.94313,
+            "pf": 0.5323,
+            "dd": 0,
+            "avg_r": -0.35053
+          }
+        },
+        "avg_hours": 1.89
+      }
+    },
+    "economic": {
+      "train": {
+        "n": 89,
+        "wins": 34,
+        "losses": 55,
+        "net": -81.48793,
+        "pf": 0.5696,
+        "dd": 8.8453,
+        "avg_r": -0.21674,
+        "fees": 40.13579,
+        "funding": 1.08631,
+        "counts": {
+          "candidates": 1376,
+          "block:session_or_shock": 295,
+          "block:NET_RR": 742,
+          "fills": 89,
+          "exit:SL": 34,
+          "exit:TP1": 32,
+          "exit:OPPOSITE_DISTRIBUTION": 5,
+          "block:cooldown": 15,
+          "block:correlated": 34,
+          "exit:LOCKED_SL": 17,
+          "block:rearm": 3,
+          "block:max_positions": 46,
+          "exit:TP2": 10,
+          "exit:AEGIS": 23,
+          "block:QUALITY": 148,
+          "block:SL_INVALID": 3,
+          "block:SL_WIDE": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 5,
+            "losses": 8,
+            "net": -10.1316,
+            "pf": 0.6175,
+            "dd": 0,
+            "avg_r": -0.18225
+          },
+          "SOLUSDT": {
+            "n": 39,
+            "wins": 13,
+            "losses": 26,
+            "net": -51.48615,
+            "pf": 0.4528,
+            "dd": 0,
+            "avg_r": -0.33862
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 2,
+            "losses": 4,
+            "net": -3.15781,
+            "pf": 0.6453,
+            "dd": 0,
+            "avg_r": -0.10206
+          },
+          "CLUSDT": {
+            "n": 31,
+            "wins": 14,
+            "losses": 17,
+            "net": -16.71237,
+            "pf": 0.7208,
+            "dd": 0,
+            "avg_r": -0.10006
+          }
+        },
+        "avg_hours": 5.4
+      },
+      "train_stress": {
+        "n": 39,
+        "wins": 13,
+        "losses": 26,
+        "net": -44.86501,
+        "pf": 0.5529,
+        "dd": 5.1665,
+        "avg_r": -0.23346,
+        "fees": 21.90091,
+        "funding": 0.67206,
+        "counts": {
+          "candidates": 1428,
+          "block:session_or_shock": 299,
+          "block:NET_RR": 877,
+          "fills": 39,
+          "exit:SL": 15,
+          "block:correlated": 33,
+          "exit:TP1": 12,
+          "exit:OPPOSITE_DISTRIBUTION": 4,
+          "block:max_positions": 23,
+          "exit:TP2": 5,
+          "exit:LOCKED_SL": 3,
+          "exit:AEGIS": 12,
+          "block:QUALITY": 153,
+          "block:SL_INVALID": 2,
+          "block:cooldown": 1,
+          "block:SL_WIDE": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 3,
+            "losses": 4,
+            "net": -1.34186,
+            "pf": 0.909,
+            "dd": 0,
+            "avg_r": -0.03771
+          },
+          "SOLUSDT": {
+            "n": 18,
+            "wins": 5,
+            "losses": 13,
+            "net": -33.78005,
+            "pf": 0.3976,
+            "dd": 0,
+            "avg_r": -0.38247
+          },
+          "XAUUSDT": {
+            "n": 3,
+            "wins": 1,
+            "losses": 2,
+            "net": -2.5545,
+            "pf": 0.6739,
+            "dd": 0,
+            "avg_r": -0.1635
+          },
+          "CLUSDT": {
+            "n": 11,
+            "wins": 4,
+            "losses": 7,
+            "net": -7.18861,
+            "pf": 0.6684,
+            "dd": 0,
+            "avg_r": -0.13328
+          }
+        },
+        "avg_hours": 11.22
+      },
+      "validation": {
+        "n": 67,
+        "wins": 25,
+        "losses": 42,
+        "net": -39.34485,
+        "pf": 0.7535,
+        "dd": 6.046,
+        "avg_r": -0.16332,
+        "fees": 28.15614,
+        "funding": 0.10903,
+        "counts": {
+          "candidates": 660,
+          "block:NET_RR": 260,
+          "fills": 67,
+          "exit:TP1": 24,
+          "exit:TP2": 14,
+          "block:rearm": 3,
+          "exit:AEGIS": 8,
+          "exit:LOCKED_SL": 7,
+          "block:cooldown": 16,
+          "block:SL_WIDE": 9,
+          "exit:SL": 34,
+          "block:session_or_shock": 158,
+          "block:max_positions": 21,
+          "block:QUALITY": 91,
+          "block:correlated": 34,
+          "exit:OPPOSITE_DISTRIBUTION": 3,
+          "block:risk": 1,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 25,
+            "wins": 8,
+            "losses": 17,
+            "net": -33.40904,
+            "pf": 0.5426,
+            "dd": 0,
+            "avg_r": -0.32126
+          },
+          "SOLUSDT": {
+            "n": 22,
+            "wins": 11,
+            "losses": 11,
+            "net": 8.87345,
+            "pf": 1.1869,
+            "dd": 0,
+            "avg_r": 0.05748
+          },
+          "XAUUSDT": {
+            "n": 8,
+            "wins": 2,
+            "losses": 6,
+            "net": -6.40619,
+            "pf": 0.596,
+            "dd": 0,
+            "avg_r": -0.19609
+          },
+          "CLUSDT": {
+            "n": 12,
+            "wins": 4,
+            "losses": 8,
+            "net": -8.40308,
+            "pf": 0.6387,
+            "dd": 0,
+            "avg_r": -0.21723
+          }
+        },
+        "avg_hours": 4.2
+      },
+      "validation_stress": {
+        "n": 42,
+        "wins": 23,
+        "losses": 19,
+        "net": 19.7085,
+        "pf": 1.2248,
+        "dd": 2.0895,
+        "avg_r": 0.09388,
+        "fees": 22.85325,
+        "funding": 0.11396,
+        "counts": {
+          "candidates": 730,
+          "block:NET_RR": 398,
+          "fills": 42,
+          "exit:TP1": 22,
+          "exit:LOCKED_SL": 8,
+          "block:rearm": 1,
+          "exit:AEGIS": 2,
+          "block:cooldown": 7,
+          "block:SL_WIDE": 10,
+          "exit:SL": 17,
+          "block:session_or_shock": 180,
+          "exit:TP2": 11,
+          "block:max_positions": 14,
+          "block:correlated": 29,
+          "exit:OPPOSITE_DISTRIBUTION": 3,
+          "block:QUALITY": 48,
+          "block:SL_INVALID": 1,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 16,
+            "wins": 7,
+            "losses": 9,
+            "net": -12.74897,
+            "pf": 0.7166,
+            "dd": 0,
+            "avg_r": -0.15936
+          },
+          "SOLUSDT": {
+            "n": 17,
+            "wins": 12,
+            "losses": 5,
+            "net": 36.46331,
+            "pf": 2.4585,
+            "dd": 0,
+            "avg_r": 0.42904
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 2,
+            "losses": 4,
+            "net": -4.09449,
+            "pf": 0.6778,
+            "dd": 0,
+            "avg_r": -0.13648
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": 0.08865,
+            "pf": 1.0177,
+            "dd": 0,
+            "avg_r": 0.00591
+          }
+        },
+        "avg_hours": 4.08
+      }
+    },
+    "economic_shadow": {
+      "train": {
+        "n": 88,
+        "wins": 37,
+        "losses": 51,
+        "net": -81.20988,
+        "pf": 0.6205,
+        "dd": 9.1953,
+        "avg_r": -0.21354,
+        "fees": 39.42957,
+        "funding": 1.31306,
+        "counts": {
+          "candidates": 1362,
+          "block:session_or_shock": 281,
+          "block:NET_RR": 754,
+          "fills": 88,
+          "exit:SL": 51,
+          "exit:TP1": 37,
+          "exit:OPPOSITE_DISTRIBUTION": 7,
+          "block:cooldown": 17,
+          "block:correlated": 44,
+          "exit:LOCKED_SL": 16,
+          "block:rearm": 3,
+          "block:max_positions": 43,
+          "exit:TP2": 14,
+          "block:QUALITY": 128,
+          "block:SL_INVALID": 3,
+          "block:SL_WIDE": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 5,
+            "losses": 8,
+            "net": -17.60328,
+            "pf": 0.4816,
+            "dd": 0,
+            "avg_r": -0.311
+          },
+          "SOLUSDT": {
+            "n": 39,
+            "wins": 13,
+            "losses": 26,
+            "net": -61.38063,
+            "pf": 0.423,
+            "dd": 0,
+            "avg_r": -0.3965
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 4,
+            "losses": 3,
+            "net": 4.11018,
+            "pf": 1.2943,
+            "dd": 0,
+            "avg_r": 0.19997
+          },
+          "CLUSDT": {
+            "n": 29,
+            "wins": 15,
+            "losses": 14,
+            "net": -6.33616,
+            "pf": 0.8938,
+            "dd": 0,
+            "avg_r": -0.02362
+          }
+        },
+        "avg_hours": 5.93
+      },
+      "train_stress": {
+        "n": 39,
+        "wins": 16,
+        "losses": 23,
+        "net": -41.40683,
+        "pf": 0.6284,
+        "dd": 5.8641,
+        "avg_r": -0.21417,
+        "fees": 21.96689,
+        "funding": 0.80131,
+        "counts": {
+          "candidates": 1416,
+          "block:session_or_shock": 281,
+          "block:NET_RR": 868,
+          "fills": 39,
+          "exit:SL": 23,
+          "block:correlated": 34,
+          "exit:TP1": 16,
+          "exit:OPPOSITE_DISTRIBUTION": 5,
+          "block:max_positions": 44,
+          "exit:TP2": 6,
+          "exit:LOCKED_SL": 5,
+          "block:QUALITY": 145,
+          "block:SL_INVALID": 2,
+          "block:cooldown": 2,
+          "block:SL_WIDE": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 3,
+            "losses": 4,
+            "net": -6.15628,
+            "pf": 0.6829,
+            "dd": 0,
+            "avg_r": -0.17709
+          },
+          "SOLUSDT": {
+            "n": 17,
+            "wins": 7,
+            "losses": 10,
+            "net": -15.81729,
+            "pf": 0.6743,
+            "dd": 0,
+            "avg_r": -0.18644
+          },
+          "XAUUSDT": {
+            "n": 3,
+            "wins": 1,
+            "losses": 2,
+            "net": -3.97807,
+            "pf": 0.5817,
+            "dd": 0,
+            "avg_r": -0.25821
+          },
+          "CLUSDT": {
+            "n": 12,
+            "wins": 5,
+            "losses": 7,
+            "net": -15.45518,
+            "pf": 0.5448,
+            "dd": 0,
+            "avg_r": -0.26406
+          }
+        },
+        "avg_hours": 11.94
+      },
+      "validation": {
+        "n": 66,
+        "wins": 25,
+        "losses": 41,
+        "net": -57.88006,
+        "pf": 0.6724,
+        "dd": 7.2904,
+        "avg_r": -0.22984,
+        "fees": 27.58932,
+        "funding": 0.04688,
+        "counts": {
+          "candidates": 661,
+          "block:NET_RR": 275,
+          "fills": 66,
+          "exit:TP1": 24,
+          "exit:TP2": 14,
+          "block:rearm": 3,
+          "exit:SL": 41,
+          "exit:LOCKED_SL": 6,
+          "block:cooldown": 16,
+          "block:SL_WIDE": 9,
+          "block:session_or_shock": 157,
+          "block:max_positions": 23,
+          "block:QUALITY": 79,
+          "block:correlated": 31,
+          "exit:OPPOSITE_DISTRIBUTION": 4,
+          "block:SL_INVALID": 1,
+          "block:risk": 1,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 25,
+            "wins": 8,
+            "losses": 17,
+            "net": -35.53983,
+            "pf": 0.524,
+            "dd": 0,
+            "avg_r": -0.34291
+          },
+          "SOLUSDT": {
+            "n": 22,
+            "wins": 11,
+            "losses": 11,
+            "net": 8.53983,
+            "pf": 1.1808,
+            "dd": 0,
+            "avg_r": 0.05748
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 2,
+            "losses": 5,
+            "net": -12.88666,
+            "pf": 0.4159,
+            "dd": 0,
+            "avg_r": -0.43625
+          },
+          "CLUSDT": {
+            "n": 12,
+            "wins": 4,
+            "losses": 8,
+            "net": -17.99339,
+            "pf": 0.4504,
+            "dd": 0,
+            "avg_r": -0.40064
+          }
+        },
+        "avg_hours": 4.83
+      },
+      "validation_stress": {
+        "n": 42,
+        "wins": 24,
+        "losses": 18,
+        "net": 22.63917,
+        "pf": 1.2518,
+        "dd": 2.0195,
+        "avg_r": 0.10795,
+        "fees": 22.7879,
+        "funding": 0.0824,
+        "counts": {
+          "candidates": 706,
+          "block:NET_RR": 410,
+          "fills": 42,
+          "exit:TP1": 23,
+          "exit:LOCKED_SL": 8,
+          "block:rearm": 1,
+          "exit:SL": 18,
+          "block:cooldown": 7,
+          "block:SL_WIDE": 10,
+          "block:session_or_shock": 160,
+          "exit:TP2": 12,
+          "block:max_positions": 14,
+          "block:correlated": 29,
+          "exit:OPPOSITE_DISTRIBUTION": 3,
+          "block:SL_INVALID": 2,
+          "block:QUALITY": 31,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 16,
+            "wins": 7,
+            "losses": 9,
+            "net": -12.74897,
+            "pf": 0.7166,
+            "dd": 0,
+            "avg_r": -0.15936
+          },
+          "SOLUSDT": {
+            "n": 17,
+            "wins": 12,
+            "losses": 5,
+            "net": 36.43815,
+            "pf": 2.4575,
+            "dd": 0,
+            "avg_r": 0.42904
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 3,
+            "losses": 3,
+            "net": -1.13866,
+            "pf": 0.9238,
+            "dd": 0,
+            "avg_r": -0.03796
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": 0.08865,
+            "pf": 1.0177,
+            "dd": 0,
+            "avg_r": 0.00591
+          }
+        },
+        "avg_hours": 5.57
+      }
+    },
+    "balanced": {
+      "train": {
+        "n": 41,
+        "wins": 16,
+        "losses": 25,
+        "net": -50.86287,
+        "pf": 0.485,
+        "dd": 5.454,
+        "avg_r": -0.29631,
+        "fees": 19.13633,
+        "funding": 0.45031,
+        "counts": {
+          "candidates": 1550,
+          "block:session_or_shock": 318,
+          "block:NET_RR": 260,
+          "block:NO_CHASE": 218,
+          "block:QUALITY": 148,
+          "fills": 41,
+          "exit:SL": 23,
+          "block:AMD_OPPOSED": 78,
+          "block:WAIT_FRESH_MICRO_BOS": 443,
+          "block:correlated": 21,
+          "exit:TP1": 15,
+          "exit:LOCKED_SL": 8,
+          "block:rearm": 3,
+          "exit:TP2": 6,
+          "block:cooldown": 5,
+          "block:max_positions": 15,
+          "exit:OPPOSITE_DISTRIBUTION": 1,
+          "exit:V92_STRUCTURE_INVALIDATION": 3
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 3,
+            "losses": 4,
+            "net": -7.67916,
+            "pf": 0.523,
+            "dd": 0,
+            "avg_r": -0.27591
+          },
+          "SOLUSDT": {
+            "n": 20,
+            "wins": 9,
+            "losses": 11,
+            "net": -15.63147,
+            "pf": 0.6479,
+            "dd": 0,
+            "avg_r": -0.20974
+          },
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -6.79324,
+            "pf": 0.1422,
+            "dd": 0,
+            "avg_r": -0.41549
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 3,
+            "losses": 7,
+            "net": -20.75901,
+            "pf": 0.3163,
+            "dd": 0,
+            "avg_r": -0.43604
+          }
+        },
+        "avg_hours": 5.1
+      },
+      "train_stress": {
+        "n": 11,
+        "wins": 2,
+        "losses": 9,
+        "net": -31.65251,
+        "pf": 0.2052,
+        "dd": 4.4968,
+        "avg_r": -0.58265,
+        "fees": 6.17308,
+        "funding": 0.10772,
+        "counts": {
+          "candidates": 1625,
+          "block:session_or_shock": 324,
+          "block:NET_RR": 323,
+          "block:NO_CHASE": 237,
+          "block:QUALITY": 142,
+          "block:AMD_OPPOSED": 85,
+          "block:WAIT_FRESH_MICRO_BOS": 492,
+          "fills": 11,
+          "block:correlated": 10,
+          "exit:SL": 7,
+          "exit:V92_STRUCTURE_INVALIDATION": 2,
+          "block:cooldown": 1,
+          "exit:TP1": 2,
+          "exit:TP2": 1,
+          "exit:LOCKED_SL": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 1,
+            "losses": 2,
+            "net": -4.41605,
+            "pf": 0.3281,
+            "dd": 0,
+            "avg_r": -0.30445
+          },
+          "SOLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -8.8765,
+            "pf": 0.4039,
+            "dd": 0,
+            "avg_r": -0.43632
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 0,
+            "losses": 4,
+            "net": -18.35995,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -0.93764
+          }
+        },
+        "avg_hours": 7.49
+      },
+      "validation": {
+        "n": 33,
+        "wins": 16,
+        "losses": 17,
+        "net": -11.04375,
+        "pf": 0.8519,
+        "dd": 3.3734,
+        "avg_r": -0.05588,
+        "fees": 14.39845,
+        "funding": -0.00591,
+        "counts": {
+          "candidates": 774,
+          "block:QUALITY": 80,
+          "fills": 33,
+          "exit:TP1": 16,
+          "exit:TP2": 10,
+          "block:NET_RR": 111,
+          "block:rearm": 6,
+          "block:NO_CHASE": 98,
+          "block:WAIT_FRESH_MICRO_BOS": 197,
+          "exit:LOCKED_SL": 6,
+          "block:cooldown": 5,
+          "block:AMD_OPPOSED": 27,
+          "block:SL_WIDE": 4,
+          "block:session_or_shock": 182,
+          "block:correlated": 17,
+          "exit:SL": 17,
+          "block:max_positions": 14
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 7,
+            "losses": 6,
+            "net": 0.16052,
+            "pf": 1.0058,
+            "dd": 0,
+            "avg_r": 0.08116
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 6,
+            "losses": 8,
+            "net": -8.50877,
+            "pf": 0.755,
+            "dd": 0,
+            "avg_r": -0.16263
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "net": 2.81215,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.7597
+          },
+          "CLUSDT": {
+            "n": 5,
+            "wins": 2,
+            "losses": 3,
+            "net": -5.50765,
+            "pf": 0.5413,
+            "dd": 0,
+            "avg_r": -0.2764
+          }
+        },
+        "avg_hours": 2.65
+      },
+      "validation_stress": {
+        "n": 18,
+        "wins": 10,
+        "losses": 8,
+        "net": 0.35081,
+        "pf": 1.0088,
+        "dd": 1.7175,
+        "avg_r": 0.00401,
+        "fees": 9.86581,
+        "funding": 0.0458,
+        "counts": {
+          "candidates": 811,
+          "block:QUALITY": 67,
+          "block:NET_RR": 147,
+          "block:WAIT_FRESH_MICRO_BOS": 232,
+          "fills": 18,
+          "exit:TP1": 10,
+          "exit:LOCKED_SL": 5,
+          "block:rearm": 1,
+          "block:NO_CHASE": 111,
+          "block:cooldown": 4,
+          "block:AMD_OPPOSED": 32,
+          "block:SL_WIDE": 4,
+          "block:session_or_shock": 185,
+          "block:correlated": 10,
+          "exit:SL": 8,
+          "exit:TP2": 4,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 9,
+            "wins": 3,
+            "losses": 6,
+            "net": -19.08855,
+            "pf": 0.3633,
+            "dd": 0,
+            "avg_r": -0.42396
+          },
+          "SOLUSDT": {
+            "n": 8,
+            "wins": 6,
+            "losses": 2,
+            "net": 16.94452,
+            "pf": 2.6945,
+            "dd": 0,
+            "avg_r": 0.42361
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "net": 2.49484,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.49897
+          }
+        },
+        "avg_hours": 2.38
+      }
+    },
+    "balanced_active": {
+      "train": {
+        "n": 41,
+        "wins": 18,
+        "losses": 23,
+        "net": -39.95228,
+        "pf": 0.5469,
+        "dd": 4.3671,
+        "avg_r": -0.22897,
+        "fees": 19.15298,
+        "funding": 0.39152,
+        "counts": {
+          "candidates": 1555,
+          "block:session_or_shock": 318,
+          "block:NET_RR": 263,
+          "block:NO_CHASE": 220,
+          "block:QUALITY": 144,
+          "fills": 41,
+          "exit:SL": 20,
+          "block:AMD_OPPOSED": 78,
+          "block:WAIT_FRESH_MICRO_BOS": 447,
+          "block:correlated": 21,
+          "exit:TP1": 15,
+          "exit:LOCKED_SL": 8,
+          "block:rearm": 3,
+          "exit:TP2": 6,
+          "block:cooldown": 5,
+          "block:max_positions": 15,
+          "exit:AEGIS": 6,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 4,
+            "losses": 3,
+            "net": -3.62255,
+            "pf": 0.7111,
+            "dd": 0,
+            "avg_r": -0.11781
+          },
+          "SOLUSDT": {
+            "n": 20,
+            "wins": 9,
+            "losses": 11,
+            "net": -11.60619,
+            "pf": 0.7129,
+            "dd": 0,
+            "avg_r": -0.15947
+          },
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 2,
+            "losses": 2,
+            "net": -3.9018,
+            "pf": 0.1856,
+            "dd": 0,
+            "avg_r": -0.25335
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 3,
+            "losses": 7,
+            "net": -20.82174,
+            "pf": 0.3156,
+            "dd": 0,
+            "avg_r": -0.43604
+          }
+        },
+        "avg_hours": 4.08
+      },
+      "train_stress": {
+        "n": 11,
+        "wins": 3,
+        "losses": 8,
+        "net": -27.02758,
+        "pf": 0.2474,
+        "dd": 4.0406,
+        "avg_r": -0.49617,
+        "fees": 6.18208,
+        "funding": 0.10802,
+        "counts": {
+          "candidates": 1625,
+          "block:session_or_shock": 324,
+          "block:NET_RR": 323,
+          "block:NO_CHASE": 237,
+          "block:QUALITY": 142,
+          "block:AMD_OPPOSED": 85,
+          "block:WAIT_FRESH_MICRO_BOS": 492,
+          "fills": 11,
+          "block:correlated": 10,
+          "exit:AEGIS": 2,
+          "exit:SL": 6,
+          "exit:V92_STRUCTURE_INVALIDATION": 1,
+          "block:cooldown": 1,
+          "exit:TP1": 2,
+          "exit:TP2": 1,
+          "exit:LOCKED_SL": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 1,
+            "losses": 2,
+            "net": -4.43715,
+            "pf": 0.3281,
+            "dd": 0,
+            "avg_r": -0.30445
+          },
+          "SOLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -8.56099,
+            "pf": 0.4138,
+            "dd": 0,
+            "avg_r": -0.42184
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -14.02944,
+            "pf": 0.0459,
+            "dd": 0,
+            "avg_r": -0.7143
+          }
+        },
+        "avg_hours": 7.11
+      },
+      "validation": {
+        "n": 33,
+        "wins": 16,
+        "losses": 17,
+        "net": -4.79364,
+        "pf": 0.9299,
+        "dd": 2.9881,
+        "avg_r": -0.01028,
+        "fees": 14.40793,
+        "funding": 0.01534,
+        "counts": {
+          "candidates": 780,
+          "block:QUALITY": 82,
+          "fills": 33,
+          "exit:TP1": 16,
+          "exit:TP2": 10,
+          "block:NET_RR": 113,
+          "block:rearm": 6,
+          "block:NO_CHASE": 98,
+          "block:WAIT_FRESH_MICRO_BOS": 198,
+          "exit:LOCKED_SL": 6,
+          "block:cooldown": 5,
+          "block:AMD_OPPOSED": 28,
+          "block:SL_WIDE": 4,
+          "block:session_or_shock": 184,
+          "block:correlated": 19,
+          "exit:SL": 15,
+          "exit:AEGIS": 2,
+          "block:max_positions": 10
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 7,
+            "losses": 6,
+            "net": 0.10069,
+            "pf": 1.0036,
+            "dd": 0,
+            "avg_r": 0.08116
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 6,
+            "losses": 8,
+            "net": -8.48089,
+            "pf": 0.7561,
+            "dd": 0,
+            "avg_r": -0.16263
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "net": 2.81215,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.7597
+          },
+          "CLUSDT": {
+            "n": 5,
+            "wins": 2,
+            "losses": 3,
+            "net": 0.77441,
+            "pf": 1.1352,
+            "dd": 0,
+            "avg_r": 0.02457
+          }
+        },
+        "avg_hours": 2.35
+      },
+      "validation_stress": {
+        "n": 18,
+        "wins": 10,
+        "losses": 8,
+        "net": 0.35081,
+        "pf": 1.0088,
+        "dd": 1.7175,
+        "avg_r": 0.00401,
+        "fees": 9.86581,
+        "funding": 0.0458,
+        "counts": {
+          "candidates": 811,
+          "block:QUALITY": 67,
+          "block:NET_RR": 147,
+          "block:WAIT_FRESH_MICRO_BOS": 232,
+          "fills": 18,
+          "exit:TP1": 10,
+          "exit:LOCKED_SL": 5,
+          "block:rearm": 1,
+          "block:NO_CHASE": 111,
+          "block:cooldown": 4,
+          "block:AMD_OPPOSED": 32,
+          "block:SL_WIDE": 4,
+          "block:session_or_shock": 185,
+          "block:correlated": 10,
+          "exit:SL": 8,
+          "exit:TP2": 4,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 9,
+            "wins": 3,
+            "losses": 6,
+            "net": -19.08855,
+            "pf": 0.3633,
+            "dd": 0,
+            "avg_r": -0.42396
+          },
+          "SOLUSDT": {
+            "n": 8,
+            "wins": 6,
+            "losses": 2,
+            "net": 16.94452,
+            "pf": 2.6945,
+            "dd": 0,
+            "avg_r": 0.42361
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "net": 2.49484,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.49897
+          }
+        },
+        "avg_hours": 2.38
+      }
+    },
+    "strict": {
+      "train": {
+        "n": 2,
+        "wins": 1,
+        "losses": 1,
+        "net": -0.48103,
+        "pf": 0.7988,
+        "dd": 0.4039,
+        "avg_r": -0.07087,
+        "fees": 0.96035,
+        "funding": 0.05296,
+        "counts": {
+          "candidates": 1658,
+          "block:session_or_shock": 328,
+          "block:NET_RR": 59,
+          "block:NO_CHASE": 481,
+          "block:QUALITY": 208,
+          "block:STRUCTURE_ALIGNMENT": 102,
+          "block:AMD_OPPOSED": 75,
+          "block:WAIT_FRESH_MICRO_BOS": 313,
+          "block:ZONE_STALE": 90,
+          "fills": 2,
+          "exit:TP1": 1,
+          "exit:LOCKED_SL": 1,
+          "exit:V92_NO_FOLLOW_THROUGH": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "SOLUSDT": {
+            "n": 2,
+            "wins": 1,
+            "losses": 1,
+            "net": -0.48103,
+            "pf": 0.7988,
+            "dd": 0,
+            "avg_r": -0.07087
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          }
+        },
+        "avg_hours": 1.58
+      },
+      "train_stress": {
+        "n": 0,
+        "wins": 0,
+        "losses": 0,
+        "net": 0,
+        "pf": null,
+        "dd": 0.0,
+        "avg_r": 0.0,
+        "fees": 0.0,
+        "funding": 0.0,
+        "counts": {
+          "candidates": 1659,
+          "block:session_or_shock": 328,
+          "block:NET_RR": 61,
+          "block:NO_CHASE": 481,
+          "block:QUALITY": 209,
+          "block:STRUCTURE_ALIGNMENT": 102,
+          "block:AMD_OPPOSED": 75,
+          "block:WAIT_FRESH_MICRO_BOS": 313,
+          "block:ZONE_STALE": 90
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "SOLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          }
+        },
+        "avg_hours": 0.0
+      },
+      "validation": {
+        "n": 6,
+        "wins": 3,
+        "losses": 3,
+        "net": 0.92181,
+        "pf": 1.066,
+        "dd": 0.9546,
+        "avg_r": -0.00275,
+        "fees": 2.32786,
+        "funding": 0.0,
+        "counts": {
+          "candidates": 836,
+          "block:QUALITY": 101,
+          "block:ZONE_STALE": 46,
+          "block:WAIT_FRESH_MICRO_BOS": 157,
+          "block:NO_CHASE": 222,
+          "block:NET_RR": 31,
+          "block:STRUCTURE_ALIGNMENT": 51,
+          "block:session_or_shock": 189,
+          "block:AMD_OPPOSED": 30,
+          "fills": 6,
+          "exit:SL": 3,
+          "block:cooldown": 2,
+          "exit:TP1": 3,
+          "exit:LOCKED_SL": 1,
+          "block:SL_WIDE": 1,
+          "exit:TP2": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 2,
+            "wins": 1,
+            "losses": 1,
+            "net": -1.83096,
+            "pf": 0.5709,
+            "dd": 0,
+            "avg_r": -0.25524
+          },
+          "SOLUSDT": {
+            "n": 4,
+            "wins": 2,
+            "losses": 2,
+            "net": 2.75277,
+            "pf": 1.2837,
+            "dd": 0,
+            "avg_r": 0.12349
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          }
+        },
+        "avg_hours": 0.82
+      },
+      "validation_stress": {
+        "n": 3,
+        "wins": 2,
+        "losses": 1,
+        "net": 6.58098,
+        "pf": 2.3162,
+        "dd": 0.5203,
+        "avg_r": 0.43873,
+        "fees": 1.31015,
+        "funding": 0.0,
+        "counts": {
+          "candidates": 836,
+          "block:QUALITY": 101,
+          "block:ZONE_STALE": 46,
+          "block:WAIT_FRESH_MICRO_BOS": 157,
+          "block:NO_CHASE": 223,
+          "block:NET_RR": 34,
+          "block:STRUCTURE_ALIGNMENT": 51,
+          "block:session_or_shock": 189,
+          "block:AMD_OPPOSED": 30,
+          "block:SL_WIDE": 1,
+          "fills": 3,
+          "exit:TP1": 2,
+          "exit:TP2": 2,
+          "exit:SL": 1,
+          "block:cooldown": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "SOLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": 6.58098,
+            "pf": 2.3162,
+            "dd": 0,
+            "avg_r": 0.43873
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          }
+        },
+        "avg_hours": 1.25
+      }
+    },
+    "balanced_wider_reward": {
+      "train": {
+        "n": 83,
+        "wins": 35,
+        "losses": 48,
+        "net": -59.29809,
+        "pf": 0.6238,
+        "dd": 6.541,
+        "avg_r": -0.20159,
+        "fees": 39.24186,
+        "funding": 0.8426,
+        "counts": {
+          "candidates": 1474,
+          "block:session_or_shock": 309,
+          "block:NET_RR": 183,
+          "block:NO_CHASE": 189,
+          "block:QUALITY": 160,
+          "fills": 83,
+          "exit:SL": 44,
+          "block:AMD_OPPOSED": 66,
+          "block:WAIT_FRESH_MICRO_BOS": 380,
+          "block:correlated": 52,
+          "exit:TP1": 35,
+          "exit:LOCKED_SL": 20,
+          "block:rearm": 4,
+          "exit:TP2": 9,
+          "block:max_positions": 33,
+          "exit:V92_STRUCTURE_INVALIDATION": 4,
+          "block:cooldown": 15,
+          "exit:OPPOSITE_DISTRIBUTION": 6
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 8,
+            "losses": 11,
+            "net": -10.43553,
+            "pf": 0.7129,
+            "dd": 0,
+            "avg_r": -0.17628
+          },
+          "SOLUSDT": {
+            "n": 31,
+            "wins": 15,
+            "losses": 16,
+            "net": -10.46609,
+            "pf": 0.8093,
+            "dd": 0,
+            "avg_r": -0.11738
+          },
+          "XAUUSDT": {
+            "n": 5,
+            "wins": 2,
+            "losses": 3,
+            "net": -3.83632,
+            "pf": 0.5156,
+            "dd": 0,
+            "avg_r": -0.09182
+          },
+          "CLUSDT": {
+            "n": 28,
+            "wins": 10,
+            "losses": 18,
+            "net": -34.56015,
+            "pf": 0.409,
+            "dd": 0,
+            "avg_r": -0.3316
+          }
+        },
+        "avg_hours": 3.97
+      },
+      "train_stress": {
+        "n": 44,
+        "wins": 18,
+        "losses": 26,
+        "net": -50.44203,
+        "pf": 0.5268,
+        "dd": 5.4099,
+        "avg_r": -0.27047,
+        "fees": 30.63482,
+        "funding": 0.44555,
+        "counts": {
+          "candidates": 1546,
+          "block:session_or_shock": 318,
+          "block:NET_RR": 252,
+          "block:NO_CHASE": 215,
+          "block:QUALITY": 145,
+          "fills": 44,
+          "exit:SL": 24,
+          "block:AMD_OPPOSED": 78,
+          "block:WAIT_FRESH_MICRO_BOS": 441,
+          "block:correlated": 30,
+          "exit:TP1": 17,
+          "exit:LOCKED_SL": 9,
+          "block:rearm": 3,
+          "exit:TP2": 5,
+          "block:max_positions": 15,
+          "exit:OPPOSITE_DISTRIBUTION": 3,
+          "exit:V92_STRUCTURE_INVALIDATION": 3,
+          "block:cooldown": 5
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 9,
+            "wins": 4,
+            "losses": 5,
+            "net": -8.09768,
+            "pf": 0.6072,
+            "dd": 0,
+            "avg_r": -0.23671
+          },
+          "SOLUSDT": {
+            "n": 21,
+            "wins": 10,
+            "losses": 11,
+            "net": -13.70645,
+            "pf": 0.7,
+            "dd": 0,
+            "avg_r": -0.17602
+          },
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -7.91067,
+            "pf": 0.0967,
+            "dd": 0,
+            "avg_r": -0.45724
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 3,
+            "losses": 7,
+            "net": -20.72722,
+            "pf": 0.3426,
+            "dd": 0,
+            "avg_r": -0.42447
+          }
+        },
+        "avg_hours": 4.99
+      },
+      "validation": {
+        "n": 60,
+        "wins": 27,
+        "losses": 33,
+        "net": -23.1353,
+        "pf": 0.803,
+        "dd": 4.3104,
+        "avg_r": -0.12754,
+        "fees": 27.32539,
+        "funding": 0.02802,
+        "counts": {
+          "candidates": 736,
+          "block:QUALITY": 86,
+          "fills": 60,
+          "exit:TP1": 27,
+          "exit:TP2": 9,
+          "block:NET_RR": 72,
+          "block:rearm": 2,
+          "block:NO_CHASE": 86,
+          "block:WAIT_FRESH_MICRO_BOS": 171,
+          "block:correlated": 30,
+          "exit:LOCKED_SL": 10,
+          "block:AMD_OPPOSED": 25,
+          "block:SL_WIDE": 4,
+          "block:session_or_shock": 179,
+          "exit:SL": 33,
+          "block:cooldown": 12,
+          "block:max_positions": 9,
+          "exit:OPPOSITE_DISTRIBUTION": 8
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 24,
+            "wins": 9,
+            "losses": 15,
+            "net": -21.64958,
+            "pf": 0.5977,
+            "dd": 0,
+            "avg_r": -0.26333
+          },
+          "SOLUSDT": {
+            "n": 24,
+            "wins": 10,
+            "losses": 14,
+            "net": -6.83409,
+            "pf": 0.8634,
+            "dd": 0,
+            "avg_r": -0.13035
+          },
+          "XAUUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": 2.18406,
+            "pf": 1.8662,
+            "dd": 0,
+            "avg_r": 0.2538
+          },
+          "CLUSDT": {
+            "n": 9,
+            "wins": 6,
+            "losses": 3,
+            "net": 3.16432,
+            "pf": 1.2856,
+            "dd": 0,
+            "avg_r": 0.11493
+          }
+        },
+        "avg_hours": 1.96
+      },
+      "validation_stress": {
+        "n": 33,
+        "wins": 16,
+        "losses": 17,
+        "net": -7.25562,
+        "pf": 0.9053,
+        "dd": 3.3018,
+        "avg_r": -0.03924,
+        "fees": 21.31976,
+        "funding": 0.00536,
+        "counts": {
+          "candidates": 776,
+          "block:QUALITY": 84,
+          "fills": 33,
+          "exit:TP1": 16,
+          "exit:TP2": 8,
+          "block:NET_RR": 111,
+          "block:rearm": 2,
+          "block:NO_CHASE": 99,
+          "block:WAIT_FRESH_MICRO_BOS": 196,
+          "block:correlated": 16,
+          "exit:LOCKED_SL": 5,
+          "block:AMD_OPPOSED": 28,
+          "block:SL_WIDE": 4,
+          "block:session_or_shock": 181,
+          "exit:SL": 17,
+          "block:max_positions": 13,
+          "block:cooldown": 9,
+          "exit:OPPOSITE_DISTRIBUTION": 3
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 7,
+            "losses": 6,
+            "net": -3.73305,
+            "pf": 0.8687,
+            "dd": 0,
+            "avg_r": -0.00898
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 6,
+            "losses": 8,
+            "net": -2.50974,
+            "pf": 0.9289,
+            "dd": 0,
+            "avg_r": -0.06275
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "net": 4.5975,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 1.15436
+          },
+          "CLUSDT": {
+            "n": 5,
+            "wins": 2,
+            "losses": 3,
+            "net": -5.61032,
+            "pf": 0.5634,
+            "dd": 0,
+            "avg_r": -0.29076
+          }
+        },
+        "avg_hours": 2.8
+      }
+    },
+    "economic_wider_reward": {
+      "train": {
+        "n": 148,
+        "wins": 63,
+        "losses": 85,
+        "net": -85.20462,
+        "pf": 0.7009,
+        "dd": 9.5651,
+        "avg_r": -0.17756,
+        "fees": 68.7184,
+        "funding": 1.82731,
+        "counts": {
+          "candidates": 1181,
+          "block:session_or_shock": 272,
+          "block:NET_RR": 370,
+          "fills": 148,
+          "exit:SL": 84,
+          "block:AMD_OPPOSED": 48,
+          "block:cooldown": 28,
+          "block:QUALITY": 125,
+          "block:max_positions": 119,
+          "exit:TP1": 63,
+          "exit:LOCKED_SL": 31,
+          "block:correlated": 68,
+          "exit:OPPOSITE_DISTRIBUTION": 13,
+          "exit:TP2": 18,
+          "block:SL_INVALID": 2,
+          "block:SL_WIDE": 1,
+          "exit:END_MARK": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 34,
+            "wins": 16,
+            "losses": 18,
+            "net": -3.9836,
+            "pf": 0.9263,
+            "dd": 0,
+            "avg_r": -0.06326
+          },
+          "SOLUSDT": {
+            "n": 47,
+            "wins": 12,
+            "losses": 35,
+            "net": -82.14777,
+            "pf": 0.3296,
+            "dd": 0,
+            "avg_r": -0.51469
+          },
+          "XAUUSDT": {
+            "n": 16,
+            "wins": 10,
+            "losses": 6,
+            "net": 9.84446,
+            "pf": 1.4947,
+            "dd": 0,
+            "avg_r": 0.21445
+          },
+          "CLUSDT": {
+            "n": 51,
+            "wins": 25,
+            "losses": 26,
+            "net": -8.91772,
+            "pf": 0.8991,
+            "dd": 0,
+            "avg_r": -0.06606
+          }
+        },
+        "avg_hours": 5.05
+      },
+      "train_stress": {
+        "n": 91,
+        "wins": 35,
+        "losses": 56,
+        "net": -113.72851,
+        "pf": 0.5236,
+        "dd": 11.6581,
+        "avg_r": -0.28066,
+        "fees": 59.9818,
+        "funding": 1.06128,
+        "counts": {
+          "candidates": 1368,
+          "block:session_or_shock": 288,
+          "block:NET_RR": 666,
+          "fills": 91,
+          "exit:SL": 55,
+          "block:AMD_OPPOSED": 76,
+          "block:correlated": 46,
+          "exit:TP1": 35,
+          "exit:LOCKED_SL": 20,
+          "block:rearm": 3,
+          "exit:OPPOSITE_DISTRIBUTION": 6,
+          "block:cooldown": 16,
+          "block:QUALITY": 127,
+          "block:max_positions": 50,
+          "exit:TP2": 8,
+          "block:SL_INVALID": 4,
+          "block:SL_WIDE": 1,
+          "exit:END_MARK": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 15,
+            "wins": 6,
+            "losses": 9,
+            "net": -14.54142,
+            "pf": 0.5845,
+            "dd": 0,
+            "avg_r": -0.23734
+          },
+          "SOLUSDT": {
+            "n": 42,
+            "wins": 11,
+            "losses": 31,
+            "net": -91.81373,
+            "pf": 0.3051,
+            "dd": 0,
+            "avg_r": -0.51739
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 4,
+            "losses": 3,
+            "net": 2.78956,
+            "pf": 1.2002,
+            "dd": 0,
+            "avg_r": 0.14447
+          },
+          "CLUSDT": {
+            "n": 27,
+            "wins": 14,
+            "losses": 13,
+            "net": -10.16292,
+            "pf": 0.8237,
+            "dd": 0,
+            "avg_r": -0.04672
+          }
+        },
+        "avg_hours": 5.76
+      },
+      "validation": {
+        "n": 94,
+        "wins": 33,
+        "losses": 61,
+        "net": -81.73837,
+        "pf": 0.6238,
+        "dd": 9.2319,
+        "avg_r": -0.29322,
+        "fees": 41.07844,
+        "funding": -0.12556,
+        "counts": {
+          "candidates": 614,
+          "fills": 94,
+          "exit:SL": 61,
+          "exit:TP1": 32,
+          "exit:TP2": 12,
+          "block:NET_RR": 141,
+          "block:rearm": 1,
+          "block:correlated": 38,
+          "exit:LOCKED_SL": 12,
+          "block:AMD_OPPOSED": 15,
+          "block:SL_WIDE": 8,
+          "block:session_or_shock": 160,
+          "block:cooldown": 25,
+          "block:max_positions": 57,
+          "block:QUALITY": 72,
+          "exit:OPPOSITE_DISTRIBUTION": 8,
+          "block:risk": 3,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 34,
+            "wins": 10,
+            "losses": 24,
+            "net": -43.19514,
+            "pf": 0.5186,
+            "dd": 0,
+            "avg_r": -0.38211
+          },
+          "SOLUSDT": {
+            "n": 30,
+            "wins": 12,
+            "losses": 18,
+            "net": -4.11511,
+            "pf": 0.9328,
+            "dd": 0,
+            "avg_r": -0.1529
+          },
+          "XAUUSDT": {
+            "n": 14,
+            "wins": 4,
+            "losses": 10,
+            "net": -24.12508,
+            "pf": 0.3513,
+            "dd": 0,
+            "avg_r": -0.4551
+          },
+          "CLUSDT": {
+            "n": 16,
+            "wins": 7,
+            "losses": 9,
+            "net": -10.30302,
+            "pf": 0.6468,
+            "dd": 0,
+            "avg_r": -0.22581
+          }
+        },
+        "avg_hours": 3.86
+      },
+      "validation_stress": {
+        "n": 61,
+        "wins": 24,
+        "losses": 37,
+        "net": -44.49989,
+        "pf": 0.7267,
+        "dd": 6.3465,
+        "avg_r": -0.1929,
+        "fees": 37.3656,
+        "funding": -0.02232,
+        "counts": {
+          "candidates": 670,
+          "block:NET_RR": 268,
+          "fills": 61,
+          "exit:TP1": 23,
+          "exit:TP2": 9,
+          "block:rearm": 1,
+          "exit:SL": 37,
+          "block:correlated": 36,
+          "exit:LOCKED_SL": 10,
+          "block:AMD_OPPOSED": 23,
+          "block:SL_WIDE": 8,
+          "block:session_or_shock": 160,
+          "block:cooldown": 19,
+          "block:max_positions": 27,
+          "block:QUALITY": 66,
+          "exit:OPPOSITE_DISTRIBUTION": 4,
+          "block:SL_INVALID": 1,
+          "exit:END_MARK": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 25,
+            "wins": 8,
+            "losses": 17,
+            "net": -32.86324,
+            "pf": 0.5673,
+            "dd": 0,
+            "avg_r": -0.316
+          },
+          "SOLUSDT": {
+            "n": 20,
+            "wins": 10,
+            "losses": 10,
+            "net": 7.67132,
+            "pf": 1.1816,
+            "dd": 0,
+            "avg_r": 0.03601
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 2,
+            "losses": 4,
+            "net": -9.57192,
+            "pf": 0.4835,
+            "dd": 0,
+            "avg_r": -0.35743
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 4,
+            "losses": 6,
+            "net": -9.73604,
+            "pf": 0.6273,
+            "dd": 0,
+            "avg_r": -0.24423
+          }
+        },
+        "avg_hours": 5.11
+      }
+    },
+    "balanced_time": {
+      "train": {
+        "n": 41,
+        "wins": 16,
+        "losses": 25,
+        "net": -32.37061,
+        "pf": 0.5696,
+        "dd": 3.4454,
+        "avg_r": -0.18077,
+        "fees": 19.14188,
+        "funding": 0.31355,
+        "counts": {
+          "candidates": 1575,
+          "block:session_or_shock": 320,
+          "block:NET_RR": 263,
+          "block:NO_CHASE": 225,
+          "block:QUALITY": 153,
+          "fills": 41,
+          "exit:SL": 15,
+          "block:AMD_OPPOSED": 77,
+          "block:WAIT_FRESH_MICRO_BOS": 452,
+          "block:correlated": 20,
+          "exit:TP1": 14,
+          "exit:LOCKED_SL": 8,
+          "block:rearm": 3,
+          "exit:TP2": 5,
+          "block:cooldown": 13,
+          "block:max_positions": 8,
+          "exit:V92_NO_FOLLOW_THROUGH": 10,
+          "exit:OPPOSITE_DISTRIBUTION": 1,
+          "exit:V92_STRUCTURE_INVALIDATION": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 3,
+            "losses": 4,
+            "net": -4.63069,
+            "pf": 0.6461,
+            "dd": 0,
+            "avg_r": -0.15594
+          },
+          "SOLUSDT": {
+            "n": 21,
+            "wins": 9,
+            "losses": 12,
+            "net": -8.87747,
+            "pf": 0.7372,
+            "dd": 0,
+            "avg_r": -0.10721
+          },
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 2,
+            "losses": 2,
+            "net": -2.31471,
+            "pf": 0.4142,
+            "dd": 0,
+            "avg_r": -0.1078
+          },
+          "CLUSDT": {
+            "n": 9,
+            "wins": 2,
+            "losses": 7,
+            "net": -16.54774,
+            "pf": 0.3215,
+            "dd": 0,
+            "avg_r": -0.40418
+          }
+        },
+        "avg_hours": 3.64
+      },
+      "train_stress": {
+        "n": 12,
+        "wins": 2,
+        "losses": 10,
+        "net": -34.62804,
+        "pf": 0.1111,
+        "dd": 4.4035,
+        "avg_r": -0.58581,
+        "fees": 6.76714,
+        "funding": 0.00887,
+        "counts": {
+          "candidates": 1647,
+          "block:session_or_shock": 327,
+          "block:NET_RR": 326,
+          "block:NO_CHASE": 242,
+          "block:QUALITY": 146,
+          "block:AMD_OPPOSED": 86,
+          "block:WAIT_FRESH_MICRO_BOS": 496,
+          "fills": 12,
+          "block:correlated": 8,
+          "exit:SL": 6,
+          "exit:V92_NO_FOLLOW_THROUGH": 4,
+          "block:cooldown": 4,
+          "exit:TP1": 2,
+          "exit:LOCKED_SL": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 1,
+            "losses": 2,
+            "net": -5.08643,
+            "pf": 0.2971,
+            "dd": 0,
+            "avg_r": -0.3489
+          },
+          "SOLUSDT": {
+            "n": 5,
+            "wins": 1,
+            "losses": 4,
+            "net": -13.75307,
+            "pf": 0.1366,
+            "dd": 0,
+            "avg_r": -0.55182
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 0,
+            "losses": 4,
+            "net": -15.78854,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -0.80598
+          }
+        },
+        "avg_hours": 1.9
+      },
+      "validation": {
+        "n": 33,
+        "wins": 14,
+        "losses": 19,
+        "net": -14.3017,
+        "pf": 0.7836,
+        "dd": 3.9439,
+        "avg_r": -0.0854,
+        "fees": 14.37313,
+        "funding": 0.05309,
+        "counts": {
+          "candidates": 788,
+          "block:QUALITY": 96,
+          "fills": 33,
+          "exit:TP1": 12,
+          "exit:TP2": 9,
+          "block:NET_RR": 116,
+          "block:rearm": 6,
+          "block:NO_CHASE": 95,
+          "block:WAIT_FRESH_MICRO_BOS": 194,
+          "exit:V92_NO_FOLLOW_THROUGH": 7,
+          "block:session_or_shock": 185,
+          "block:AMD_OPPOSED": 26,
+          "block:SL_WIDE": 4,
+          "block:correlated": 19,
+          "exit:SL": 14,
+          "block:cooldown": 7,
+          "block:max_positions": 7,
+          "exit:LOCKED_SL": 3
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 7,
+            "losses": 6,
+            "net": 0.24254,
+            "pf": 1.0087,
+            "dd": 0,
+            "avg_r": 0.08116
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 6,
+            "losses": 8,
+            "net": -6.4649,
+            "pf": 0.779,
+            "dd": 0,
+            "avg_r": -0.12571
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 0,
+            "losses": 1,
+            "net": -0.47328,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -0.12786
+          },
+          "CLUSDT": {
+            "n": 5,
+            "wins": 1,
+            "losses": 4,
+            "net": -7.60607,
+            "pf": 0.1173,
+            "dd": 0,
+            "avg_r": -0.3971
+          }
+        },
+        "avg_hours": 1.69
+      },
+      "validation_stress": {
+        "n": 19,
+        "wins": 9,
+        "losses": 10,
+        "net": -10.83,
+        "pf": 0.7339,
+        "dd": 1.7322,
+        "avg_r": -0.1132,
+        "fees": 10.28945,
+        "funding": 0.03901,
+        "counts": {
+          "candidates": 820,
+          "block:QUALITY": 75,
+          "block:NET_RR": 150,
+          "block:WAIT_FRESH_MICRO_BOS": 232,
+          "fills": 19,
+          "exit:TP1": 7,
+          "exit:LOCKED_SL": 3,
+          "block:rearm": 1,
+          "block:NO_CHASE": 111,
+          "exit:V92_NO_FOLLOW_THROUGH": 6,
+          "block:session_or_shock": 187,
+          "block:AMD_OPPOSED": 32,
+          "block:SL_WIDE": 4,
+          "block:correlated": 7,
+          "exit:SL": 6,
+          "exit:TP2": 3,
+          "block:cooldown": 2,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 9,
+            "wins": 2,
+            "losses": 7,
+            "net": -21.72548,
+            "pf": 0.2005,
+            "dd": 0,
+            "avg_r": -0.48383
+          },
+          "SOLUSDT": {
+            "n": 9,
+            "wins": 6,
+            "losses": 3,
+            "net": 10.15181,
+            "pf": 1.751,
+            "dd": 0,
+            "avg_r": 0.22833
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "net": 0.74367,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.14873
+          }
+        },
+        "avg_hours": 1.45
+      }
+    },
+    "strict_wider_reward": {
+      "train": {
+        "n": 30,
+        "wins": 13,
+        "losses": 17,
+        "net": -16.86166,
+        "pf": 0.6823,
+        "dd": 1.9624,
+        "avg_r": -0.15351,
+        "fees": 14.34403,
+        "funding": 0.23169,
+        "counts": {
+          "candidates": 1576,
+          "block:session_or_shock": 316,
+          "block:NET_RR": 73,
+          "block:NO_CHASE": 328,
+          "block:QUALITY": 247,
+          "block:STRUCTURE_ALIGNMENT": 94,
+          "block:AMD_OPPOSED": 65,
+          "block:WAIT_FRESH_MICRO_BOS": 329,
+          "block:ZONE_STALE": 72,
+          "fills": 30,
+          "block:correlated": 16,
+          "exit:SL": 14,
+          "exit:V92_STRUCTURE_INVALIDATION": 4,
+          "exit:TP1": 12,
+          "exit:TP2": 4,
+          "exit:LOCKED_SL": 5,
+          "block:cooldown": 3,
+          "block:max_positions": 3,
+          "exit:OPPOSITE_DISTRIBUTION": 3
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 6,
+            "wins": 1,
+            "losses": 5,
+            "net": -11.49994,
+            "pf": 0.2099,
+            "dd": 0,
+            "avg_r": -0.59875
+          },
+          "SOLUSDT": {
+            "n": 11,
+            "wins": 6,
+            "losses": 5,
+            "net": -2.6155,
+            "pf": 0.863,
+            "dd": 0,
+            "avg_r": -0.02124
+          },
+          "XAUUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": -0.74831,
+            "pf": 0.7917,
+            "dd": 0,
+            "avg_r": 0.0746
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 4,
+            "losses": 6,
+            "net": -1.99791,
+            "pf": 0.8738,
+            "dd": 0,
+            "avg_r": -0.10028
+          }
+        },
+        "avg_hours": 6.77
+      },
+      "train_stress": {
+        "n": 13,
+        "wins": 6,
+        "losses": 7,
+        "net": -10.24436,
+        "pf": 0.6435,
+        "dd": 2.0173,
+        "avg_r": -0.17723,
+        "fees": 9.20381,
+        "funding": 0.16386,
+        "counts": {
+          "candidates": 1607,
+          "block:session_or_shock": 323,
+          "block:NET_RR": 92,
+          "block:NO_CHASE": 345,
+          "block:QUALITY": 206,
+          "block:STRUCTURE_ALIGNMENT": 101,
+          "block:AMD_OPPOSED": 75,
+          "block:WAIT_FRESH_MICRO_BOS": 364,
+          "block:ZONE_STALE": 78,
+          "fills": 13,
+          "block:correlated": 8,
+          "exit:SL": 6,
+          "exit:V92_STRUCTURE_INVALIDATION": 2,
+          "exit:TP1": 5,
+          "exit:TP2": 2,
+          "exit:LOCKED_SL": 1,
+          "block:cooldown": 2,
+          "exit:OPPOSITE_DISTRIBUTION": 2
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 1,
+            "wins": 0,
+            "losses": 1,
+            "net": -3.88485,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -0.98026
+          },
+          "SOLUSDT": {
+            "n": 7,
+            "wins": 3,
+            "losses": 4,
+            "net": -8.33895,
+            "pf": 0.5097,
+            "dd": 0,
+            "avg_r": -0.29056
+          },
+          "XAUUSDT": {
+            "n": 2,
+            "wins": 1,
+            "losses": 1,
+            "net": -3.0248,
+            "pf": 0.2187,
+            "dd": 0,
+            "avg_r": -0.28849
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": 5.00424,
+            "pf": 2.2592,
+            "dd": 0,
+            "avg_r": 0.42908
+          }
+        },
+        "avg_hours": 9.21
+      },
+      "validation": {
+        "n": 29,
+        "wins": 13,
+        "losses": 16,
+        "net": -10.83674,
+        "pf": 0.817,
+        "dd": 3.0836,
+        "avg_r": -0.14873,
+        "fees": 12.81932,
+        "funding": -0.04326,
+        "counts": {
+          "candidates": 792,
+          "block:QUALITY": 110,
+          "block:ZONE_STALE": 42,
+          "block:WAIT_FRESH_MICRO_BOS": 160,
+          "fills": 29,
+          "exit:TP1": 13,
+          "exit:LOCKED_SL": 7,
+          "block:NET_RR": 28,
+          "block:rearm": 1,
+          "block:NO_CHASE": 137,
+          "exit:SL": 16,
+          "block:session_or_shock": 187,
+          "block:AMD_OPPOSED": 22,
+          "block:STRUCTURE_ALIGNMENT": 49,
+          "block:correlated": 16,
+          "block:cooldown": 3,
+          "block:max_positions": 7,
+          "exit:TP2": 5,
+          "block:SL_WIDE": 1,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 10,
+            "wins": 4,
+            "losses": 6,
+            "net": -7.6269,
+            "pf": 0.6828,
+            "dd": 0,
+            "avg_r": -0.21009
+          },
+          "SOLUSDT": {
+            "n": 15,
+            "wins": 7,
+            "losses": 8,
+            "net": 0.79551,
+            "pf": 1.0281,
+            "dd": 0,
+            "avg_r": -0.08295
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 0,
+            "losses": 1,
+            "net": -3.27423,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -1.00804
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "losses": 1,
+            "net": -0.73112,
+            "pf": 0.7996,
+            "dd": 0,
+            "avg_r": 0.01333
+          }
+        },
+        "avg_hours": 1.84
+      },
+      "validation_stress": {
+        "n": 18,
+        "wins": 8,
+        "losses": 10,
+        "net": -9.83081,
+        "pf": 0.7813,
+        "dd": 2.741,
+        "avg_r": -0.13788,
+        "fees": 11.08425,
+        "funding": 0.02161,
+        "counts": {
+          "candidates": 812,
+          "block:QUALITY": 101,
+          "block:ZONE_STALE": 46,
+          "block:WAIT_FRESH_MICRO_BOS": 174,
+          "fills": 18,
+          "exit:TP1": 8,
+          "exit:LOCKED_SL": 3,
+          "block:NET_RR": 41,
+          "block:rearm": 1,
+          "block:NO_CHASE": 145,
+          "block:session_or_shock": 187,
+          "block:AMD_OPPOSED": 29,
+          "block:STRUCTURE_ALIGNMENT": 49,
+          "block:correlated": 12,
+          "exit:SL": 10,
+          "block:cooldown": 2,
+          "block:max_positions": 6,
+          "exit:TP2": 4,
+          "block:SL_WIDE": 1,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 8,
+            "wins": 4,
+            "losses": 4,
+            "net": -4.38973,
+            "pf": 0.7735,
+            "dd": 0,
+            "avg_r": -0.07106
+          },
+          "SOLUSDT": {
+            "n": 9,
+            "wins": 4,
+            "losses": 5,
+            "net": -1.51337,
+            "pf": 0.93,
+            "dd": 0,
+            "avg_r": -0.10149
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 0,
+            "losses": 1,
+            "net": -3.92772,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -1.0
+          }
+        },
+        "avg_hours": 1.74
+      },
+      "holdout": {
+        "n": 20,
+        "wins": 10,
+        "losses": 10,
+        "net": -1.15443,
+        "pf": 0.964,
+        "dd": 1.8796,
+        "avg_r": -0.03844,
+        "fees": 9.38745,
+        "funding": 0.01406,
+        "counts": {
+          "candidates": 639,
+          "block:AMD_OPPOSED": 17,
+          "block:WAIT_FRESH_MICRO_BOS": 147,
+          "block:session_or_shock": 95,
+          "block:ZONE_STALE": 30,
+          "block:NO_CHASE": 138,
+          "block:STRUCTURE_ALIGNMENT": 55,
+          "fills": 20,
+          "block:correlated": 17,
+          "exit:SL": 10,
+          "block:QUALITY": 91,
+          "block:NET_RR": 27,
+          "exit:TP1": 10,
+          "exit:TP2": 4,
+          "exit:OPPOSITE_DISTRIBUTION": 2,
+          "block:cooldown": 2,
+          "exit:LOCKED_SL": 4
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 10,
+            "wins": 5,
+            "losses": 5,
+            "net": -3.21993,
+            "pf": 0.8185,
+            "dd": 0,
+            "avg_r": -0.06613
+          },
+          "SOLUSDT": {
+            "n": 8,
+            "wins": 4,
+            "losses": 4,
+            "net": 2.32137,
+            "pf": 1.2149,
+            "dd": 0,
+            "avg_r": -0.03601
+          },
+          "XAUUSDT": {
+            "n": 2,
+            "wins": 1,
+            "losses": 1,
+            "net": -0.25587,
+            "pf": 0.9276,
+            "dd": 0,
+            "avg_r": 0.09032
+          },
+          "CLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          }
+        },
+        "avg_hours": 2.98
+      },
+      "holdout_stress": {
+        "n": 8,
+        "wins": 2,
+        "losses": 6,
+        "net": -12.93272,
+        "pf": 0.4787,
+        "dd": 2.7352,
+        "avg_r": -0.44603,
+        "fees": 5.20848,
+        "funding": 0.0118,
+        "counts": {
+          "candidates": 650,
+          "block:AMD_OPPOSED": 16,
+          "block:WAIT_FRESH_MICRO_BOS": 156,
+          "block:session_or_shock": 96,
+          "block:ZONE_STALE": 29,
+          "block:NO_CHASE": 141,
+          "block:STRUCTURE_ALIGNMENT": 56,
+          "block:NET_RR": 43,
+          "block:QUALITY": 89,
+          "fills": 8,
+          "block:correlated": 15,
+          "exit:SL": 6,
+          "block:cooldown": 1,
+          "exit:TP1": 2,
+          "exit:TP2": 1,
+          "exit:OPPOSITE_DISTRIBUTION": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -7.26563,
+            "pf": 0.413,
+            "dd": 0,
+            "avg_r": -0.48955
+          },
+          "SOLUSDT": {
+            "n": 3,
+            "wins": 1,
+            "losses": 2,
+            "net": -1.85032,
+            "pf": 0.7852,
+            "dd": 0,
+            "avg_r": -0.2044
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 0,
+            "losses": 1,
+            "net": -3.81676,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -0.99686
+          },
+          "CLUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          }
+        },
+        "avg_hours": 4.2
+      },
+      "earlier_check": {
+        "n": 12,
+        "wins": 4,
+        "losses": 8,
+        "net": -12.20821,
+        "pf": 0.4522,
+        "dd": 1.9903,
+        "avg_r": -0.35502,
+        "fees": 5.76219,
+        "funding": -0.07277,
+        "counts": {
+          "candidates": 560,
+          "block:session_or_shock": 117,
+          "block:QUALITY": 91,
+          "block:NO_CHASE": 98,
+          "block:AMD_OPPOSED": 19,
+          "block:NET_RR": 23,
+          "block:STRUCTURE_ALIGNMENT": 34,
+          "block:WAIT_FRESH_MICRO_BOS": 129,
+          "block:ZONE_STALE": 18,
+          "fills": 12,
+          "block:correlated": 11,
+          "exit:TP1": 4,
+          "exit:LOCKED_SL": 2,
+          "block:cooldown": 6,
+          "block:max_positions": 1,
+          "exit:SL": 7,
+          "block:rearm": 1,
+          "exit:OPPOSITE_DISTRIBUTION": 1,
+          "exit:V92_STRUCTURE_INVALIDATION": 1,
+          "exit:TP2": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 0,
+            "losses": 3,
+            "net": -6.89487,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -0.86473
+          },
+          "SOLUSDT": {
+            "n": 5,
+            "wins": 3,
+            "losses": 2,
+            "net": 0.21976,
+            "pf": 1.0339,
+            "dd": 0,
+            "avg_r": 0.07631
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "losses": 3,
+            "net": -5.5331,
+            "pf": 0.3788,
+            "dd": 0,
+            "avg_r": -0.51191
+          }
+        },
+        "avg_hours": 2.44
+      },
+      "earlier_check_stress": {
+        "n": 3,
+        "wins": 1,
+        "losses": 2,
+        "net": -4.9906,
+        "pf": 0.3828,
+        "dd": 0.5831,
+        "avg_r": -0.39684,
+        "fees": 2.16222,
+        "funding": 0.0,
+        "counts": {
+          "candidates": 573,
+          "block:session_or_shock": 118,
+          "block:QUALITY": 80,
+          "block:NO_CHASE": 107,
+          "block:AMD_OPPOSED": 21,
+          "block:NET_RR": 33,
+          "block:STRUCTURE_ALIGNMENT": 44,
+          "block:WAIT_FRESH_MICRO_BOS": 144,
+          "block:ZONE_STALE": 21,
+          "fills": 3,
+          "exit:SL": 2,
+          "block:cooldown": 1,
+          "exit:TP1": 1,
+          "exit:OPPOSITE_DISTRIBUTION": 1,
+          "block:correlated": 1
+        },
+        "symbol": {
+          "BTCUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "SOLUSDT": {
+            "n": 1,
+            "wins": 0,
+            "losses": 1,
+            "net": -4.26185,
+            "pf": 0.0,
+            "dd": 0,
+            "avg_r": -1.0
+          },
+          "XAUUSDT": {
+            "n": 0,
+            "wins": 0,
+            "losses": 0,
+            "net": 0,
+            "pf": null,
+            "dd": 0,
+            "avg_r": 0.0
+          },
+          "CLUSDT": {
+            "n": 2,
+            "wins": 1,
+            "losses": 1,
+            "net": -0.72875,
+            "pf": 0.8094,
+            "dd": 0,
+            "avg_r": -0.09526
+          }
+        },
+        "avg_hours": 1.25
+      }
+    }
+  },
+  "method": "same closed indicator engine, next M5 open, adverse first, actual funding, no historical news/holiday quotes, two positions, 1k equity, 20 margin x20, base fee/slip 0.06%/0.01% per side",
+  "selected": "strict_wider_reward",
+  "fit_qualified": false,
+  "qualified": false,
+  "initial_locked_results": {
+    "train": {
+      "n": 27,
+      "wins": 14,
+      "losses": 13,
+      "net": -1.4071,
+      "pf": 0.9647,
+      "dd": 1.2652,
+      "avg_r": 0.00205,
+      "fees": 12.91193,
+      "funding": 0.14803,
+      "counts": {
+        "candidates": 1584,
+        "block:session_or_shock": 315,
+        "block:NET_RR": 56,
+        "block:NO_CHASE": 339,
+        "block:QUALITY": 207,
+        "block:STRUCTURE_ALIGNMENT": 97,
+        "block:AMD_OPPOSED": 73,
+        "block:WAIT_FRESH_MICRO_BOS": 349,
+        "block:ZONE_STALE": 95,
+        "fills": 27,
+        "block:correlated": 19,
+        "exit:SL": 10,
+        "exit:V92_STRUCTURE_INVALIDATION": 4,
+        "exit:TP1": 13,
+        "exit:TP2": 4,
+        "exit:LOCKED_SL": 6,
+        "block:cooldown": 4,
+        "block:max_positions": 3,
+        "exit:OPPOSITE_DISTRIBUTION": 3
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 4,
+          "wins": 1,
+          "losses": 3,
+          "net": -4.96039,
+          "pf": 0.3811,
+          "dd": 0,
+          "avg_r": -0.40344
+        },
+        "SOLUSDT": {
+          "n": 11,
+          "wins": 7,
+          "losses": 4,
+          "net": 2.99894,
+          "pf": 1.1908,
+          "dd": 0,
+          "avg_r": 0.13165
+        },
+        "XAUUSDT": {
+          "n": 3,
+          "wins": 2,
+          "losses": 1,
+          "net": -0.74831,
+          "pf": 0.7917,
+          "dd": 0,
+          "avg_r": 0.0746
+        },
+        "CLUSDT": {
+          "n": 9,
+          "wins": 4,
+          "losses": 5,
+          "net": 1.30266,
+          "pf": 1.1039,
+          "dd": 0,
+          "avg_r": -0.00032
+        }
+      },
+      "avg_hours": 6.64
+    },
+    "train_stress": {
+      "n": 11,
+      "wins": 6,
+      "losses": 5,
+      "net": -2.67523,
+      "pf": 0.8738,
+      "dd": 1.0181,
+      "avg_r": -0.02943,
+      "fees": 7.77112,
+      "funding": 0.08564,
+      "counts": {
+        "candidates": 1618,
+        "block:session_or_shock": 323,
+        "block:NET_RR": 72,
+        "block:NO_CHASE": 350,
+        "block:QUALITY": 208,
+        "block:STRUCTURE_ALIGNMENT": 101,
+        "block:AMD_OPPOSED": 75,
+        "block:WAIT_FRESH_MICRO_BOS": 367,
+        "block:ZONE_STALE": 102,
+        "fills": 11,
+        "exit:SL": 4,
+        "exit:V92_STRUCTURE_INVALIDATION": 2,
+        "exit:TP1": 5,
+        "exit:TP2": 2,
+        "exit:LOCKED_SL": 1,
+        "block:cooldown": 2,
+        "block:correlated": 7,
+        "exit:OPPOSITE_DISTRIBUTION": 2
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        },
+        "SOLUSDT": {
+          "n": 6,
+          "wins": 3,
+          "losses": 3,
+          "net": -4.65466,
+          "pf": 0.6515,
+          "dd": 0,
+          "avg_r": -0.17232
+        },
+        "XAUUSDT": {
+          "n": 2,
+          "wins": 1,
+          "losses": 1,
+          "net": -3.0248,
+          "pf": 0.2187,
+          "dd": 0,
+          "avg_r": -0.28849
+        },
+        "CLUSDT": {
+          "n": 3,
+          "wins": 2,
+          "losses": 1,
+          "net": 5.00424,
+          "pf": 2.2592,
+          "dd": 0,
+          "avg_r": 0.42908
+        }
+      },
+      "avg_hours": 8.7
+    },
+    "validation": {
+      "n": 26,
+      "wins": 11,
+      "losses": 15,
+      "net": -15.42934,
+      "pf": 0.7062,
+      "dd": 2.59,
+      "avg_r": -0.21693,
+      "fees": 11.83161,
+      "funding": -0.04974,
+      "counts": {
+        "candidates": 807,
+        "block:QUALITY": 120,
+        "block:ZONE_STALE": 53,
+        "block:WAIT_FRESH_MICRO_BOS": 166,
+        "fills": 26,
+        "exit:TP1": 11,
+        "exit:LOCKED_SL": 6,
+        "block:NET_RR": 23,
+        "block:rearm": 1,
+        "block:NO_CHASE": 142,
+        "exit:SL": 15,
+        "block:session_or_shock": 188,
+        "block:AMD_OPPOSED": 20,
+        "block:STRUCTURE_ALIGNMENT": 49,
+        "block:correlated": 9,
+        "block:cooldown": 2,
+        "block:max_positions": 7,
+        "exit:TP2": 4,
+        "block:SL_WIDE": 1,
+        "exit:OPPOSITE_DISTRIBUTION": 1
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 8,
+          "wins": 3,
+          "losses": 5,
+          "net": -7.86615,
+          "pf": 0.5453,
+          "dd": 0,
+          "avg_r": -0.31669
+        },
+        "SOLUSDT": {
+          "n": 14,
+          "wins": 6,
+          "losses": 8,
+          "net": -3.55784,
+          "pf": 0.8742,
+          "dd": 0,
+          "avg_r": -0.15276
+        },
+        "XAUUSDT": {
+          "n": 1,
+          "wins": 0,
+          "losses": 1,
+          "net": -3.27423,
+          "pf": 0.0,
+          "dd": 0,
+          "avg_r": -1.00804
+        },
+        "CLUSDT": {
+          "n": 3,
+          "wins": 2,
+          "losses": 1,
+          "net": -0.73112,
+          "pf": 0.7996,
+          "dd": 0,
+          "avg_r": 0.01333
+        }
+      },
+      "avg_hours": 1.62
+    },
+    "validation_stress": {
+      "n": 14,
+      "wins": 6,
+      "losses": 8,
+      "net": -10.2496,
+      "pf": 0.708,
+      "dd": 2.247,
+      "avg_r": -0.18521,
+      "fees": 8.98208,
+      "funding": 0.01537,
+      "counts": {
+        "candidates": 827,
+        "block:QUALITY": 102,
+        "block:ZONE_STALE": 57,
+        "block:WAIT_FRESH_MICRO_BOS": 184,
+        "fills": 14,
+        "exit:TP1": 6,
+        "exit:LOCKED_SL": 2,
+        "block:NET_RR": 37,
+        "block:rearm": 1,
+        "block:NO_CHASE": 152,
+        "block:session_or_shock": 188,
+        "block:AMD_OPPOSED": 29,
+        "block:STRUCTURE_ALIGNMENT": 49,
+        "exit:SL": 8,
+        "block:cooldown": 2,
+        "block:correlated": 5,
+        "block:max_positions": 6,
+        "exit:TP2": 3,
+        "block:SL_WIDE": 1,
+        "exit:OPPOSITE_DISTRIBUTION": 1
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 5,
+          "wins": 3,
+          "losses": 2,
+          "net": -0.88455,
+          "pf": 0.9069,
+          "dd": 0,
+          "avg_r": 0.02468
+        },
+        "SOLUSDT": {
+          "n": 8,
+          "wins": 3,
+          "losses": 5,
+          "net": -5.43733,
+          "pf": 0.7491,
+          "dd": 0,
+          "avg_r": -0.21455
+        },
+        "XAUUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        },
+        "CLUSDT": {
+          "n": 1,
+          "wins": 0,
+          "losses": 1,
+          "net": -3.92772,
+          "pf": 0.0,
+          "dd": 0,
+          "avg_r": -1.0
+        }
+      },
+      "avg_hours": 1.4
+    },
+    "holdout": {
+      "n": 18,
+      "wins": 8,
+      "losses": 10,
+      "net": -6.4416,
+      "pf": 0.7934,
+      "dd": 2.0274,
+      "avg_r": -0.17021,
+      "fees": 8.42735,
+      "funding": 0.01168,
+      "counts": {
+        "candidates": 641,
+        "block:AMD_OPPOSED": 17,
+        "block:WAIT_FRESH_MICRO_BOS": 155,
+        "block:session_or_shock": 95,
+        "block:ZONE_STALE": 36,
+        "block:NO_CHASE": 141,
+        "block:STRUCTURE_ALIGNMENT": 55,
+        "fills": 18,
+        "block:correlated": 17,
+        "exit:SL": 10,
+        "block:QUALITY": 82,
+        "block:NET_RR": 24,
+        "exit:TP1": 8,
+        "exit:OPPOSITE_DISTRIBUTION": 2,
+        "exit:LOCKED_SL": 4,
+        "exit:TP2": 2,
+        "block:cooldown": 1
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 8,
+          "wins": 4,
+          "losses": 4,
+          "net": -3.20125,
+          "pf": 0.7756,
+          "dd": 0,
+          "avg_r": -0.10692
+        },
+        "SOLUSDT": {
+          "n": 8,
+          "wins": 3,
+          "losses": 5,
+          "net": -2.98448,
+          "pf": 0.7769,
+          "dd": 0,
+          "avg_r": -0.29864
+        },
+        "XAUUSDT": {
+          "n": 2,
+          "wins": 1,
+          "losses": 1,
+          "net": -0.25587,
+          "pf": 0.9276,
+          "dd": 0,
+          "avg_r": 0.09032
+        },
+        "CLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        }
+      },
+      "avg_hours": 3.16
+    },
+    "holdout_stress": {
+      "n": 7,
+      "wins": 2,
+      "losses": 5,
+      "net": -9.15168,
+      "pf": 0.5657,
+      "dd": 2.3626,
+      "avg_r": -0.36699,
+      "fees": 4.49199,
+      "funding": 0.0094,
+      "counts": {
+        "candidates": 650,
+        "block:AMD_OPPOSED": 17,
+        "block:WAIT_FRESH_MICRO_BOS": 158,
+        "block:session_or_shock": 96,
+        "block:ZONE_STALE": 35,
+        "block:NO_CHASE": 142,
+        "block:STRUCTURE_ALIGNMENT": 56,
+        "block:NET_RR": 39,
+        "block:QUALITY": 85,
+        "fills": 7,
+        "block:correlated": 15,
+        "exit:SL": 5,
+        "exit:TP1": 2,
+        "exit:TP2": 1,
+        "exit:OPPOSITE_DISTRIBUTION": 1
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 3,
+          "wins": 1,
+          "losses": 2,
+          "net": -3.49173,
+          "pf": 0.5951,
+          "dd": 0,
+          "avg_r": -0.31962
+        },
+        "SOLUSDT": {
+          "n": 3,
+          "wins": 1,
+          "losses": 2,
+          "net": -1.84319,
+          "pf": 0.7864,
+          "dd": 0,
+          "avg_r": -0.2044
+        },
+        "XAUUSDT": {
+          "n": 1,
+          "wins": 0,
+          "losses": 1,
+          "net": -3.81676,
+          "pf": 0.0,
+          "dd": 0,
+          "avg_r": -0.99686
+        },
+        "CLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        }
+      },
+      "avg_hours": 4.69
+    },
+    "earlier_check": {
+      "n": 11,
+      "wins": 4,
+      "losses": 7,
+      "net": -8.22756,
+      "pf": 0.5506,
+      "dd": 1.5934,
+      "avg_r": -0.29639,
+      "fees": 5.28014,
+      "funding": -0.07277,
+      "counts": {
+        "candidates": 561,
+        "block:session_or_shock": 117,
+        "block:QUALITY": 88,
+        "block:NO_CHASE": 98,
+        "block:AMD_OPPOSED": 19,
+        "block:NET_RR": 21,
+        "block:STRUCTURE_ALIGNMENT": 36,
+        "block:WAIT_FRESH_MICRO_BOS": 131,
+        "block:ZONE_STALE": 22,
+        "fills": 11,
+        "block:correlated": 10,
+        "exit:TP1": 4,
+        "exit:LOCKED_SL": 2,
+        "block:cooldown": 6,
+        "block:max_positions": 1,
+        "exit:SL": 6,
+        "block:rearm": 1,
+        "exit:OPPOSITE_DISTRIBUTION": 1,
+        "exit:V92_STRUCTURE_INVALIDATION": 1,
+        "exit:TP2": 1
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 3,
+          "wins": 0,
+          "losses": 3,
+          "net": -6.89487,
+          "pf": 0.0,
+          "dd": 0,
+          "avg_r": -0.86473
+        },
+        "SOLUSDT": {
+          "n": 4,
+          "wins": 3,
+          "losses": 1,
+          "net": 4.20041,
+          "pf": 2.6768,
+          "dd": 0,
+          "avg_r": 0.34539
+        },
+        "XAUUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        },
+        "CLUSDT": {
+          "n": 4,
+          "wins": 1,
+          "losses": 3,
+          "net": -5.5331,
+          "pf": 0.3788,
+          "dd": 0,
+          "avg_r": -0.51191
+        }
+      },
+      "avg_hours": 2.58
+    },
+    "earlier_check_stress": {
+      "n": 2,
+      "wins": 1,
+      "losses": 1,
+      "net": -0.72875,
+      "pf": 0.8094,
+      "dd": 0.5343,
+      "avg_r": -0.09526,
+      "fees": 1.43914,
+      "funding": 0.0,
+      "counts": {
+        "candidates": 574,
+        "block:session_or_shock": 118,
+        "block:QUALITY": 81,
+        "block:NO_CHASE": 107,
+        "block:AMD_OPPOSED": 21,
+        "block:NET_RR": 30,
+        "block:STRUCTURE_ALIGNMENT": 44,
+        "block:WAIT_FRESH_MICRO_BOS": 145,
+        "block:ZONE_STALE": 25,
+        "fills": 2,
+        "exit:SL": 1,
+        "block:cooldown": 1,
+        "exit:TP1": 1,
+        "exit:OPPOSITE_DISTRIBUTION": 1
+      },
+      "symbol": {
+        "BTCUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        },
+        "SOLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        },
+        "XAUUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "net": 0,
+          "pf": null,
+          "dd": 0,
+          "avg_r": 0.0
+        },
+        "CLUSDT": {
+          "n": 2,
+          "wins": 1,
+          "losses": 1,
+          "net": -0.72875,
+          "pf": 0.8094,
+          "dd": 0,
+          "avg_r": -0.09526
+        }
+      },
+      "avg_hours": 1.42
+    }
+  },
+  "correction": "IFVG freshness starts at inversion, OB at displacement. Fixed original locked profile, no retuning. Results after fix are diagnostic reuse of the holdout; not a fresh test."
+}
