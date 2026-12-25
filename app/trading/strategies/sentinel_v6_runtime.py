@@ -73,6 +73,7 @@ class SentinelV6PaperStrategy(SentinelStructureStrategy):
         self.display_name=f"SentinelV6({symbol})"
         self._v6_candidate=None;self._v6_submitted=None;self._v6_last_exit_ms=0
         self._v6_consumed_bar=None;self._legacy_version=None
+        self._v6_peak_r=0.
 
     def restore_quant_position(self,saved):
         super().restore_quant_position(saved)
@@ -80,6 +81,7 @@ class SentinelV6PaperStrategy(SentinelStructureStrategy):
             self.quant_module=cfg.MODULE
             self.quant_trim=float(saved.get('tp1_close_pct') or cfg.TP1_TRIM)
             self._v6_consumed_bar=self.quant_bar;self._legacy_version=None
+            self._v6_peak_r=max(0.,float(saved.get("v6_peak_r") or 0.))
         else:self._legacy_version=saved.get("quant_version")
         self._v6_candidate=None;self._v6_submitted=None
 
@@ -92,7 +94,7 @@ class SentinelV6PaperStrategy(SentinelStructureStrategy):
     def record_closed_trade(self,*args,**kwargs):
         super().record_closed_trade(*args,**kwargs)
         self._v6_last_exit_ms=int(time.time()*1000);self._v6_consumed_bar=self.quant_bar
-        self._v6_candidate=None;self._v6_submitted=None
+        self._v6_candidate=None;self._v6_submitted=None;self._v6_peak_r=0.
 
     def cancel_pending_entry(self,reason=""):
         c=self._v6_submitted if self._pending_entry else None
@@ -119,16 +121,19 @@ class SentinelV6PaperStrategy(SentinelStructureStrategy):
             return self._quant_hold(current_price,'STALE_OR_MISSING')
         self._latest_15m=b
         bar=b[-1].timestamp
-        if bar!=self.quant_bar:
+        cooldown_remaining=self._v6_last_exit_ms+cfg.COOLDOWN_MS-now
+        if not self._open_position and cooldown_remaining>0:
+            self._v6_candidate=None;self.quant_bar=bar
+            self.quant_diag=dict(regime='COOLDOWN',reason='POST_EXIT_COOLDOWN',cooldown_remaining_min=math.ceil(cooldown_remaining/60_000))
+            return self._quant_hold(current_price,'POST_EXIT_COOLDOWN')
+        if bar!=self.quant_bar or self.quant_diag.get("reason")=="POST_EXIT_COOLDOWN":
             self.quant_bar=bar
             self.quant_diag,c=evaluate_closed(b,h)
             self._v6_candidate=None if self._open_position else c
         if self._open_position:return self._quant_hold(current_price,'MANAGING_V6_POSITION')
-        if now-self._v6_last_exit_ms<cfg.COOLDOWN_MS:
-            self._v6_candidate=None;return self._quant_hold(current_price,'POST_EXIT_COOLDOWN')
         c=self._v6_candidate
         if not c:return self._quant_hold(current_price,self.quant_diag.get('reason','WAIT_SETUP'))
-        if not 0<=now-c['ts']<=cfg.ENTRY_WINDOW_MS or self._v6_consumed_bar==bar:
+        if not 0<=now-c['ts']<=cfg.ENTRY_WINDOW_MS or self._v6_consumed_bar==bar or c['ts']<self._v6_last_exit_ms+cfg.COOLDOWN_MS:
             self._v6_candidate=None;return self._quant_hold(current_price,'ENTRY_WINDOW_EXPIRED')
         s=c['sign'];px=float(current_price)
         # Marketable capped PAPER limit. Actual fresh side quote checked again
@@ -150,18 +155,29 @@ class SentinelV6PaperStrategy(SentinelStructureStrategy):
                   target_tier='FIXED_V6_DUAL_TP',tp2_source='V6_FIXED_R',quant=dict(self.quant_diag),v6_candidate=dict(c))
         return Signal(SignalType.BUY if s==1 else SignalType.SELL,self.symbol,p['entry'],0.,'V6 EMA PULLBACK / MICRO BOS',.8,meta)
 
+    def observe_v6_progress(self,current_price):
+        """Maximum observed favorable excursion, measured in original gross R."""
+        if self.quant_module!=cfg.MODULE or not self._open_position or not self._initial_risk:
+            return None
+        if not math.isfinite(current_price) or current_price<=0:return None
+        sign=1 if self._open_position=='long' else -1
+        self._v6_peak_r=max(self._v6_peak_r,sign*(current_price-self._entry_price)/self._initial_risk)
+        return self._v6_peak_r
+
     def tick_open_position(self,current_price,position_key=None):
         if self.quant_module!=cfg.MODULE:return super().tick_open_position(current_price,position_key)
         if not self._open_position or not self._initial_risk:return None
+        peak=self.observe_v6_progress(current_price)
+        if peak is None:return None
         s=1 if self._open_position=='long' else -1
         if not self._tp1_done and self.quant_tp1 is not None and s*(current_price-self.quant_tp1)>=0:
             self._tp1_done=True
             lock=self._entry_price+s*cfg.LOCK_R*self._initial_risk
             if self.quant_stop is not None:lock=max(lock,self.quant_stop) if s==1 else min(lock,self.quant_stop)
             return PositionUpdate(action='partial_tp',close_pct=self.quant_trim,new_sl=lock,reason='V6 TP1 1.22R trim50%')
-        r=s*(current_price-self._entry_price)/self._initial_risk
-        if not self._tp1_done and self.quant_opened and time.time()*1000-self.quant_opened>=cfg.TIME_STOP_MS and r<.5:
-            return PositionUpdate(action='close',close_pct=1.,reason='V6 QUANT_NO_FOLLOW_THROUGH_EXIT')
+        if (not self._tp1_done and self.quant_opened and time.time()*1000-self.quant_opened>=cfg.TIME_STOP_MS
+                and peak<cfg.TIME_STOP_MIN_MFE_R and not math.isclose(peak,cfg.TIME_STOP_MIN_MFE_R,abs_tol=1e-9)):
+            return PositionUpdate(action='close',close_pct=1.,reason=f'V6 QUANT_NO_FOLLOW_THROUGH_EXIT (2h MFE={peak:.2f}R < 0.60R)')
         # Fixed TP2 only. NO Chandelier or ATR trail on V6 positions.
         return PositionUpdate(action='hold')
 

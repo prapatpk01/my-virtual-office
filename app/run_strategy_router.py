@@ -68,6 +68,7 @@ def _build_config() -> dict:
     logger.info("[%s | ENGINE] EMA9/21 + H1 HH/HL or LH/LL | M15 staged pullback (4 bars), rejection, micro BOS | ADX14>=20 OR RVOL>=1.15 | 90s entry window", banner)
     logger.info("[%s | RISK] TP1=1.22R/50%% | TP2=1.80R/50%% | BE+0.15R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
                 banner, config["max_positions"], config["leverage"])
+    logger.info("[%s | TIME RULE] Exit after 120m if observed MFE < 0.60R before TP1 | Post-close symbol cooldown 30m", banner)
     logger.info("[%s | CADENCE] Scan=15M | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
     return config
 
@@ -520,7 +521,7 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
         if module == v6cfg.MODULE:
-            exit_text = "V6 EMA9/21 + Structure | TP1 1.22R trim50% / TP2 1.80R trim50% | BE+0.15R | fixed TP2 (no trail)"
+            exit_text = "V6 EMA9/21 + Structure | TP1 1.22R trim50% / TP2 1.80R trim50% | BE+0.15R | fixed TP2 (no trail) | Time exit 2h if MFE <0.60R | Cooldown 30m"
             text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 V6 Exit : "+exit_text)
             if ctx: text += "\n" + "\n".join(_context_lines(ctx))
             return _humanize_strategy_text(text).replace("SentinelStructure(", "SentinelV6(")
@@ -645,7 +646,7 @@ _ORIGINAL_CLASSIFY_EXIT_REASON = signal_state_module.classify_exit_reason
 
 def _sentinel_classify_exit_reason(reason: str, won: bool):
     if "quant_time_exit" in (reason or "").lower() or "quant_no_follow_through_exit" in (reason or "").lower():
-        return ("Quant Time / No Follow-through Exit", "⏱️")
+        return ("V6 Time Exit (2h / MFE below 0.60R)" if "v6 " in (reason or "").lower() else "Quant Time / No Follow-through Exit", "⏱️")
     if "bias_flip_exit" in (reason or "").lower():
         return ("15M Scored Setup Flip Exit", "↩️")
     return _ORIGINAL_CLASSIFY_EXIT_REASON(reason, won)
@@ -670,6 +671,7 @@ async def _sentinel_tick_hard_stop_first(self):
                 if persisted:
                     _V9_ENTRY_CONTEXT[key] = persisted
                 price = float((await self.connector.fetch_ticker(sym))["last"])
+                self._observe_v6_progress(self._resolve_strategy_inst(strategy_name),key,price)
                 trigger = self.risk.check_stops(sym, price, strategy=strategy_name)
                 if not trigger:
                     continue

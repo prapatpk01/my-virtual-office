@@ -36,6 +36,8 @@ def _counts(counts):
 
 def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module):
     if str(version)==v6cfg.VERSION:
+        if reason=="POST_EXIT_COOLDOWN":
+            return f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at} | HOLD: POST_EXIT_COOLDOWN | Remaining={q.get('cooldown_remaining_min','N/A')}m | Px={_value(price,'.6g')}"
         return " | ".join([f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
             f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
             f"1H={q.get('regime','N/A')} {q.get('structure','N/A')} EMA9/21={_value(q.get('ema9_1h'),'.6g')}/{_value(q.get('ema21_1h'),'.6g')}",

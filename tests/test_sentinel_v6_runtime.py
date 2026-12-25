@@ -193,3 +193,71 @@ def test_switch_preserves_existing_v3_position_levels(tmp_path):
         assert saved['tp1']==62.67742 and saved['quant_version']=="STRUCTURE3.2" and st.quant_module=="FIB_TRENDLINE_PROFILE"
         assert st.tick_open_position(62.7).action=="partial_tp" # uses old stored TP1
     asyncio.run(run())
+
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize("peak,expect", [(0.59,"close"),(.60,"hold"),(.90,"hold")])
+def test_two_hour_mfe_exit(side,peak,expect):
+    st=SentinelV6PaperStrategy(SYM);sg=1 if side=="long" else -1;t=1800000000000
+    st.attach_existing_position(side,100,100-sg*2,100+sg*3.6)
+    st.restore_quant_position(dict(module=cfg.MODULE,ts=t,sl=100-sg*2,tp1=100+sg*2.44,risk_price=2,tp1_hit=False))
+    with patch("time.time",return_value=(t+cfg.TIME_STOP_MS-1000)/1000):
+        assert st.tick_open_position(100+sg*2*peak).action=="hold"
+        assert st.tick_open_position(100-sg*.1).action=="hold"
+    with patch("time.time",return_value=(t+cfg.TIME_STOP_MS)/1000):
+        u=st.tick_open_position(100-sg*.1)
+        assert u.action==expect
+        if expect=="close":assert u.close_pct==1 and "QUANT_NO_FOLLOW_THROUGH_EXIT" in u.reason
+
+def test_cooldown_blocks_setup_and_restores_per_symbol():
+    t=1800000000000//TF*TF
+    st=SentinelV6PaperStrategy(SYM);other=SentinelV6PaperStrategy("SOL/USDT:USDT")
+    outcome=dict(symbol=SYM,strategy=st.name,ts=t,paper_mode=True)
+    st.restore_v6_cooldown([outcome]);other.restore_v6_cooldown([outcome])
+    b,h=bars(t+TF)
+    with patch("time.time",return_value=(t+TF+30_000)/1000),patch("trading.strategies.sentinel_v6_runtime.evaluate_closed") as evaluate:
+        sig=asyncio.run(st.analyze(b,100,{"1h":h}))
+        assert sig.metadata["hold_reason"]=="POST_EXIT_COOLDOWN"
+        assert sig.metadata["quant"]["cooldown_remaining_min"]==15
+        evaluate.assert_not_called()
+    sig,_=asyncio.run(make_signal(other,t+TF))
+    assert sig.type==SignalType.BUY
+    sig,_=asyncio.run(make_signal(st,t+2*TF))
+    assert sig.type==SignalType.BUY
+    with patch("time.time",return_value=(t+2*TF+60_000)/1000):
+        st.record_closed_trade(100,"stop_loss",0)
+    assert st._v6_last_exit_ms==t+2*TF+60_000
+
+def test_mfe_persists_restart_and_time_exit_records_cooldown(tmp_path):
+    import run_strategy_router as router
+    from trading.bot import TradingBot
+    async def run():
+        t=int(time.time()*1000)//TF*TF
+        st=SentinelV6PaperStrategy(SYM);conn=FakePaperConnector();path=str(tmp_path/'state.json')
+        bot=TradingBot(conn,[st],risk_manager=RiskManager(max_open_positions=2),state_file=path)
+        sig,b=await make_signal(st,t)
+        with patch("time.time",return_value=(t+30_000)/1000):await bot._maybe_notify(sig,{},st.name,b)
+        key=f"{SYM}||{st.name}:L";saved=bot._sig._paper_positions[key]
+        entry=saved["entry"];risk=saved["risk_price"];opened=saved["ts"]
+        conn.price=entry+.7*risk
+        with patch.object(router,"_ORIGINAL_TICK",new=AsyncMock()):await bot._tick()
+        assert saved["v6_peak_r"]==pytest.approx(.7)
+        new=SentinelV6PaperStrategy(SYM);restored=TradingBot(FakePaperConnector(),[new],risk_manager=RiskManager(max_open_positions=2),state_file=path)
+        await restored._reconcile_positions()
+        assert new._v6_peak_r==pytest.approx(.7)
+        with patch("time.time",return_value=(opened+cfg.TIME_STOP_MS)/1000):
+            assert new.tick_open_position(entry).action=="hold"
+        # Independent test state: position never made 0.6R by the deadline.
+        new._v6_peak_r=.3
+        with patch("time.time",return_value=(opened+cfg.TIME_STOP_MS)/1000):
+            u=new.tick_open_position(entry+.1*risk)
+            assert u.action=="close"
+            restored.connector.price=entry+.1*risk
+            await restored._handle_pos_update(restored.risk.get_positions()[0],u,restored.connector.price,new)
+        assert not restored.risk.get_positions()
+        outcome=restored._sig._outcomes[-1]
+        assert "QUANT_NO_FOLLOW_THROUGH_EXIT" in outcome["reason"]
+        assert new._v6_last_exit_ms==opened+cfg.TIME_STOP_MS
+        restarted=SentinelV6PaperStrategy(SYM)
+        restarted.restore_v6_cooldown(restored._sig._outcomes)
+        assert restarted._v6_last_exit_ms==new._v6_last_exit_ms
+    asyncio.run(run())

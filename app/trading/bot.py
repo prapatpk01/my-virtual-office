@@ -746,6 +746,7 @@ class TradingBot:
             adaptive_allowed = True
             if hasattr(strategy_inst, "tick_open_position"):
                 try:
+                    self._observe_v6_progress(strategy_inst, f"{sym}||{strategy_name}", price)
                     pos_update = strategy_inst.tick_open_position(
                         current_price=price,
                         position_key=f"{sym}||{strategy_name}",
@@ -1318,6 +1319,22 @@ class TradingBot:
             return True
 
         return False
+
+    def _observe_v6_progress(self, strategy_inst, key, price):
+        """Persist newly observed MFE before exit decisions so a restart cannot
+        forget an already-qualified position. PAPER V6 only."""
+        if not self.connector.paper or not hasattr(strategy_inst, "observe_v6_progress"):
+            return
+        saved=self._sig._paper_positions.get(key)
+        if not saved or saved.get("module")!=v6cfg.MODULE:return
+        peak=strategy_inst.observe_v6_progress(float(price))
+        if peak is not None and peak>float(saved.get("v6_peak_r") or 0.):
+            previous=saved.get("v6_peak_r")
+            saved["v6_peak_r"]=peak
+            if not self._sig._save():
+                # Retry next observation if the durable write failed.
+                if previous is None:saved.pop("v6_peak_r",None)
+                else:saved["v6_peak_r"]=previous
 
     def _check_cooldown_trigger(self, pnl: float, symbol: str = "") -> None:
         """Feed a closed trade's PnL into that SYMBOL's consecutive-loss streak.

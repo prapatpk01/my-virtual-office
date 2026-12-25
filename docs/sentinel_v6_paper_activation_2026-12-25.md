@@ -15,8 +15,16 @@ and quant order entry has a second PAPER-only guard.
 - **TP1 1.22R, 50% trim; move SL to BE+0.15R (gross price lock)**.
   **TP2 1.80R, remaining 50%**. No Chandelier/ATR runner trail for new
   V6 positions. Existing stored legacy positions keep original levels
-  and lifecycle. 48 hours no-follow-through and 4h post-close cooldown
-  retained; restore cooldown from recorded close timestamps.
+  and lifecycle. Updated PAPER runtime: after 120 minutes, close the full remaining
+  V6 position if TP1 has not been hit and maximum observed favorable
+  excursion since entry (gross initial R, sampled ticker prices) is below
+  0.60R. This is not a minimum current profit requirement. MFE persists
+  on new highs across restart; unobserved price excursions are not assumed.
+  Every complete close starts a 30m per-symbol cooldown; no setup evaluation
+  until expiration and no entries from a signal bar closed before expiry.
+  Restore cooldown from recorded close timestamps. Existing loss-streak
+  and other risk guards remain independent. Legacy positions keep original
+  exits; a legacy close starts the same 30m symbol cooldown.
 - Recalculate cost-aware net RR on exact planned targets, min 1.15,
   with modeled fee/reserve. Weighted nominal reward before costs if
   both targets hit = 1.51R. Especially narrow stops may not pass the
