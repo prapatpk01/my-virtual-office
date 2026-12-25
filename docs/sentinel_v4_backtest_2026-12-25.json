@@ -1,0 +1,563 @@
+{
+  "status": "RESEARCH_ONLY_NOT_QUALIFIED",
+  "production_activation": false,
+  "baseline": {
+    "train": {
+      "n": 105,
+      "wins": 35,
+      "net": -99.86,
+      "pf": 0.472,
+      "net_r": -24.429,
+      "max_dd_pct": 10.106,
+      "expectancy": -0.951,
+      "setups": 198,
+      "fills": 105
+    },
+    "validation": {
+      "n": 49,
+      "wins": 25,
+      "net": -18.1305,
+      "pf": 0.747,
+      "net_r": -3.714,
+      "max_dd_pct": 3.669,
+      "expectancy": -0.37,
+      "setups": 91,
+      "fills": 49
+    },
+    "holdout": {
+      "n": 63,
+      "wins": 20,
+      "net": -56.1288,
+      "pf": 0.463,
+      "net_r": -14.866,
+      "max_dd_pct": 5.711,
+      "expectancy": -0.8909,
+      "setups": 104,
+      "fills": 63
+    }
+  },
+  "source": "Bitget public USDT-FUTURES 5m OHLCV",
+  "recent_data": {
+    "v4-BTCUSDT-5m.json": {
+      "n": 8925,
+      "first_timestamp": 1795500000000,
+      "last_timestamp": 1798177200000,
+      "sha256": "699c19d9dffd69db0dd144758147204d146c34f706b32cfa0e1d9dfbc6cc53b7"
+    },
+    "v4-CLUSDT-5m.json": {
+      "n": 8925,
+      "first_timestamp": 1795500000000,
+      "last_timestamp": 1798177200000,
+      "sha256": "e7b7596cbbda3799d9c3956f6eaebe6a88ab6676086404080ca9dbf66d2de2d9"
+    },
+    "v4-SOLUSDT-5m.json": {
+      "n": 8925,
+      "first_timestamp": 1795500000000,
+      "last_timestamp": 1798177200000,
+      "sha256": "edbb28a1de8eb5673d3e79c29e13557759082d57c897d68f8260d9ab5d810101"
+    },
+    "v4-XAUUSDT-5m.json": {
+      "n": 8925,
+      "first_timestamp": 1795500000000,
+      "last_timestamp": 1798177200000,
+      "sha256": "d3892403694b145422297fc9130f8c69d04407a1752e1b5c2dbcc7f1a402d4cb"
+    }
+  },
+  "independent_data": {
+    "v4-BTCUSDT-5m.json": {
+      "n": 5000,
+      "first_timestamp": 1793992800000,
+      "last_timestamp": 1795499700000,
+      "sha256": "a9520d7c14ef39cb3ae3a1ee1120e24bc12d48b8f85400fbdf1ec21390826af1"
+    },
+    "v4-CLUSDT-5m.json": {
+      "n": 5000,
+      "first_timestamp": 1793992800000,
+      "last_timestamp": 1795499700000,
+      "sha256": "4f07fee21e6946d8b3afea743d20fe00ae9af2baeee33ccd3ed4ab1b4d83c128"
+    },
+    "v4-SOLUSDT-5m.json": {
+      "n": 5000,
+      "first_timestamp": 1793992800000,
+      "last_timestamp": 1795499700000,
+      "sha256": "ba87de7c8162a7f599294cbddb32e128b4ee46a1adf6142fd5da4d4104ff01ca"
+    },
+    "v4-XAUUSDT-5m.json": {
+      "n": 5000,
+      "first_timestamp": 1793992800000,
+      "last_timestamp": 1795499700000,
+      "sha256": "2cd3be12df62c4a0cfe2aad5ba7237ea11d057d5e90d9a942bfe440826cb0a56"
+    }
+  },
+  "windows": {
+    "train": [
+      1795737600000,
+      1796860800000
+    ],
+    "validation": [
+      1796860800000,
+      1797379200000
+    ],
+    "holdout": [
+      1797379200000,
+      1798177500000
+    ]
+  },
+  "independent_window": [
+    1794182400000,
+    1795500000000
+  ],
+  "fees": {
+    "per_side": 0.0006,
+    "reserve": 0.0006
+  },
+  "capital": 1000,
+  "max_margin": 20,
+  "leverage": 20,
+  "risk_per_trade": 0.005,
+  "max_positions": 2,
+  "daily_loss_limit": 0.02,
+  "limitations": "5m bar touch/half reserve spread proxy; adverse-first, fees/reserve and portfolio guard; not historical L2 or exact 60-second bot execution; no guarantee; default FX weekly gate Fri 17:00 to Sun 13:00 NY, no explicit historical holiday list. V3.2 comparator reapplies cached best-candidate veto, not exact exchange execution. Revised retest Dec16\u201325 had already been observed after initial selection, so it is not a new untouched sample. Older independent window was not used to select either profile.",
+  "profiles": {
+    "balanced": {
+      "train": {
+        "n": 79,
+        "wins": 27,
+        "net": -77.8919,
+        "pf": 0.478,
+        "net_r": -21.4,
+        "max_dd_pct": 8.762,
+        "expectancy": -0.986,
+        "setups": 183,
+        "fills": 79
+      },
+      "validation": {
+        "n": 34,
+        "wins": 17,
+        "net": -14.6334,
+        "pf": 0.703,
+        "net_r": -2.793,
+        "max_dd_pct": 2.635,
+        "expectancy": -0.4304,
+        "setups": 72,
+        "fills": 34
+      }
+    },
+    "flexible": {
+      "train": {
+        "n": 82,
+        "wins": 28,
+        "net": -78.522,
+        "pf": 0.47,
+        "net_r": -21.858,
+        "max_dd_pct": 8.833,
+        "expectancy": -0.9576,
+        "setups": 174,
+        "fills": 82
+      },
+      "validation": {
+        "n": 40,
+        "wins": 17,
+        "net": -25.9457,
+        "pf": 0.579,
+        "net_r": -6.55,
+        "max_dd_pct": 3.194,
+        "expectancy": -0.6486,
+        "setups": 83,
+        "fills": 40
+      }
+    },
+    "quality": {
+      "train": {
+        "n": 50,
+        "wins": 19,
+        "net": -43.2616,
+        "pf": 0.525,
+        "net_r": -10.541,
+        "max_dd_pct": 5.236,
+        "expectancy": -0.8652,
+        "setups": 100,
+        "fills": 50
+      },
+      "validation": {
+        "n": 25,
+        "wins": 11,
+        "net": -7.355,
+        "pf": 0.809,
+        "net_r": -1.488,
+        "max_dd_pct": 1.969,
+        "expectancy": -0.2942,
+        "setups": 57,
+        "fills": 25
+      }
+    },
+    "wide_context": {
+      "train": {
+        "n": 88,
+        "wins": 35,
+        "net": -73.0159,
+        "pf": 0.55,
+        "net_r": -18.947,
+        "max_dd_pct": 8.541,
+        "expectancy": -0.8297,
+        "setups": 198,
+        "fills": 88
+      },
+      "validation": {
+        "n": 35,
+        "wins": 15,
+        "net": -23.7535,
+        "pf": 0.564,
+        "net_r": -5.478,
+        "max_dd_pct": 2.914,
+        "expectancy": -0.6787,
+        "setups": 75,
+        "fills": 35
+      }
+    },
+    "runner": {
+      "train": {
+        "n": 87,
+        "wins": 34,
+        "net": -62.0747,
+        "pf": 0.587,
+        "net_r": -15.813,
+        "max_dd_pct": 7.676,
+        "expectancy": -0.7135,
+        "setups": 201,
+        "fills": 87
+      },
+      "validation": {
+        "n": 35,
+        "wins": 17,
+        "net": -14.8791,
+        "pf": 0.692,
+        "net_r": -3.549,
+        "max_dd_pct": 2.595,
+        "expectancy": -0.4251,
+        "setups": 80,
+        "fills": 35
+      }
+    },
+    "compact": {
+      "train": {
+        "n": 60,
+        "wins": 20,
+        "net": -62.6381,
+        "pf": 0.503,
+        "net_r": -17.035,
+        "max_dd_pct": 7.77,
+        "expectancy": -1.044,
+        "setups": 136,
+        "fills": 60
+      },
+      "validation": {
+        "n": 28,
+        "wins": 12,
+        "net": -19.5037,
+        "pf": 0.57,
+        "net_r": -4.569,
+        "max_dd_pct": 2.422,
+        "expectancy": -0.6966,
+        "setups": 57,
+        "fills": 28
+      }
+    },
+    "trend_breakout": {
+      "train": {
+        "n": 66,
+        "wins": 24,
+        "net": -68.0389,
+        "pf": 0.422,
+        "net_r": -17.86,
+        "max_dd_pct": 7.988,
+        "expectancy": -1.0309,
+        "setups": 158,
+        "fills": 66
+      },
+      "validation": {
+        "n": 29,
+        "wins": 13,
+        "net": -10.7254,
+        "pf": 0.756,
+        "net_r": -2.226,
+        "max_dd_pct": 2.158,
+        "expectancy": -0.3698,
+        "setups": 63,
+        "fills": 29
+      }
+    },
+    "trend_only": {
+      "train": {
+        "n": 40,
+        "wins": 11,
+        "net": -54.1408,
+        "pf": 0.269,
+        "net_r": -15.209,
+        "max_dd_pct": 6.163,
+        "expectancy": -1.3535,
+        "setups": 86,
+        "fills": 40
+      },
+      "validation": {
+        "n": 15,
+        "wins": 7,
+        "net": 3.3204,
+        "pf": 1.2,
+        "net_r": 1.075,
+        "max_dd_pct": 0.96,
+        "expectancy": 0.2214,
+        "setups": 28,
+        "fills": 15
+      }
+    },
+    "breakout_only": {
+      "train": {
+        "n": 33,
+        "wins": 14,
+        "net": -20.865,
+        "pf": 0.633,
+        "net_r": -3.794,
+        "max_dd_pct": 3.321,
+        "expectancy": -0.6323,
+        "setups": 70,
+        "fills": 33
+      },
+      "validation": {
+        "n": 19,
+        "wins": 7,
+        "net": -19.5775,
+        "pf": 0.461,
+        "net_r": -4.193,
+        "max_dd_pct": 2.624,
+        "expectancy": -1.0304,
+        "setups": 40,
+        "fills": 19
+      }
+    },
+    "reversal_only": {
+      "train": {
+        "n": 30,
+        "wins": 10,
+        "net": -11.501,
+        "pf": 0.814,
+        "net_r": -4.113,
+        "max_dd_pct": 2.762,
+        "expectancy": -0.3834,
+        "setups": 41,
+        "fills": 30
+      },
+      "validation": {
+        "n": 8,
+        "wins": 4,
+        "net": -6.7751,
+        "pf": 0.301,
+        "net_r": -1.725,
+        "max_dd_pct": 1.106,
+        "expectancy": -0.8469,
+        "setups": 15,
+        "fills": 8
+      }
+    },
+    "quality_patience": {
+      "train": {
+        "n": 38,
+        "wins": 9,
+        "net": -59.2895,
+        "pf": 0.377,
+        "net_r": -15.345,
+        "max_dd_pct": 6.803,
+        "expectancy": -1.5603,
+        "setups": 80,
+        "fills": 38
+      },
+      "validation": {
+        "n": 20,
+        "wins": 8,
+        "net": -9.8592,
+        "pf": 0.718,
+        "net_r": -2.254,
+        "max_dd_pct": 1.735,
+        "expectancy": -0.493,
+        "setups": 44,
+        "fills": 20
+      }
+    },
+    "trend_patience": {
+      "train": {
+        "n": 15,
+        "wins": 3,
+        "net": -36.9179,
+        "pf": 0.188,
+        "net_r": -9.057,
+        "max_dd_pct": 4.802,
+        "expectancy": -2.4612,
+        "setups": 33,
+        "fills": 15
+      },
+      "validation": {
+        "n": 7,
+        "wins": 5,
+        "net": 16.266,
+        "pf": 8.251,
+        "net_r": 3.631,
+        "max_dd_pct": 0.603,
+        "expectancy": 2.3237,
+        "setups": 14,
+        "fills": 7
+      }
+    },
+    "breakout_patience": {
+      "train": {
+        "n": 26,
+        "wins": 10,
+        "net": -17.6756,
+        "pf": 0.688,
+        "net_r": -2.367,
+        "max_dd_pct": 3.082,
+        "expectancy": -0.6798,
+        "setups": 50,
+        "fills": 26
+      },
+      "validation": {
+        "n": 15,
+        "wins": 5,
+        "net": -21.1452,
+        "pf": 0.428,
+        "net_r": -5.491,
+        "max_dd_pct": 3.235,
+        "expectancy": -1.4097,
+        "setups": 35,
+        "fills": 15
+      }
+    },
+    "reversal_quality": {
+      "train": {
+        "n": 10,
+        "wins": 4,
+        "net": -1.7159,
+        "pf": 0.934,
+        "net_r": -1.011,
+        "max_dd_pct": 0.93,
+        "expectancy": -0.1716,
+        "setups": 15,
+        "fills": 10
+      },
+      "validation": {
+        "n": 1,
+        "wins": 0,
+        "net": -1.5227,
+        "pf": 0.0,
+        "net_r": -0.41,
+        "max_dd_pct": 0.278,
+        "expectancy": -1.5227,
+        "setups": 2,
+        "fills": 1
+      }
+    },
+    "reversal_patience": {
+      "train": {
+        "n": 29,
+        "wins": 13,
+        "net": -1.345,
+        "pf": 0.977,
+        "net_r": -1.414,
+        "max_dd_pct": 2.639,
+        "expectancy": -0.0464,
+        "setups": 40,
+        "fills": 29
+      },
+      "validation": {
+        "n": 8,
+        "wins": 6,
+        "net": 2.1141,
+        "pf": 1.284,
+        "net_r": 0.823,
+        "max_dd_pct": 0.802,
+        "expectancy": 0.2643,
+        "setups": 15,
+        "fills": 8
+      }
+    }
+  },
+  "initial_selection": "reversal_only",
+  "initial_holdout": {
+    "n": 7,
+    "wins": 4,
+    "net": 6.4106,
+    "pf": 1.743,
+    "net_r": 1.862,
+    "max_dd_pct": 0.68,
+    "expectancy": 0.9158,
+    "setups": 11,
+    "fills": 7
+  },
+  "selected": "reversal_patience",
+  "selected_profile": {
+    "name": "reversal_patience",
+    "slope": 0.25,
+    "rvol": 1.3,
+    "compression": 0.35,
+    "fib_low": 0.382,
+    "fib_high": 0.786,
+    "stop_hour": 0.85,
+    "target": 2.5,
+    "strict": false,
+    "enabled": [
+      "LIQUIDITY_REVERSAL"
+    ],
+    "horizons": [
+      16,
+      12,
+      16
+    ],
+    "min_rr": 1.15
+  },
+  "calibration_qualified": false,
+  "recent_recheck": {
+    "n": 6,
+    "wins": 3,
+    "net": 4.8018,
+    "pf": 1.638,
+    "net_r": 1.538,
+    "max_dd_pct": 0.661,
+    "expectancy": 0.8003,
+    "setups": 11,
+    "fills": 6
+  },
+  "recent_recheck_stress": {
+    "n": 6,
+    "wins": 3,
+    "net": 2.8536,
+    "pf": 1.34,
+    "net_r": 0.893,
+    "max_dd_pct": 0.769,
+    "expectancy": 0.4756,
+    "setups": 11,
+    "fills": 6
+  },
+  "independent": {
+    "n": 11,
+    "wins": 3,
+    "net": -15.1065,
+    "pf": 0.4,
+    "net_r": -3.534,
+    "max_dd_pct": 1.93,
+    "expectancy": -1.3733,
+    "setups": 17,
+    "fills": 11
+  },
+  "independent_stress": {
+    "n": 11,
+    "wins": 3,
+    "net": -18.8196,
+    "pf": 0.324,
+    "net_r": -4.236,
+    "max_dd_pct": 2.159,
+    "expectancy": -1.7109,
+    "setups": 17,
+    "fills": 11
+  },
+  "subject_to_data_availability": true,
+  "decision": "No profile passed both calibration and validation; locked independent result negative. Do not enable V4 or claim profitable. Preserve V3.2 PAPER operations."
+}
