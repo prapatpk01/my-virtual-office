@@ -1732,9 +1732,10 @@ async def main() -> None:
                 if simple_asset(symbol) not in SK_RULES:continue
                 try:
                     rows=sk_history.snapshot(symbol)
-                    if len(rows)>=924 and rows[-1][0]//1000+3600==boundary and (not symbol.startswith("SOL/") or all(b[0]-a[0]==3600000 for a,b in zip(rows,rows[1:]))):continue
+                    gap=any(b[0]-a[0]!=3600000 and (symbol.startswith("SOL/") or (b[0]-a[0]<=7200000 and b[0]>=1000*(boundary-86400))) for a,b in zip(rows,rows[1:]))
+                    if len(rows)>=924 and rows[-1][0]//1000+3600==boundary and not gap:continue
                     rows=await sk_history.refresh(symbol,boundary)
-                    logger.info("[HYBRID SK | HISTORY] %s H1 closed=%s last=%s",symbol,len(rows),rows[-1][0] if rows else "-")
+                    logger.info("[HYBRID SK | HISTORY] %s H1 closed=%s last=%s gaps=%s",symbol,len(rows),rows[-1][0] if rows else "-",sum(b[0]-a[0]!=3600000 for a,b in zip(rows,rows[1:])))
                 except asyncio.CancelledError:raise
                 except Exception as exc:logger.warning("[HYBRID SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
             await asyncio.sleep(60)

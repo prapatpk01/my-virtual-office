@@ -32,22 +32,22 @@ class SKHistory:
             # If history is still insufficient, repair from oldest requested timestamp, not just newest.
             if rows and len(rows)>=MIN_H1:
                 keys=sorted(rows)
-                gaps=[b for a,b in zip(keys,keys[1:]) if b-a>3600]
-                cursor=max(earliest,max(rows)+3600) if not (symbol.startswith("SOL/") and gaps) else max(earliest,keys[np.flatnonzero(np.diff(keys)>3600)[0]]+3600)
+                # Bitget/CCXT historical 'since' may be exclusive. Request
+                # one overlap bar, and repair internal gaps before moving forward.
+                gaps=[a+3600 for a,b in zip(keys,keys[1:]) if b-a>3600 and (symbol.startswith("SOL/") or (b-a<=7200 and b>=closed_at-86400))]
+                cursor=max(earliest,min(gaps) if gaps else max(rows)+3600)
             else:cursor=earliest
             for _ in range(20):
                 if cursor>=closed_at:break
-                limit=min(200,max(1,(closed_at-cursor)//3600))
-                got=await self.connector.fetch_ohlcv(symbol,"1h",limit=limit,since=cursor*1000)
+                span=min(199,max(1,(closed_at-cursor)//3600))
+                got=await self.connector.fetch_ohlcv(symbol,"1h",limit=span+1,since=(cursor-3600)*1000)
                 if not got:
-                    # Some instruments have closed-session gaps; advance by requested span.
-                    cursor+=limit*3600;continue
+                    cursor+=span*3600;continue
                 batch=normalized_frame(got,closed_at)
                 page={int(t.timestamp()):[int(t.timestamp())*1000,*map(float,q)] for t,q in zip(batch.index,batch.to_numpy()) if int(t.timestamp())>=cursor}
                 if not page:
-                    cursor+=limit*3600;continue
+                    cursor+=span*3600;continue
                 rows.update(page);cursor=max(page)+3600
-                # Missing pages are rejected for SOL by diagnose. XAU session gaps allowed.
             # Store only validated, closed data; keep incomplete warmup visible, never invent bars.
             result=[rows[t] for t in sorted(rows) if earliest<=t<closed_at]
             self.cache[symbol]=result
