@@ -36,14 +36,36 @@ def _counts(counts):
 
 def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module):
     if str(version)==v51cfg.VERSION:
+        from .strategies.sentinel_momentum_runner_v51 import ADX_MIN, RVOL_MIN
+        def metric_gate(key, passed, threshold):
+            value=q.get(key)
+            state="N/A" if _value(value)=="N/A" or passed not in q else "PASS" if q[passed] else "WAIT"
+            return f"{_value(value)}/{threshold:g}({state})"
+        trigger=q.get("trigger_state", "NOT_EVALUATED")
+        if q.get("side"):
+            trigger+=f":{str(q['side']).upper()}"
+        parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
+               f"{signal_type}: {reason}",
+               f"Module=DONCHIAN {trigger}", f"Px={_value(price,'.6g')}",
+               f"4H={q.get('regime','N/A')} EMA20={_value(q.get('context_ema20'),'.6g')}"
+               f" Close={_value(q.get('context_close'),'.6g')} SlopeATR={_value(q.get('context_slope'))}(±0.15)",
+               f"Donchian24H={_value(q.get('channel_low'),'.6g')}-{_value(q.get('channel_high'),'.6g')}"
+               f" H1Close={_value(q.get('h1_close'),'.6g')} ATR={_value(q.get('atr'),'.6g')}",
+               f"ToHighATR={_value(q.get('long_gap_atr'))} ToLowATR={_value(q.get('short_gap_atr'))}",
+               f"ShockTR/ATR H1={_value(q.get('shock_h1'))} H4={_value(q.get('shock_h4'))}(max3.5)",
+               f"Quality={q.get('quality_state','OBSERVE')} ADX1H={metric_gate('adx','adx_pass',ADX_MIN)}"
+               f" OR RVOL1H={metric_gate('rvol','rvol_pass',RVOL_MIN)}"]
+        if q.get("extension_atr") is not None:
+            parts.append(f"ChaseATR={_value(q['extension_atr'])}/0.75")
+        if q.get("quote_gap_atr") is not None:
+            parts.append(f"EntryGapATR={_value(q['quote_gap_atr'])}/0.50 LevelATR={_value(q.get('quote_level_atr'))}(min -0.10)")
+        if q.get("sl_pct") is not None:
+            parts.append(f"SL={_value(q['sl_pct'])}%/2.50%")
+        parts.append(f"NetRR={_value(q.get('net_rr',q.get('net_rr_reference')))} (min {v51cfg.MIN_NET_RR})")
         if reason=="POST_EXIT_COOLDOWN":
-            return f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at} | HOLD: POST_EXIT_COOLDOWN | Remaining={q.get('cooldown_remaining_min','N/A')}m | Px={_value(price,'.6g')}"
-        return " | ".join([f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
-            f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
-            f"4H={q.get('regime','N/A')} EMA20SlopeATR={_value(q.get('context_slope'))}",
-            f"Donchian24H={_value(q.get('channel_low'),'.6g')}-{_value(q.get('channel_high'),'.6g')} H1Close={_value(q.get('h1_close'),'.6g')} ATR={_value(q.get('atr'),'.6g')}",
-            f"ADX1H={_value(q.get('adx'))} RVOL1H={_value(q.get('rvol'))} Quality={q.get('quality_state','WAIT')}",
-            f"NetRR={_value(q.get('net_rr',q.get('net_rr_reference')))} (min {v51cfg.MIN_NET_RR}) TP1={v51cfg.TP1_R}R RUNNER=Chandelier22/3"])
+            parts.append(f"CooldownRemaining={q.get('cooldown_remaining_min','N/A')}m")
+        parts.append(f"TP1={v51cfg.TP1_R}R RUNNER=Chandelier22/3")
+        return " | ".join(parts)
     statuses=q.get("modules") or {}
     parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
            f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",

@@ -97,6 +97,10 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
         if not 0<=now-c['ts']<=cfg.ENTRY_WINDOW_MS or self._consumed_bar==hour or c['ts']<self._last_exit_ms+cfg.COOLDOWN_MS:
             self._candidate=None;return self._quant_hold(current_price,'ENTRY_WINDOW_EXPIRED')
         s=c['sign'];px=float(current_price);limit=px+s*min(.0003*px,.10*c['atr'])
+        # Read-only telemetry for the quote-time guard. Values describe the
+        # same proposed limit already passed to entry_at_open; no new gate.
+        self.quant_diag.update(quote_gap_atr=abs(limit-c['signal_close'])/c['atr'],
+                               quote_level_atr=s*(limit-c['level'])/c['atr'])
         p,why=v5.entry_at_open(c,limit)
         if not p:
             self._candidate=None;return self._quant_hold(current_price,why)

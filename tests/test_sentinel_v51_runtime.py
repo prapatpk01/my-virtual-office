@@ -129,3 +129,53 @@ def test_v51_watch_and_donchian_chart():
         os.remove(path)
     line=scan(cfg.VERSION,SYM,100.,'08:00 UTC','1H SCAN','HOLD',q['reason'],q,'NONE')
     assert 'SENTINEL V5.1' in line and 'Donchian24H' in line and 'RVOL1H' in line
+
+
+def test_v51_scan_diagnostic_gates_and_distances():
+    from trading.sentinel_log_format import scan
+    from trading.strategies.sentinel_momentum_runner_v51 import evaluate
+    t = 132 * HOUR
+    h = [Bar(i*HOUR,100,100.7,99.4,100,500) for i in range(132)]
+    f = [Bar(i*FOUR,100,101,99,100,2000) for i in range(33)]
+    d, c = evaluate(h, f)
+    assert c is None and d['reason'] == 'WAIT_BREAKOUT'
+    d['regime'] = d['context']
+    line = scan(cfg.VERSION, SYM, 100., '12:00 UTC', '1H SCAN',
+                'HOLD', d['reason'], d, 'NONE')
+    for item in ['Module=DONCHIAN NO_BREAK', 'EMA20=', 'ToHighATR=', 'ToLowATR=',
+                 'ShockTR/ATR H1=', 'Quality=OBSERVE', 'ADX1H=0.00/20(WAIT)',
+                 'OR RVOL1H=1.00/1.15(WAIT)', 'NetRR=N/A']:
+        assert item in line
+    assert '\n' not in line
+    assert d['long_gap_atr'] > 0 and d['short_gap_atr'] > 0
+    h[-1] = Bar(131*HOUR,100,101.4,99.9,101,1000)
+    d, c = evaluate(h, f)
+    assert c is not None and d['quality_state'] == 'PASS'
+    d['regime'] = d['context']
+    line = scan(cfg.VERSION, SYM, 101., '12:00 UTC', 'SIGNAL',
+                'BUY', 'V5.1 DONCHIAN MOMENTUM', d, cfg.MODULE)
+    assert 'FRESH_BREAK:LONG' in line and 'RVOL1H=2.00/1.15(PASS)' in line
+    assert 'ChaseATR=' in line and 'SL=' in line and d['long_gap_atr'] < 0
+    assert d['ts'] == t
+
+
+def test_v51_watch_mock_only_paper_single_alert_per_closed_bar():
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    from trading.sentinel_watch import notify_watch
+    q = dict(regime='LONG',side='long',entry=100.,sl=98.,tp1=103.,
+             net_rr_reference=1.6,adx=19.,rvol=1.,channel_high=99.8,
+             channel_low=97.,h1_close=100.,atr=1.)
+    signal = SimpleNamespace(metadata=dict(quant=q, hold_reason='QUALITY_WAIT_RVOL_OR_ADX'))
+    strategy = SimpleNamespace(VERSION=cfg.VERSION,symbol=SYM,quant_bar=HOUR,_open_position=None)
+    bot = SimpleNamespace(connector=SimpleNamespace(paper=True),telegram=Mock(_enabled=True))
+    with patch('trading.sentinel_watch.render_watch', return_value=None):
+        notify_watch(bot,strategy,signal,100.)
+        notify_watch(bot,strategy,signal,100.)
+        assert bot.telegram.notify.call_count == 1
+        assert 'No order placed.' in bot.telegram.notify.call_args.args[0]
+        assert bot.telegram.notify_photo.call_count == 0
+        strategy.quant_bar += HOUR
+        bot.connector.paper = False
+        notify_watch(bot,strategy,signal,100.)
+        assert bot.telegram.notify.call_count == 1

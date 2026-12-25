@@ -55,20 +55,28 @@ def evaluate(hour,four):
     e4=ema([float(x.close) for x in four[-100:]],20)
     slope=(e4[-1]-e4[-4])/a4
     ctx=1 if slope>=.15 and four[-1].close>=e4[-1] else -1 if slope<=-.15 and four[-1].close<=e4[-1] else 0
-    d=dict(reason='WAIT_BREAKOUT',h1_close=z.close,channel_high=hi,channel_low=lo,
+    # Diagnostics only; the actual break/context/risk rules below are unchanged.
+    tr_h1=true_ranges(hour)[-1]/a
+    tr_h4=true_ranges(four)[-1]/a4
+    d=dict(reason='WAIT_BREAKOUT',h1_close=z.close,prev_h1_close=prev.close,channel_high=hi,channel_low=lo,
            atr=a,atr_pct=a/z.close,context='LONG' if ctx==1 else 'SHORT' if ctx==-1 else 'NEUTRAL',
-           context_slope=slope,ts=now)
+           context_slope=slope,context_close=four[-1].close,context_ema20=e4[-1],
+           long_gap_atr=(hi-z.close)/a,short_gap_atr=(z.close-lo)/a,
+           shock_h1=tr_h1,shock_h4=tr_h4,trigger_state='NO_BREAK',ts=now)
     # Fresh close across previous 24h extremes; never use current candle in channel.
     if z.close>hi and prev.close<=hi:s=1;level=hi
     elif z.close<lo and prev.close>=lo:s=-1;level=lo
     else:return d,None
-    side='long' if s==1 else 'short';d.update(side=side,level=level)
+    side='long' if s==1 else 'short'
+    d.update(side=side,level=level,trigger_state='FRESH_BREAK',extension_atr=s*(z.close-level)/a)
     if true_ranges(hour)[-1]>3.5*a or true_ranges(four)[-1]>3.5*a4:
         d['reason']='VOLATILITY_SHOCK';return d,None
     if ctx==-s:d['reason']='OPPOSITE_4H';return d,None
     if s*(z.close-level)>.75*a:d['reason']='WAIT_NO_CHASE';return d,None
     swing=min(x.low for x in hour[-3:]) if s==1 else max(x.high for x in hour[-3:])
     structural=swing-s*.15*a
+    d.update(structural_stop=structural,
+             sl_pct=100*max(1.5*a,s*(z.close-structural))/z.close)
     plan=dict(module=MODULE,side=side,sign=s,signal_close=z.close,level=level,atr=a,structural_stop=structural,ts=now)
     indicative,why=entry_at_open(plan,z.close)
     if not indicative:d['reason']=why;return d,None

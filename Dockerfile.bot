@@ -16,6 +16,9 @@ COPY app/run_enhanced_dual_bot.py .
 COPY app/run_trendconfirm_utbot.py .
 COPY app/run_strategy_router.py .
 
+# Fail the build on syntax incompatible with this runtime, including optional WATCH modules.
+RUN python -m compileall -q trading/ run_bot.py run_strategy_router.py
+
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s \
   CMD python -c "import os, sys; sys.exit(0)"
 

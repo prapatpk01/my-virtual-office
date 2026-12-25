@@ -91,7 +91,9 @@ def render_watch(candles,symbol,q,payload):
             for k in ('TL','POC','VAH','VAL'): line(k,v.get(k),'#38bdf8')
     fd,path=tempfile.mkstemp(prefix='sentinel_watch_',suffix='.png');os.close(fd)
     try:
-        kwargs=dict(type='candle',volume=True,style=mpf.make_mpf_style(base_mpf_style='nightclouds',rc={'font.family':'DejaVu Sans','figure.titleweight':'bold'}),figsize=(11,6),title=f'{symbol_short(symbol)} | {'1H' if payload.get('version')==v51cfg.VERSION else '15M'} CLOSED | {payload["status"]}',returnfig=True)
+        timeframe = "1H" if payload.get("version") == v51cfg.VERSION else "15M"
+        title = f"{symbol_short(symbol)} | {timeframe} CLOSED | {payload['status']}"
+        kwargs=dict(type='candle',volume=True,style=mpf.make_mpf_style(base_mpf_style='nightclouds',rc={'font.family':'DejaVu Sans','figure.titleweight':'bold'}),figsize=(11,6),title=title,returnfig=True)
         if payload.get('version')==v51cfg.VERSION:
             kwargs['mav']=(20,)
         if levels: kwargs['hlines']=dict(hlines=levels,colors=colors,linestyle='--',linewidths=.8)
