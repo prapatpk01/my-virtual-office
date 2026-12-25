@@ -139,8 +139,8 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
             "H1 Special K + 4H EMA20/50 bias",
             f"ADX {payload.get('adx') or 0:.1f} | CHOP {payload.get('chop') or 0:.1f} | RVOL {payload.get('rvol') or 0:.2f} | Cost/R {payload['cost_r']:.3f}",
             f"Entry {payload['entry']:.6g} | SL {payload['sl']:.6g}",
-            f"TP1 {payload['tp1']:.6g} (1R · 50% · SL→BE)",
-            f"TP2 {payload['tp2']:.6g} (2R · remaining 50%)",
+            f"TP1 {payload['tp1']:.6g} ({payload.get('tp1_r',1.5):g}R · 50% · SL→BE)",
+            f"TP2 {payload['tp2']:.6g} ({payload.get('tp2_r',2.5):g}R · remaining 50%)",
             f"Risk ${payload['risk_usdt']:.2f} | PAPER simulation, no exchange order."
         ])
     if order_type.startswith("OPEN_") and style==SIMPLE_STYLE:
@@ -1657,7 +1657,7 @@ async def main() -> None:
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive HYBRID SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1R (50%) / TP2 2R\nSOL ADX≥22 CHOP≤50 · XAU RVOL≥1.10 · SK Cost≤0.20R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.15R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy exits unchanged\n/stats · /statssk · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · XAU RVOL≥1.10 · SK Cost≤0.20R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.15R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy exits unchanged\n/stats · /statssk · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:

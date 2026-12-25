@@ -161,6 +161,10 @@ def signal_logic(df: pd.DataFrame, c: Config) -> pd.DataFrame:
     }, index=df.index)
 
 STYLE="SPECIAL_K_QUALITY"
+# Frozen selected reward targets for NEW SOL/XAU positions only.
+TP1_R=1.5
+TP2_R=2.5
+TP1_FRACTION=.5
 # Use identical reference indicator values as research; primary mode never uses pivot state.
 MIN_H1=924
 HISTORY_H1=1600
@@ -226,7 +230,7 @@ def diagnose(symbol,rows,closed_at,price,fee=.0006,slip=.0001):
     if bool(r.long_entry)==bool(r.short_entry):return dict(d,reason="WAIT_NEW_H1_TRIGGER")
     sg=1 if r.long_entry else -1;side="LONG" if sg==1 else "SHORT";risk=1.5*vals["atr"]
     cost=2*(fee+slip)*price/risk
-    d.update(side=side,cost_r=cost,entry=price,sl=price-sg*risk,tp1=price+sg*risk,tp2=price+sg*2*risk)
+    d.update(side=side,cost_r=cost,entry=price,sl=price-sg*risk,tp1=price+sg*TP1_R*risk,tp2=price+sg*TP2_R*risk,tp1_r=TP1_R,tp2_r=TP2_R)
     if int(r.macro)!=sg:return dict(d,reason="4H_BIAS")
     if "rvol" in rules and (vals["rvol"] is None or vals["rvol"]<rules["rvol"]):return dict(d,reason="RVOL_GATE")
     if "adx" in rules and (vals["adx"] is None or vals["adx"]<rules["adx"] or vals["chop"] is None or vals["chop"]>rules["chop"]):return dict(d,reason="ADX_CHOP_GATE")

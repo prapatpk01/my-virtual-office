@@ -5,7 +5,7 @@ from . import adaptive_hybrid_v93s as previous
 from .adaptive_hybrid_v93s import HybridV93SBot
 from .adaptive_simple_v93_bot import STYLE as SIMPLE_STYLE,asset
 from .adaptive_trading_bot import Position
-from .adaptive_sk_quality import STYLE as SK_STYLE, RULES as SK_RULES
+from .adaptive_sk_quality import STYLE as SK_STYLE, RULES as SK_RULES, TP1_R as SK_TP1_R, TP2_R as SK_TP2_R, TP1_FRACTION as SK_TP1_FRACTION
 BUILD="adaptive-hybrid-sk-v9.3s"
 RULES={
     "BTC":dict(previous.RULES["BTC"]),
@@ -57,14 +57,14 @@ class HybridSKBot(HybridV93SBot):
         fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
         if not all(math.isfinite(x) and 0<=x<=.01 for x in (fee,slip)) or risk<=0 or not math.isfinite(risk):return None
         if 2*(fee+slip)*price/risk>SK_RULES[asset(self.symbol)]["cost_r"]:self.last_signal="COST_R_GATE";return None
-        sl=price-sg*risk;tp1=price+sg*risk;tp2=price+sg*2*risk
+        sl=price-sg*risk;tp1=price+sg*SK_TP1_R*risk;tp2=price+sg*SK_TP2_R*risk
         if min(sl,tp1,tp2)<=0:return None
         actual=price*(1+sg*slip);stop=sl*(1-sg*slip)
         unitrisk=sg*(actual-stop)+fee*(actual+stop)
         budget=.5*min(risk_cap,.005*max(0,min(cash,equity)));margin=min(.5*margin_cap,.95*max(0,min(cash,equity)-used))
         if min(budget,margin,unitrisk)<=0:return None
         qty=min(budget/unitrisk,margin*self.leverage/price);entryfee=actual*qty*fee;now=time.time()
-        payload=dict(symbol=self.symbol,direction=side,entry=price,sl=sl,tp=tp2,tp1=tp1,tp2=tp2,size=qty,risk_usdt=qty*unitrisk,initial_risk_usdt=qty*unitrisk,style=SK_STYLE,strategy=SK_STYLE,trigger="H1 SPECIAL K + QUALITY",entry_build=BUILD,sk=d.get("sk"),sk_signal=d.get("sk_signal"),adx=d.get("adx"),chop=d.get("chop"),rvol=d.get("rvol"),cost_r=2*(fee+slip)*price/risk,macro=d.get("macro"),atr=atr)
+        payload=dict(symbol=self.symbol,direction=side,entry=price,sl=sl,tp=tp2,tp1=tp1,tp2=tp2,size=qty,risk_usdt=qty*unitrisk,initial_risk_usdt=qty*unitrisk,style=SK_STYLE,strategy=SK_STYLE,trigger="H1 SPECIAL K + QUALITY",entry_build=BUILD,tp1_r=SK_TP1_R,tp2_r=SK_TP2_R,sk=d.get("sk"),sk_signal=d.get("sk_signal"),adx=d.get("adx"),chop=d.get("chop"),rvol=d.get("rvol"),cost_r=2*(fee+slip)*price/risk,macro=d.get("macro"),atr=atr)
         if self.execution_callback:self.execution_callback("OPEN_"+side,payload)
         self.position=Position(direction=side,entry=price,sl=sl,initial_sl=sl,tp=tp2,tp1=tp1,tp2=tp2,size=qty,initial_size=qty,strategy=SK_STYLE,trigger=payload["trigger"],opened_at=now,style=SK_STYLE,tss_bias=side,structure="SK_H1",entry_fee_usdt=entryfee,entry_fee_remaining_usdt=entryfee,fees_paid_usdt=entryfee,fee_data_complete=True,actual_entry_price=actual,initial_risk_usdt=qty*unitrisk,accounting_version="paper_v9",paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD)
         self.counts["entries"]+=1;self.save_state();self.last_signal="OPEN "+side+" SK_QUALITY"
@@ -75,7 +75,8 @@ class HybridSKBot(HybridV93SBot):
         self._update_excursions(price)
         if sg*(price-p.sl)<=0:return self._close(price,"LOCKED_SL" if p.tp1_hit else "SL")
         if not p.tp1_hit and sg*(price-p.tp1)>=0:
-            ev=self._partial(p.tp1,p.initial_size*.5,"TP1",1.)
+            rr=abs(p.tp1-p.entry)/max(abs(p.entry-p.initial_sl),1e-12)
+            ev=self._partial(p.tp1,p.initial_size*SK_TP1_FRACTION,"TP1",rr)
             p.size-=float(ev["size"]);p.tp1_hit=True;p.be_moved=True;p.runner_active=True;p.sl=p.entry
             self.save_state();return ev
         if p.tp1_hit and sg*(price-p.tp2)>=0:return self._close(p.tp2,"TP2")

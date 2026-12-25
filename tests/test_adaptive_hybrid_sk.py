@@ -27,15 +27,27 @@ class TestHybridSK(unittest.TestCase):
             self.assertEqual(e["event"],"OPEN");self.assertEqual(e["entry_build"],BUILD)
             p=b.position;self.assertEqual(p.style,STYLE);self.assertLessEqual(p.initial_risk_usdt,2.5000001)
             self.assertLessEqual(p.size*100,200.000001)
-            self.assertAlmostEqual(p.sl,98.5);self.assertAlmostEqual(p.tp1,101.5);self.assertAlmostEqual(p.tp2,103)
+            self.assertAlmostEqual(p.sl,98.5);self.assertAlmostEqual(p.tp1,102.25);self.assertAlmostEqual(p.tp2,103.75)
             original=p.size
             b=HybridSKBot(s,state_file=path);self.assertEqual(b.sk_last,t);self.assertEqual(b.position.entry_build,BUILD)
             self.assertIsNone(b.aegis_exit(100))
-            part=b.check_price(102);self.assertEqual(part["reason"],"TP1");self.assertEqual(part["entry_build"],BUILD)
+            self.assertIsNone(b.check_price(101.5));part=b.check_price(102.4);self.assertEqual(part["reason"],"TP1");self.assertEqual(part["entry_build"],BUILD)
             self.assertAlmostEqual(b.position.sl,100);self.assertAlmostEqual(b.position.size,original*.5)
             b=HybridSKBot(s,state_file=path)
-            e=b.check_price(103.1);self.assertEqual(e["reason"],"TP2");self.assertEqual(e["entry_build"],BUILD)
+            self.assertIsNone(b.check_price(103.1));e=b.check_price(103.8);self.assertEqual(e["reason"],"TP2");self.assertEqual(e["entry_build"],BUILD)
             self.assertFalse(b.position_open);self.assertEqual(b.symbol_pause_until,101800)
+    def test_old_sk_targets_survive_upgrade(self):
+        with tempfile.TemporaryDirectory() as d:
+            s="XAU/USDT:USDT";path=d+'/state.json';b=HybridSKBot(s,state_file=path)
+            e=b.sk_bar(candidate(s,1000),100,1000,True,1000,1000,0,5,20)
+            self.assertEqual(e["tp1_r"],1.5);self.assertEqual(e["tp2_r"],2.5)
+            # Model an existing pre-change SK trade from persisted state.
+            b.position.tp1=101.5;b.position.tp2=103;b.position.tp=103;b.save_state()
+            newer=HybridSKBot(s,state_file=path)
+            self.assertAlmostEqual(newer.position.tp1,101.5);self.assertAlmostEqual(newer.position.tp2,103)
+            part=newer.check_price(101.6);self.assertEqual(part["reason"],"TP1")
+            self.assertAlmostEqual(newer.position.sl,100)
+            self.assertEqual(newer.check_price(103.2)["reason"],"TP2")
     def test_old_smc_drain_without_repricing(self):
         with tempfile.TemporaryDirectory() as d:
             s="SOL/USDT:USDT";path=d+'/state.json'
