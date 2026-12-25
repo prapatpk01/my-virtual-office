@@ -35,7 +35,7 @@ from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
 from trading.adaptive_hybrid_sk import HybridSKBot, BUILD as BUILD_ID, rule_for
-from trading.adaptive_hybrid_v93s import BUILD as PREVIOUS_BUILD
+from trading.adaptive_hybrid_v93s import BUILD as PREVIOUS_BUILD, smc_preflight, budgets
 from trading.adaptive_sk_quality import STYLE as SK_STYLE, diagnose as sk_diagnose, RULES as SK_RULES
 from trading.adaptive_sk_history import SKHistory
 logging.basicConfig(
@@ -178,7 +178,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
         f"Gross PnL: ${gross_pnl:+.2f} · Fees: ${fees:.4f}\n"
         f"Net PnL (fee status: {'complete' if fee_complete else 'incomplete'}): ${pnl:+.2f}\n"
         f"Gross R: {float(payload.get('gross_r_multiple',0)):+.3f}R · {r_line}"
-        + (f"\n🛡 AEGIS: {payload['aegis_detail']}\nRe-entry cooldown: 15m" if payload.get("aegis_detail") else "")
+        + (f"\n🛡 AEGIS: {payload['aegis_detail']}\nRe-entry cooldown: 30m minimum" if payload.get("aegis_detail") else "")
     )
 
 
@@ -1051,12 +1051,16 @@ async def main() -> None:
     profile=v92.active_profile()
     bitget_readonly_account_diagnostic()
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
-    aegis_mode = "paper_active"  # entry blocking remains active; exit policy is profile-specific
+    aegis_mode = "paper_active"  # Directional entries; EXIT SHADOW ONLY in every engine.
     aegis_status = {}
-    bls_snapshot, macro_snapshot = aegis.official_snapshot()
-    aegis_sources = {"BLS": "SNAPSHOT FALLBACK (through Mar 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Mar 2027)", "NEWS": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
-    aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "CUSTOM": []}
-    aegis_counts = {"critical": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0}
+    aegis_cooldowns={}
+    aegis_seen={}
+    aegis_market_seen={}
+    _, macro_snapshot = aegis.official_snapshot()
+    bls_snapshot=aegis.verified_bls_snapshot_v2()
+    aegis_sources = {"BLS": "VERIFIED SNAPSHOT (through Dec 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Mar 2027)", "NEWS": "NOT LOADED", "EIA": "NOT LOADED", "SEC": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
+    aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "EIA": [], "SEC": [], "CUSTOM": []}
+    aegis_counts = {"critical": 0, "market_risk_scans": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0}
     aegis_alerts = {}
     try:
         raw_schedule = os.getenv("AEGIS_CALENDAR_JSON", "[]")
@@ -1067,30 +1071,50 @@ async def main() -> None:
         aegis_sources["CUSTOM"] = f"INVALID ({type(exc).__name__})"
 
     async def aegis_feed_worker():
-        last_calendar = 0.0
+        # Public official sources only. Retry failures with bounded exponential backoff;
+        # retain last known calendar on failure and only log status changes.
+        cache_path=os.path.join(state_dir,"aegis_bls_cache_v2.json")
+        cached=load_json(cache_path,[])
+        try:
+            restored=[aegis.Event(**v) for v in cached]
+            if aegis.calendar_has_coverage(restored,time.time()):
+                aegis_events["BLS"]=restored;aegis_sources["BLS"]="PERSISTED VERIFIED CALENDAR"
+        except (TypeError,ValueError):pass
+        next_poll={};failures={};reported={}
         while True:
-            now = time.time()
-            feeds = [("NEWS", os.getenv("AEGIS_NEWS_RSS_URL", aegis.FED_NEWS_URL), lambda raw: aegis.parse_news(raw,time.time()))]
-            if now-last_calendar >= 21600:
-                feeds.append(("BLS", os.getenv("AEGIS_BLS_ICS_URL", aegis.CALENDAR_URL), aegis.parse_bls_ics))
-                last_calendar = now
-            for name,url,parser in feeds:
+            now=time.time()
+            feeds=[
+                ("NEWS",os.getenv("AEGIS_NEWS_RSS_URL",aegis.FED_NEWS_URL),300),
+                ("EIA",os.getenv("AEGIS_EIA_RSS_URL",aegis.EIA_NEWS_URL),300),
+                ("SEC",os.getenv("AEGIS_SEC_RSS_URL",aegis.SEC_NEWS_URL),300),
+                ("BLS",os.getenv("AEGIS_BLS_ICS_URL",aegis.CALENDAR_URL),21600),
+            ]
+            for name,url,interval_seconds in feeds:
+                if now<next_poll.get(name,0):continue
                 if not url:
-                    aegis_sources[name] = "DISABLED"
-                    aegis_events[name] = []
+                    aegis_sources[name]="DISABLED";aegis_events[name]=[];next_poll[name]=now+21600
                     continue
                 try:
-                    events = await asyncio.to_thread(lambda: parser(aegis.get_text(url)))
-                    aegis_events[name] = events
-                    aegis_sources[name] = f"READY ({len(events)} loaded)"
-                    logger.info("AEGIS %s %s",name,aegis_sources[name])
+                    if name=="BLS":
+                        events,method=await asyncio.to_thread(aegis.load_bls_calendar,url,now)
+                        save_json(cache_path,[dict(title=e.title,at=e.at,scope=e.scope,kind=e.kind) for e in events])
+                        status=f"READY {method} ({len(events)} loaded)"
+                    else:
+                        raw=await asyncio.to_thread(aegis.get_text,url)
+                        events=aegis.parse_news(raw,time.time()) if name=="NEWS" else aegis.parse_scoped_news(raw,time.time(),name)
+                        status=f"READY ({len(events)} relevant loaded)"
+                    aegis_events[name]=events;failures[name]=0;next_poll[name]=time.time()+interval_seconds
+                    if reported.get(name)!=status:logger.info("[AEGIS V2 | SOURCE] %s %s",name,status);reported[name]=status
                 except Exception as exc:
-                    # Last-known timed events expire naturally; unavailable sources never imply a clear calendar.
-                    aegis_sources[name] = f"UNAVAILABLE ({type(exc).__name__}); cached={len(aegis_events[name])}"
-                    logger.warning("AEGIS %s %s",name,aegis_sources[name])
-                    if name == "BLS":
-                        last_calendar = now-21300  # retry next M5 interval
-            await asyncio.sleep(300)
+                    failures[name]=failures.get(name,0)+1
+                    wait=min(21600,(1800 if name=="BLS" else 900)*2**min(failures[name]-1,5))
+                    next_poll[name]=time.time()+wait
+                    status=f"DEGRADED ({type(exc).__name__}); cached={len(aegis_events[name])}; retry={wait//60}m"
+                    if reported.get(name)!=status:logger.warning("[AEGIS V2 | SOURCE] %s %s",name,status);reported[name]=status
+                aegis_sources[name]=status
+            if aegis_sources["BLS"]!="DISABLED" and not aegis.calendar_has_coverage(aegis_events["BLS"],now):
+                aegis_sources["BLS"]="DEGRADED — upcoming calendar incomplete"
+            await asyncio.sleep(60)
 
     def all_aegis_events():
         if not any(e.at >= time.time()-1800 for e in aegis_events["MACRO"]):
@@ -1306,6 +1330,11 @@ async def main() -> None:
         if any(item.get("event_id")==event_id for item in trades): return
         trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":event.get("paper_event_ts",time.time()),"version":BUILD_ID if event.get("entry_build")==BUILD_ID else PREVIOUS_BUILD if event.get("entry_build")==PREVIOUS_BUILD else "adaptive-simple-v9.3" if event.get("style")==SIMPLE_STYLE else "adaptive-smc-v9.2-aegis" if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"})
         save_json(ledger_path, trades[-2000:])
+        if event.get("event")=="CLOSE" and event.get("symbol") in bots:
+            b=bots[event["symbol"]];closed_at=float(event.get("paper_event_ts",time.time()))
+            b.symbol_pause_until=max(b.symbol_pause_until,closed_at+aegis.WHIPSAW_COOLDOWN_SECONDS)
+            b.save_state()
+            logger.info("[WHIPSAW | COOLDOWN] %s remaining=%.0fs | full close only",event["symbol"],max(0,b.symbol_pause_until-time.time()))
         if paper and event.get("event") in {"PARTIAL", "CLOSE"}:
             paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
             paper_account["updated_at"] = time.time()
@@ -1453,9 +1482,9 @@ async def main() -> None:
                     if chunk:
                         queue.put_nowait({"kind": "text", "text": chunk})
                 elif command in {"/aegis", "/risk", "/guardian"}:
-                    lines = [f"🛡 AEGIS PROTOCOL | entry ACTIVE, new exit active={profile.aegis_exit} | CLOSED M5 ONLY"]
+                    lines = ["🛡 AEGIS V2 · DIRECTIONAL SHIELD | ENTRY ACTIVE · EXIT SHADOW","Critical cooldown 15m · full-close whipsaw cooldown 30m · closed M5"]
                     lines += [f"{name}: {status}" for name,status in aegis_sources.items()]
-                    lines += [f"{symbol.split('/')[0]}: {value.status()}" + (" | STALE" if value.start and time.time()-value.start>=600 else "") for symbol,value in aegis_status.items()]
+                    lines += [f"{symbol.split('/')[0]}: {value.status()} | shock cooldown {max(0,aegis_cooldowns.get(symbol,0)-time.time())/60:.1f}m | post-close {max(0,bots[symbol].symbol_pause_until-time.time())/60:.1f}m" + (" | STALE" if value.start and time.time()-value.start>=600 else "") for symbol,value in aegis_status.items()]
                     if not aegis_status: lines.append("Waiting for closed M5 data")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command == "/calendar":
@@ -1468,7 +1497,7 @@ async def main() -> None:
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command in {"/aegisstats", "/guardianstats"}:
                     rows = [r for r in _trade_analytics(trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]
-                    lines = ["🛡 AEGIS STATS · session counters (since restart)"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
+                    lines = ["🛡 AEGIS V2 STATS · session counters (since restart)","paper_block = eligible candidate vetoes, NOT market-risk scans; exit candidates are shadow only"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
                     if rows: lines.extend(_performance_report(rows,"AEGIS CLOSED POSITIONS · retained ledger"))
                     lines.append("No counterfactual SL avoidance or false-exit estimate inferred.")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)})
@@ -1657,7 +1686,7 @@ async def main() -> None:
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive HYBRID SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · XAU RVOL≥1.10 · SK Cost≤0.20R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.15R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy exits unchanged\n/stats · /statssk · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · XAU RVOL≥1.10 · SK Cost≤0.20R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.15R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · exit SHADOW\n/stats · /statssk · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1720,9 +1749,23 @@ async def main() -> None:
         base=simple_asset(symbol)
         correlated=base in {"BTC","SOL"} and side and any(bb.position and simple_asset(ss) in {"BTC","SOL"} and ss!=symbol and bb.position.direction==side for ss,bb in bots.items())
         fx_ok=base not in {"XAU","XAG","CL","WTI","BRENT"} or fx_open(now_utc)
-        checks=[(fresh,"STALE"),(fx_ok,"MARKET_CLOSED"),(not aegis_block,"AEGIS"),(symbol not in blocked_external,"EXTERNAL_POSITION"),(not correlated,"CORRELATED_CRYPTO"),(sum(int(bb.position_open) for bb in bots.values())<max_positions,"MAX_POSITIONS"),(daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak,"LOSS_GUARD")]
+        checks=[(fresh,"STALE"),(fx_ok,"MARKET_CLOSED"),(bots[symbol].position_open or time.time()>=bots[symbol].symbol_pause_until,"POST_EXIT_COOLDOWN"),(not aegis_block,"AEGIS"),(symbol not in blocked_external,"EXTERNAL_POSITION"),(not correlated,"CORRELATED_CRYPTO"),(sum(int(bb.position_open) for bb in bots.values())<max_positions,"MAX_POSITIONS"),(daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak,"LOSS_GUARD")]
         why=next((name for ok,name in checks if not ok),"PASS")
         return cash,equity,used,why
+
+    def candidate_shield(symbol,engine,side,bar,stage,shock,events,base_why,eligible):
+        now=time.time()
+        if shock.fresh and not 0<=now-(shock.start+aegis.BAR)<aegis.BAR:
+            from dataclasses import replace
+            shock=replace(shock,fresh=False,reason="STALE_M5_AT_DECISION")
+        decision=aegis.directional_shield(shock,events,side,now,aegis_cooldowns.get(symbol,0))
+        if eligible and side in {"LONG","SHORT"} and decision.blocked and base_why=="PASS":
+            key=(symbol,engine,stage)
+            signature=(int(bar),side)
+            if aegis_seen.get(key)!=signature:
+                aegis_seen[key]=signature;aegis_counts["would_block"]+=1;aegis_counts["paper_block"]+=1
+                logger.info("[AEGIS V2 | CANDIDATE_VETO] %s %s %s %s | %s | %s | cooldown %.1fm",symbol,engine,stage,side,decision.reason,shock.status(),max(0,decision.cooldown_until-time.time())/60)
+        return decision.blocked,decision.reason
 
     sk_history=SKHistory(connector,state_dir)
     async def sk_history_worker():
@@ -1820,41 +1863,27 @@ async def main() -> None:
 
                     # AEGIS uses exactly the newly closed M5 bar; no additional market-data call.
                     # It runs only after existing TP/SL checks, and never changes LIVE orders.
-                    shock = None
-                    aegis_block = False
-                    if aegis_mode != "off":
-                        aegis_now = time.time()
-                        shock = aegis.inspect_m5(closed_5m, aegis_now)
-                        aegis_status[symbol] = shock
-                        events = aegis.active_events(all_aegis_events(), symbol, aegis_now)
-                        aegis_block = aegis.entry_block(shock,events)
-                        if shock.critical: aegis_counts["critical"] += 1
-                        should_exit = not bot.is_simple and not bot.is_sk and not managed_event and aegis.should_exit(shock, bot.position, live_price)
-                        if should_exit:
-                            aegis_counts["would_exit"] += 1
-                        if should_exit or (aegis_block and not bot.position_open):
-                            logger.info("[AEGIS][%s] %s | mode=%s | event=%s | %s",
-                                symbol, "EXIT_CANDIDATE" if should_exit else "ENTRY_BLOCK",
-                                aegis_mode, ", ".join(e.title for e in events) or "-", shock.status())
-                        position_profile=v92.by_name(getattr(bot.position,"v92_profile","")) if bot.position else None
-                        if should_exit and aegis_mode == "paper_active" and paper and (position_profile is None or position_profile.aegis_exit):
-                            pos = bot.position
-                            exit_event = bot.aegis_exit(live_price)
-                            if exit_event:
-                                exit_event["aegis_detail"] = shock.status()
-                                exit_event["aegis_score"] = shock.score
-                                exit_event["aegis_bar_start"] = shock.start
-                                record_event(exit_event)
-                                record_position_health(symbol,pos,live_price,latest_indicators.get(symbol,{}),"EXIT",exit_event)
-                                notify_close_event(exit_event)
-                                aegis_counts["paper_exit"] += 1
-                                logger.info("[AEGIS][%s] PAPER_EXIT %s",symbol,shock.status())
-                                continue
-                        elif should_exit and telegram_enabled:
-                            key = (symbol,shock.start)
-                            if aegis_alerts.get(symbol) != key:
-                                aegis_alerts[symbol] = key
-                                queue.put_nowait({"kind":"text","text":f"🟠 AEGIS SHADOW | {symbol} | WOULD EXIT (no order)\n{shock.status()}"})
+                    aegis_now=time.time()
+                    shock=aegis.inspect_m5(closed_5m,aegis_now)
+                    aegis_status[symbol]=shock
+                    events=aegis.active_events(all_aegis_events(),symbol,aegis_now)
+                    cooldown=aegis.shock_cooldown(closed_5m,aegis_now)
+                    aegis_cooldowns[symbol]=max(cooldown,aegis_cooldowns.get(symbol,0))
+                    market_key=(shock.start,shock.reason)
+                    if aegis_market_seen.get(symbol)!=market_key:
+                        aegis_market_seen[symbol]=market_key
+                        if shock.critical:aegis_counts["critical"]+=1
+                        if shock.block or cooldown or events:
+                            aegis_counts["market_risk_scans"]+=1
+                            logger.info("[AEGIS V2 | MARKET_RISK] %s | %s | critical cooldown %.1fm | events=%s",symbol,shock.status(),max(0,aegis_cooldowns[symbol]-aegis_now)/60,", ".join(e.title for e in events) or "-")
+                    # Exit alerts only; original position SL/TP/runner management stays in control.
+                    if not managed_event and aegis.should_exit(shock,bot.position,live_price):
+                        key=(symbol,shock.start)
+                        if aegis_alerts.get(symbol)!=key:
+                            aegis_alerts[symbol]=key;aegis_counts["would_exit"]+=1
+                            logger.info("[AEGIS V2 | SHADOW_EXIT] %s | %s | NO ORDER",symbol,shock.status())
+                            if telegram_enabled:
+                                queue.put_nowait({"kind":"text","text":f"🟠 AEGIS V2 SHADOW | {symbol} | ADVERSE CRITICAL SHOCK — no exit order\n{shock.status()}\nOriginal SL/TP remains active."})
 
                     # Route existing positions by original style; flat BTC uses Simple, flat XAU/SOL/CL use SMC.
                     base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
@@ -1871,7 +1900,9 @@ async def main() -> None:
                                 diag={"status":"WAIT","reason":"HISTORY_UNAVAILABLE","bar_id":int(base_close)}
                                 logger.warning("[HYBRID SK] %s history unavailable %s",symbol,type(exc).__name__)
                             latest_indicators[symbol]=diag
-                            cash,equity,used,why=portfolio_snapshot(symbol,diag.get("side"),aegis_block,now_utc,fresh5)
+                            cash,equity,used,why=portfolio_snapshot(symbol,diag.get("side"),False,now_utc,fresh5)
+                            veto,reason=candidate_shield(symbol,"SK",diag.get("side"),base_close,"ENTRY",shock,events,why,diag.get("status")=="CANDIDATE" and not bot.position_open and not managed_event)
+                            if veto and why=="PASS":why="AEGIS_"+reason
                             event=bot.sk_bar(diag,live_price,int(base_close),why=="PASS" and not managed_event,cash,equity,used,risk_usdt,margin) if not bot.position_open else None
                             if event:
                                 record_event(event)
@@ -1897,8 +1928,10 @@ async def main() -> None:
                             except Exception:
                                 logger.exception("[V9.3S] %s MTF unavailable; risk management continues",symbol)
                                 diag93={"status":"WAIT","reason":"MTF_UNAVAILABLE","bar_id":base_close}
-                            if aegis_block and diag93.get("status")=="CANDIDATE":
-                                diag93=dict(diag93,status="WAIT",reason="AEGIS_ENTRY_BLOCK")
+                            if diag93.get("status")=="CANDIDATE":
+                                _,_,_,arm_guard=portfolio_snapshot(symbol,diag93.get("side"),False,now_utc,fresh5)
+                                veto,reason=candidate_shield(symbol,"BTC_SIMPLE",diag93.get("side"),base_close,"ARM",shock,events,arm_guard,not bot.position_open and not managed_event and simple_asset(symbol)=="BTC")
+                                if veto:diag93=dict(diag93,status="WAIT",reason="AEGIS_"+reason)
                             logger.info("[ADAPTIVE V9.3S | SIMPLE M15 SCAN] %s | %s %s | 4H=%s | EMA9/21=%s/%s | RVOL=%s | ADX1H=%s | ATR1H=%s | shock=%s | %s",
                                 symbol,diag93.get("status"),diag93.get("side","-"),diag93.get("bias_4h","-"),
                                 diag93.get("ema9","-"),diag93.get("ema21","-"),diag93.get("rvol","-"),
@@ -1907,8 +1940,11 @@ async def main() -> None:
                         todo=f93[-1:] if last is None else [r for r in f93 if r[0]>last]
                         for row in todo:
                             current=row==f93[-1] and fresh5
-                            side=(bot.simple_pending or diag93 or {}).get("side")
-                            cash,equity,used,why=portfolio_snapshot(symbol,side,aegis_block,now_utc,current)
+                            pending=bot.simple_pending
+                            side=(pending or diag93 or {}).get("side")
+                            cash,equity,used,why=portfolio_snapshot(symbol,side,False,now_utc,current)
+                            veto,reason=candidate_shield(symbol,"BTC_SIMPLE",side,row[0],"FILL" if pending else "ARM",shock,events,why,bool(pending and int(pending.get("bar_id",-1))==int(row[0]) and current and not bot.position_open and not managed_event))
+                            if veto and why=="PASS":why="AEGIS_"+reason
                             allowed=why=="PASS" and simple_asset(symbol)=="BTC" and not managed_event
                             before=bot.position
                             evs=bot.simple_bar(row,diag93 if current else None,equity=equity,cash=cash,margin=min(margin,.95*max(0,min(cash,equity)-used)),allowed=allowed)
@@ -1951,11 +1987,15 @@ async def main() -> None:
                         event = bot.on_bar(indicators, price=live_price)
                     else:
                         direction="LONG" if indicators.get("long_signal") else "SHORT" if indicators.get("short_signal") else None
-                        cash,equity,used,why=portfolio_snapshot(symbol,direction,aegis_block,now_utc,fresh)
+                        cash,equity,used,why=portfolio_snapshot(symbol,direction,False,now_utc,fresh)
+                        plan,_reason,_cost=smc_preflight(symbol,indicators,live_price,float(os.getenv("PAPER_FEE_RATE","0.0006")),float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))) if direction else (None,"WAIT",None)
+                        eligible=bool(plan and plan["quality_score"]>=bot._required_quality() and not managed_event)
+                        veto,reason=candidate_shield(symbol,"CL_SMC",direction,base_close,"ENTRY",shock,events,why,eligible)
+                        if veto and why=="PASS":why="AEGIS_"+reason
                         event=bot.smc_bar(indicators,live_price,int(base_close),why=="PASS" and not managed_event,cash,equity,used,risk_usdt,margin)
                         if why!="PASS":bot.last_signal+=f" | {why}"
-                        if aegis_block and direction:aegis_counts["paper_block"]+=1
-                        logger.info("[V9.3S | SMC M5 SCAN] %s | %s | MarginCap=%.2f RiskCap=%.2f",symbol,bot.last_signal,bot.v92_margin_budget,bot.v92_risk_budget)
+                        scan_risk,scan_margin=budgets(symbol,cash,equity,used,risk_usdt,margin)
+                        logger.info("[V9.3S | SMC M5 SCAN] %s | %s | MarginCap=%.2f RiskCap=%.2f",symbol,bot.last_signal,scan_margin,scan_risk)
                     if event:
                         record_event(event)
                         if event.get("event") in {"PARTIAL", "CLOSE"}:

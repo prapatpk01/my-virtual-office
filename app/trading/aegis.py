@@ -169,6 +169,7 @@ def parse_bls_ics(raw):
 
 def parse_news(raw, now):
     root = ET.fromstring(raw)
+    if root.tag.lower().split("}")[-1] not in {"rss","rdf","feed"}:raise ValueError("not RSS")
     output = []
     for item in root.findall(".//item"):
         name = (item.findtext("title") or "").strip()
@@ -241,3 +242,130 @@ def official_snapshot():
             other.append(event("EIA crude oil inventories",day.isoformat(),10,30,"OIL"))
         day += timedelta(days=7)
     return bls,other
+
+# V2 Directional Shield. V1 helpers retained for reproducible historical tests.
+SHOCK_COOLDOWN_SECONDS = 15*60
+WHIPSAW_COOLDOWN_SECONDS = 30*60
+EIA_NEWS_URL = "https://www.eia.gov/rss/press_rss.xml"
+SEC_NEWS_URL = "https://www.sec.gov/rss/news/press.xml"
+BLS_HTML_SOURCES = (
+    ("CPI", "https://www.bls.gov/schedule/news_release/cpi.htm"),
+    ("NFP / Employment Situation", "https://www.bls.gov/schedule/news_release/empsit.htm"),
+    ("PPI", "https://www.bls.gov/schedule/news_release/ppi.htm"),
+)
+@dataclass(frozen=True)
+class ShieldDecision:
+    blocked: bool
+    reason: str
+    cooldown_until: float = 0.0
+
+def shock_cooldown(closed, now):
+    """Reconstruct 15m from actual closed critical candle end, survives restarts."""
+    result=0.
+    for k in range(3):
+        rows=closed if k==0 else closed[:-k]
+        if not rows:continue
+        try:
+            end=epoch(field(rows[-1],"timestamp",0))+BAR
+        except (TypeError,ValueError,OverflowError,AttributeError):continue
+        if not 0<=now-end<SHOCK_COOLDOWN_SECONDS:continue
+        if inspect_m5(rows,end).critical:result=max(result,end+SHOCK_COOLDOWN_SECONDS)
+    return result
+
+def directional_shield(shock,events,side,now,cooldown_until=0.):
+    """Only real candidate directions are vetoed; no execution or order I/O."""
+    if not shock.fresh:return ShieldDecision(True,"DATA_NOT_FRESH",cooldown_until)
+    if any(e.kind=="CALENDAR" for e in events):return ShieldDecision(True,"CALENDAR",cooldown_until)
+    if now<cooldown_until:return ShieldDecision(True,"CRITICAL_COOLDOWN",cooldown_until)
+    if shock.score>=80:return ShieldDecision(True,"SEVERE_SHOCK",cooldown_until)
+    if shock.score>=60 and side in {"LONG","SHORT"} and shock.direction in {"LONG","SHORT"} and shock.direction!=side:
+        return ShieldDecision(True,"OPPOSING_SHOCK",cooldown_until)
+    if shock.score>=40 and any(e.kind=="NEWS" for e in events):return ShieldDecision(True,"NEWS_PLUS_SHOCK",cooldown_until)
+    return ShieldDecision(False,"PASS",cooldown_until)
+
+def parse_bls_release_html(raw,title,now):
+    """Official release-table fallback; no date guessing, Eastern local times."""
+    from html.parser import HTMLParser
+    class Table(HTMLParser):
+        def __init__(self):super().__init__();self.rows=[];self.row=None;self.cell=None
+        def handle_starttag(self,tag,attrs):
+            if tag=="tr":self.row=[]
+            elif tag in {"td","th"} and self.row is not None:self.cell=[]
+        def handle_data(self,data):
+            if self.cell is not None:self.cell.append(data)
+        def handle_endtag(self,tag):
+            if tag in {"td","th"} and self.cell is not None and self.row is not None:
+                self.row.append(" ".join("".join(self.cell).split()));self.cell=None
+            elif tag=="tr" and self.row is not None:
+                self.rows.append(self.row);self.row=None;self.cell=None
+    parser=Table();parser.feed(raw);result=[]
+    for row in parser.rows:
+        if len(row)<3:continue
+        date_str=row[-2].replace(".","").strip();time_str=row[-1].strip().upper()
+        if not re.fullmatch(r"[A-Za-z]+\s+\d{1,2},\s+\d{4}",date_str) or not re.fullmatch(r"\d{1,2}:\d{2}\s+(AM|PM)",time_str):continue
+        for fmt in ("%b %d, %Y %I:%M %p","%B %d, %Y %I:%M %p"):
+            try:
+                dt=datetime.strptime(date_str+" "+time_str,fmt).replace(tzinfo=ZoneInfo("America/New_York"))
+                if dt.timestamp()>=now-1800:result.append(Event(title+" [BLS release table]",dt.timestamp()))
+                break
+            except ValueError:continue
+    if not result:raise ValueError("no future BLS timed rows")
+    return result
+
+def calendar_has_coverage(events,now):
+    upcoming=[e.title.lower() for e in events if now-1800<=e.at<=now+45*86400]
+    return all(any(re.search(pattern,t) for t in upcoming) for pattern in
+        (r"consumer price index|\bcpi\b",r"employment situation|\bnfp\b",r"producer price index|\bppi\b"))
+
+def load_bls_calendar(ics_url,now,fetch=get_text):
+    """Prefer official ICS; use verified release tables if unavailable or incomplete."""
+    try:
+        events=parse_bls_ics(fetch(ics_url))
+        if not calendar_has_coverage(events,now):raise ValueError("incomplete BLS ICS")
+        return events,"ICS"
+    except Exception:
+        events=[]
+        for title,url in BLS_HTML_SOURCES:
+            events.extend(parse_bls_release_html(fetch(url),title,now))
+        if not calendar_has_coverage(events,now):raise ValueError("incomplete BLS fallback")
+        return events,"HTML FALLBACK"
+
+def parse_scoped_news(raw,now,source):
+    """Official source-specific news; only fresh relevant headlines qualify."""
+    root=ET.fromstring(raw)
+    if root.tag.lower().split("}")[-1] not in {"rss","rdf","feed"}:raise ValueError("not RSS")
+    out=[]
+    for item in root.findall(".//item"):
+        name=(item.findtext("title") or "").strip();stamp=item.findtext("pubDate")
+        if not name or not stamp:continue
+        if source=="EIA":
+            if not re.search(r"crude oil|petroleum inventor|oil supply|\bOPEC\b|oil production",name,re.I):continue
+            scope="OIL"
+        elif source=="SEC":
+            if not re.search(r"bitcoin|crypto|digital asset|ether\b",name,re.I) or not re.search(r"approv|halt|enforcement|fraud|exchange|custod|rule",name,re.I):continue
+            scope="CRYPTO"
+        else:continue
+        try:
+            dt=parsedate_to_datetime(stamp)
+            if dt.tzinfo is None:continue
+            at=dt.timestamp()
+        except (ValueError,TypeError,OverflowError):continue
+        if 0<=now-at<=1800:out.append(Event(name[:160],at,scope,"NEWS"))
+    return out
+
+def verified_bls_snapshot_v2():
+    """Official scheduled release dates checked Dec 25 2026. Fallback only.
+    https://www.bls.gov/schedule/news_release/cpi.htm
+    https://www.bls.gov/schedule/news_release/empsit.htm
+    https://www.bls.gov/schedule/news_release/ppi.htm
+    """
+    bls,_=official_snapshot()
+    ny=ZoneInfo("America/New_York")
+    later={
+        "CPI":["2027-04-13","2027-05-12","2027-06-10","2027-07-14","2027-08-11","2027-09-14","2027-10-14","2027-11-10","2027-12-10"],
+        "NFP / Employment Situation":["2027-04-02","2027-05-07","2027-06-04","2027-07-02","2027-08-06","2027-09-03","2027-10-08","2027-11-05","2027-12-03"],
+        "PPI":["2027-04-14","2027-05-13","2027-06-11","2027-07-15","2027-08-10","2027-09-10","2027-10-15","2027-11-12","2027-12-15"],
+    }
+    for name,dates in later.items():
+        bls.extend(Event(name+" [BLS verified snapshot]",datetime.fromisoformat(d).replace(hour=8,minute=30,tzinfo=ny).timestamp()) for d in dates)
+    return sorted(bls,key=lambda e:e.at)

@@ -86,15 +86,19 @@ class HybridSKBot(HybridV93SBot):
             self.recent_outcomes=(self.recent_outcomes+["W" if total_pnl>0 else "L"])[-3:]
         else:super()._record_outcome(total_pnl)
     def _close(self,price,reason):
-        sk=self.is_sk
+        sk=self.is_sk;simple=self.is_simple
         if self.position and self.position.entry_build==BUILD and not sk and not self.is_simple and reason.startswith("RUNNER_") and getattr(self,"_observed_price",None):
             price=self._observed_price
         ev=super()._close(price,reason)
-        if sk:self.cooldown_remaining=0;self.symbol_pause_until=max(self.symbol_pause_until,time.time()+1800);self.save_state()
+        if sk:self.cooldown_remaining=0
+        closed_at=float(self.simple_event_ts) if simple and self.simple_event_ts is not None else time.time()
+        # Full exits only, symbol-local; do not shorten a stronger existing pause.
+        self.symbol_pause_until=max(self.symbol_pause_until,closed_at+1800)
+        self.save_state()
         return ev
     def aegis_exit(self,price):
-        if self.is_sk:return None
-        return super().aegis_exit(price)
+        # AEGIS V2 exits are observation-only for every Hybrid engine, including legacy.
+        return None
     def accrue_funding(self,mark,now):
         p=self.position
         if not p or self.is_simple or p.entry_build not in {BUILD,previous.BUILD} or not math.isfinite(mark) or mark<=0:return
