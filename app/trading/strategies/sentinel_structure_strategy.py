@@ -198,7 +198,7 @@ def active_prior_watch(prior, bar):
     return dict(prior,veto_watch=True)
 
 
-def evaluate(b,h,symbol="",prior_plan=None):
+def evaluate(b,h,symbol="",prior_plan=None,diagnostics=False):
     d=dict(regime="WARMUP",reason="INSUFFICIENT_DATA",modules={})
     if len(b)<100 or len(h)<25: return d,None
     # 20 fresh bars after session interruptions; never synthesize missing bars.
@@ -211,14 +211,38 @@ def evaluate(b,h,symbol="",prior_plan=None):
     # Context is a confidence bonus, never a mandatory indicator stack.
     fair=vwap(b[-48:-1]);profile=volume_profile(b[-96:-1])
     d.update(regime=htf.upper(),mean=fair,atr=atr,profile=profile)
-    if tr[-1]>3.5*atr or true_ranges(h)[-1]>3.5*np.mean(true_ranges(h)[-15:-1]):
+    shock=tr[-1]>3.5*atr or true_ranges(h)[-1]>3.5*np.mean(true_ranges(h)[-15:-1])
+    if shock and not diagnostics:
+        d.update(regime="SHOCK",reason="VOLATILITY_SHOCK");return d,None
+    # Diagnostics may observe a shock-blocked candle, but never arm an entry.
+    # No diagnostic field is used to make any trading decision.
+    if diagnostics:
+        try:
+            htr=true_ranges(h)
+            ha=float(np.mean(htr[-15:-1]))
+            d["shock_ratios"]={"15M":float(tr[-1]/atr),"1H":float(htr[-1]/ha) if ha>0 else None}
+            from ..sentinel_setup_diagnostics import explain
+            candidates=(bb_engine(b,atr,htf),ob_engine(b,atr,htf,fair),fib_engine(b,atr,htf,profile)) if shock else None
+            # Preserve the existing candidate calculation on normal candles.
+            if candidates is not None:
+                d["details"]=explain(b,atr,fair,profile,candidates)
+        except Exception:
+            d["diagnostic_error"]="UNAVAILABLE"
+    if shock:
         d.update(regime="SHOCK",reason="VOLATILITY_SHOCK");return d,None
     plans=[]
-    for module,candidate in zip(V3_MODULES,(bb_engine(b,atr,htf),ob_engine(b,atr,htf,fair),fib_engine(b,atr,htf,profile))):
+    candidates=(bb_engine(b,atr,htf),ob_engine(b,atr,htf,fair),fib_engine(b,atr,htf,profile))
+    for module,candidate in zip(V3_MODULES,candidates):
         if candidate is None: d["modules"][module]="WAIT";continue
         plan=make_plan(candidate,module,b,atr)
         d["modules"][module]=candidate["side"].upper() if plan else "RISK_BLOCK"
         if plan: plans.append(plan)
+    if diagnostics:
+        try:
+            from ..sentinel_setup_diagnostics import explain
+            d["details"]=explain(b,atr,fair,profile,candidates)
+        except Exception:
+            d["diagnostic_error"]="UNAVAILABLE"
     # All three engines require a directional rejection/confirmation candle.
     # A still-unfilled, uninvalidated opposite plan from the immediately prior
     # candle can challenge a fresh setup as veto context, never as an entry.
@@ -265,7 +289,7 @@ class SentinelStructureStrategy(SentinelQuantStrategy):
         bar=b[-1].timestamp
         if bar!=self.quant_bar:
             self.quant_bar=bar
-            self.quant_diag,p=evaluate(b,h,self.symbol,prior_plan=self.quant_plan)
+            self.quant_diag,p=evaluate(b,h,self.symbol,prior_plan=self.quant_plan,diagnostics=True)
             self.quant_plan=None if self._open_position else p
             if self.quant_plan: self.quant_plan["armed_ms"]=now
         if self._open_position: return self._quant_hold(current_price,"MANAGING_STRUCTURE_POSITION")

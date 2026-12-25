@@ -34,3 +34,15 @@ New version stats are separate from historical Quant V2 records.
 Read-only startup replay checks up to 96 completed 15m setups with time-aligned
 1h series. It reports same-bar setup/veto counts only; it does not simulate pending-watch
 state, fills, profit, win rate or expectancy.
+
+## Railway module diagnostics (read only)
+
+Each closed-15M overview also emits one MODULE line per engine: closest
+observable side/setup, checklist passed/total, missing gates and numeric
+measurements; when an actual candidate exists, its risk-distance/net RR and
+heuristic setup quality are shown. Checklist counts compare gates within that
+setup, not probabilities, scores or trade recommendations. A volatility shock
+still blocks all entries; its measured 15M/1H ratios and observational checks
+are labeled BLOCKED, never eligible. Missing or stale data is NOT_EVALUATED.
+No additional market requests, no additional execution scans, and no
+diagnostic field influences order selection or position management.

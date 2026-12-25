@@ -203,10 +203,14 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
         if meta.get("version") == SentinelStructureStrategy.VERSION:
-            from trading.sentinel_log_format import scan
+            from trading.sentinel_log_format import scan, module_details
             logging.getLogger("trading_bot").info("%s", scan(
                 SentinelStructureStrategy.VERSION, symbol, price, closed_at, kind,
                 signal.type.value.upper(), reason, q, module))
+            if kind == "15M SCAN":
+                # Same 15M cadence as the overview; no extra market data calls.
+                for detail in module_details(SentinelStructureStrategy.VERSION, symbol, closed_at, q):
+                    logging.getLogger("trading_bot").info("%s", detail)
         else:
             logging.getLogger("trading_bot").info("[SENTINEL LEGACY] %s %s | %s | %s", symbol, module, kind, reason)
         return

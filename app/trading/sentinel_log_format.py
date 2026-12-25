@@ -39,6 +39,9 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
            f"Context={q.get('regime','N/A')}",
            " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items()),
            f"Veto={q.get('veto','N/A')}"]
+    if q.get("shock_ratios"):
+        ratios=q["shock_ratios"]
+        parts.append(f"TR/ATR 15M={_value(ratios.get('15M'))} 1H={_value(ratios.get('1H'))} (limit 3.5)")
     if module and module!="NONE":
         parts.append(f"Selected={MODULE_SHORT.get(module,module)}")
     for side,p in sorted((q.get("veto_candidates") or {}).items()):
@@ -71,3 +74,36 @@ def stats(version, snapshot):
     return (f"[{label(version)} | STATS] PAPER V3 series | "
             f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
             f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")
+
+
+def module_details(version, symbol, closed_at, q):
+    """One compact, searchable line per module; counts aren't probabilities."""
+    details=q.get("details") or {}
+    statuses=q.get("modules") or {}
+    global_block=q.get("reason") if q.get("regime") in ("SHOCK","WARMUP","WAIT_DATA") else None
+    result=[]
+    for raw,short in MODULE_SHORT.items():
+        d=details.get(raw)
+        tag=f"[{label(version)} | MODULE] {symbol_short(symbol)} {closed_at} {short}"
+        if not d:
+            result.append(f"{tag} | NOT_EVALUATED | {global_block or q.get('diagnostic_error') or 'DIAGNOSTICS_UNAVAILABLE'}")
+            continue
+        status=f"BLOCKED:{global_block}" if global_block else statuses.get(raw,"WAIT")
+        values=d["values"]
+        # Keep meaningful required thresholds alongside actual observations.
+        units={"GapATR":"ATR","TLgapATR":"ATR","BBgapATR":"ATR","BOSgapATR":"ATR","BodyATR":"ATR","OBgapATR":"ATR","OBfarGapATR":"ATR",
+               "VWAPgapATR":"ATR","ImpulseATR":"ATR","VPgapATR":"ATR","FibPct":"%","ClosePct":"%"}
+        rendered=[]
+        for k,val in values.items():
+            spec=".2f" if k in units else ".0f" if k in ("BOSage","SwingAge") else ".6g"
+            rendered.append(f"{k}={_value(val,spec)}{units.get(k,'') if val is not None else ''}")
+        # When a setup is globally blocked do not mistake a complete checklist
+        # for an executable signal; the explicit status precedes all metrics.
+        line=(f"{tag} | {status} | Watch={d['side']} {d['setup']} | Checks={d['passed']}/{d['total']}"
+              f" | Missing={','.join(d['missing']) or 'none'} | "+" ".join(rendered))
+        risk=d.get("risk")
+        if risk:
+            line+=(f" | Risk={risk['reason']} SL={_value(risk['sl_pct'])}%/{_value(risk['sl_atr'])}ATR"
+                   f" NetRR={_value(risk['net_rr'])} (min 1.15) Q={_value(risk.get('score'))} Entry={_value(risk['entry'],'.6g')}")
+        result.append(line)
+    return result
