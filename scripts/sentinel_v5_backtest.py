@@ -31,7 +31,7 @@ def aggregate(bars,tf):
     return [Bar(t,v[0].open,max(x.high for x in v),min(x.low for x in v),v[-1].close,sum(x.volume for x in v))
             for t,v in sorted(groups.items()) if len(v)==tf//STEP and all(x.timestamp==t+i*STEP for i,x in enumerate(v))]
 
-def load_data(path):
+def load_data(path,allow_staggered_start=False):
     data={};meta={}
     for sym in SYMS:
         p=Path(path)/f'v5-{sym}-15m.json';rows=json.load(open(p))
@@ -39,7 +39,7 @@ def load_data(path):
         if not b or any(y.timestamp-x.timestamp!=STEP for x,y in zip(b,b[1:])):raise RuntimeError('Missing/out-of-order 15M '+sym)
         if any(not all(math.isfinite(z) for z in (x.open,x.high,x.low,x.close,x.volume)) or x.high<max(x.open,x.close) or x.low>min(x.open,x.close) or x.low<=0 or x.volume<0 for x in b):raise RuntimeError('Invalid OHLCV '+sym)
         data[sym]=b;meta[sym]=dict(n=len(b),first=b[0].timestamp,last=b[-1].timestamp,sha256=hashlib.sha256(p.read_bytes()).hexdigest())
-    if len({(v['first'],v['last'],v['n']) for v in meta.values()})!=1:raise RuntimeError('Coverage mismatch')
+    if (not allow_staggered_start and len({(v['first'],v['last'],v['n']) for v in meta.values()})!=1) or len({v['last'] for v in meta.values()})!=1:raise RuntimeError('Coverage mismatch')
     return data,meta
 
 def read_funding(path,latest):
@@ -75,7 +75,7 @@ def metrics(trades):
         net_r=round(sum(t['r'] for t in trades),5),avg_win=round(win/max(sum(v>0 for v in vals),1),5),
         avg_loss=round(loss/max(sum(v<0 for v in vals),1),5))
 
-def simulate(data,pre,funding,fmeta,start,end,profile,cost_multiplier=1.,only=None,old_proxy=False):
+def simulate(data,pre,funding,fmeta,start,end,profile,cost_multiplier=1.,only=None,old_proxy=False,entry_fn=None,exit_fn=None):
     positions={};cool={};marks={};cash=START_CAP;peak=START_CAP;dd=0.;day=None;daybase=START_CAP;daycash=START_CAP
     fees_paid=0.;funding_net=0.;proxy_funding=0.;trades=[];counts=collections.Counter();curves=[]
     fee=FEE*cost_multiplier;reserve=EXEC_RESERVE*.5*cost_multiplier
@@ -126,7 +126,7 @@ def simulate(data,pre,funding,fmeta,start,end,profile,cost_multiplier=1.,only=No
             if bar is None or s not in positions:continue
             p=positions[s];record=pre[s].get(t)
             if record:p['stop']=v5.ratchet(p,record[2],profile)
-            for why,px,fraction in v5.exit_events(p,bar,profile,t):
+            for why,px,fraction in (exit_fn or v5.exit_events)(p,bar,profile,t):
                 close(s,px,why,fraction,t)
         # Entries only at the exact following H1 boundary/15M open. No chasing on later bars.
         for s in universe:
@@ -144,7 +144,7 @@ def simulate(data,pre,funding,fmeta,start,end,profile,cost_multiplier=1.,only=No
                 counts['portfolio_block']+=1;counts['portfolio:max_positions' if len(reserved)>=2 else 'portfolio:correlated']+=1;continue
             if min(equity(),open_equity)<=.98*daybase or min(cash-daycash,daily_open)<=-.02*daybase:
                 counts['daily_block']+=1;continue
-            plan,reason=v5.entry_at_open(c,bar.open)
+            plan,reason=(entry_fn or v5.entry_at_open)(c,bar.open)
             if plan is None:counts['open_block:'+reason]+=1;continue
             e=plan['entry'];risk_per=plan['risk']+(fee+reserve)*(e+plan['sl'])
             qty=min(min(equity(),open_equity)*RISK/risk_per,
@@ -154,7 +154,7 @@ def simulate(data,pre,funding,fmeta,start,end,profile,cost_multiplier=1.,only=No
             p=dict(plan,qty=qty,remaining=qty,stop=plan['sl'],trimmed=False,pnl=-entry_cost,risk_dollars=qty*risk_per,ts=t)
             positions[s]=p;reserved[s]=p['side'];available_cap-=qty*e/LEVERAGE+entry_cost;counts['fills']+=1
             # Entered at open; same bar high/low can be visited only after entry.
-            for why,px,fraction in v5.exit_events(p,bar,profile,t,entry_bar=True):
+            for why,px,fraction in (exit_fn or v5.exit_events)(p,bar,profile,t,entry_bar=True):
                 close(s,px,why,fraction,t)
         for s in universe:
             if t in ev[s]:marks[s]=ev[s][t].close
