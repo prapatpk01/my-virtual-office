@@ -74,7 +74,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/status — สถานะสัญลักษณ์และการสแกน\n"
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — แยกยอด PAPER และบัญชี Bitget จริง (read-only)\n"
-                "/stats — สรุปผลเทรด\n"
+                "/stats — สรุปผลเทรดแบบกระชับ\n"
+                "/statsdetail — รายงานผลเทรดละเอียด\n"
                 "/diagnostics — สถิติเหตุผลบล็อกสัญญาณและ Telegram (24h)\n"
                 "/bitgetledger — ประวัติปิด Position บัญชี Bitget 7 วัน (read-only)\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
@@ -142,8 +143,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 await self.tg.send_text(f"BITGET ledger unavailable: {result.get('detail','unknown')}")
             return
 
-        if cmd == "/stats":
-            report = await self._build_stats_report()
+        if cmd in ("/stats", "/statsdetail"):
+            report = await self._build_stats_report(detail=cmd == "/statsdetail")
             chunk = ""
             for line in report.splitlines():
                 if chunk and len(chunk)+len(line)+1 > 3500:
@@ -888,6 +889,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
     async def start(self):
         _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | monitoring=%s | entry=MA_CROSS_MARKET | context=%s | mode=PAPER", self.strat.strategy_version, MONITOR_VERSION, "EMA_REGIME_LOCATION" if self.strat.strategy_version in {"V3.0", "V3.1B"} else "SMC_ICT")
+        _LOG.info("[EMA STATS] layout=compact | /statsdetail=full journal analytics")
         return await super().start()
 
 

@@ -126,6 +126,7 @@ def _ema_runtime_text(text: str) -> str:
     upper = text.upper()
     is_report = any(marker in upper for marker in (
         "EMA HYBRID ADVANCED STATS",
+        "EMA HYBRID — STATS",
         "PAPER TRADE STATS REFRESHED",
         "OVERALL —",
         "BY ENGINE —",
@@ -841,8 +842,8 @@ class Bot(base.Bot):
             _LOG.exception("[%s] legacy ATR risk recovery failed: %s", symbol, exc)
             return False
 
-    async def _build_stats_report(self) -> str:
-        """Versioned, journal-backed PAPER analytics for the adaptive two-engine system."""
+    async def _build_stats_report(self, *, detail: bool = False) -> str:
+        """Compact read-only summary; detail=True keeps the full legacy analytics."""
         if not self.cfg.paper:
             inherited = await super()._build_stats_report()
             lines = inherited.splitlines()
@@ -905,7 +906,7 @@ class Bot(base.Bot):
                 "pf": pf, "avg": net / len(block) if block else 0.0,
                 "avg_win": sum(wins) / len(wins) if wins else 0.0,
                 "avg_loss": sum(losses) / len(losses) if losses else 0.0,
-                "avg_r": sum(rs) / len(rs) if rs else 0.0,
+                "avg_r": sum(rs) / len(rs) if rs else 0.0, "r_count": len(rs),
                 "fees": fees, "funding": funding, "max_dd": max_dd,
                 "avg_duration": sum(val(r, "duration_min") for r in block) / len(block) if block else 0.0,
                 "tp1": sum(1 for r in block if bool(r.get("tp1_done"))),
@@ -969,7 +970,7 @@ class Bot(base.Bot):
                 try:
                     exchange = getattr(self.client, "_exchange", None)
                     if exchange is not None:
-                        ticker = await self.client.fetch_ticker(symbol)
+                        ticker = await asyncio.wait_for(self.client.fetch_ticker(symbol), timeout=4)
                         mark = mark_from_ticker(ticker) or 0.0
                         if mark > 0 and entry > 0:
                             unrealized = (mark - entry) * amount if is_long else (entry - mark) * amount
@@ -984,16 +985,28 @@ class Bot(base.Bot):
                 duration = max(0, int((time.time() * 1000 - opened_ms) / 60000)) if opened_ms else 0
                 tp1_done = bool(pos.get("tp1_done"))
                 tp1_status = "DONE — SL LOCKED" if tp1_done else "WAITING"
-                open_positions.extend([
-                    f"{direction_icon} {symbol.split('/')[0]} {side_label} | Engine: {engine} | {record_version(pos)}",
-                    f"   Entry: {entry:.8g} | Mark: {mark:.8g}" if mark > 0 else f"   Entry: {entry:.8g} | Mark: N/A",
-                    f"   Unrealized PnL: {unrealized:+.4f} USDT (gross, estimate)" if unrealized is not None else "   Unrealized PnL: N/A (quote unavailable)",
-                    f"   Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
-                    f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}",
-                    f"   Qty remaining: {amount:.8g} | Initial qty: {initial_amount:.8g} | Notional: ${notional:.2f}",
-                    f"   Trigger: {trigger} | Arbitration: {str(pos.get('arbitration') or '—')}",
-                    f"   TP1 management: {tp1_status} | Trimmed qty: {val(pos, 'tp1_trimmed'):.8g}",
-                ])
+                if not detail:
+                    held = f"{duration // 60}h {duration % 60}m" if opened_ms else "N/A"
+                    open_positions.extend([
+                        f"{direction_icon} {symbol.split('/')[0]} {side_label} | {engine} · {record_version(pos)}",
+                        f"Entry: {entry:.8g} | Now: {mark:.8g}" if mark > 0 else f"Entry: {entry:.8g} | Now: N/A",
+                        f"PnL: ${unrealized:+.2f} (gross est.) | Held: {held}" if unrealized is not None else f"PnL: N/A | Held: {held}",
+                        f"SL: {active_sl:.8g}{' (LOCK)' if tp1_done else ''}",
+                        f"TP1: {tp1:.8g} {'✅' if tp1_done else 'WAIT'} | TP2: {tp2:.8g}",
+                        f"Size: {amount:.8g}",
+                        "",
+                    ])
+                else:
+                    open_positions.extend([
+                        f"{direction_icon} {symbol.split('/')[0]} {side_label} | Engine: {engine} | {record_version(pos)}",
+                        f"   Entry: {entry:.8g} | Mark: {mark:.8g}" if mark > 0 else f"   Entry: {entry:.8g} | Mark: N/A",
+                        f"   Unrealized PnL: {unrealized:+.4f} USDT (gross, estimate)" if unrealized is not None else "   Unrealized PnL: N/A (quote unavailable)",
+                        f"   Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
+                        f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}",
+                        f"   Qty remaining: {amount:.8g} | Initial qty: {initial_amount:.8g} | Notional: ${notional:.2f}",
+                        f"   Trigger: {trigger} | Arbitration: {str(pos.get('arbitration') or '—')}",
+                        f"   TP1 management: {tp1_status} | Trimmed qty: {val(pos, 'tp1_trimmed'):.8g}",
+                    ])
             if pending:
                 pending_orders.append(f"{symbol.split('/')[0]} {str(pending.get('side') or '?').upper()} "
                     f"SMC_ICT LIMIT @ {val(pending, 'entry'):.8g}")
@@ -1005,8 +1018,13 @@ class Bot(base.Bot):
             return f"{sum(values)/len(values):+.2f}%" if values else "N/A"
         def money(v):
             return "N/A" if v is None else f"${v:+.2f}"
+        if not detail:
+            return self._compact_paper_stats(account, rows, version_rows, all_m, month_m,
+                                             metrics, grouped, since_label, now, open_positions,
+                                             pending_orders, val)
+
         out = [
-            "📊 EMA HYBRID — STATS V5",
+            "📊 EMA HYBRID — STATS V5 (DETAIL)",
             f"Active Strategy: {self.strat.strategy_version}",
             f"Accounting {VERSION} | {self.cfg.exchange_id.upper()} | Taker {self.cfg.fee_rate*100:.3f}%",
             f"Wallet {money(balance)} | Equity {money(account['equity'])}",
@@ -1089,6 +1107,95 @@ class Bot(base.Bot):
             v3_rows = [dict(r, regime=(r.get("entry_diagnostics") or {}).get("regime","UNKNOWN")) for r in version_rows if r["strategy_version"]==v3]
             if v3_rows:
                 out.extend(["", sep, f"{v3} DIAGNOSTICS", "BY ENTRY TRIGGER", *group_lines("entry_trigger",v3_rows), "BY MARKET REGIME", *group_lines("regime",v3_rows)])
+        return "\n".join(out)
+
+    def _compact_paper_stats(self, account, rows, version_rows, all_m, month_m,
+                             metrics, grouped, since_label, now, open_positions, pending_orders, val):
+        """Presentation only: no recalculation of journal/accounting or order state."""
+        sep = "――――――――――――――――"
+        def money(value, signed=False):
+            if value is None:
+                return "N/A"
+            return f"${value:+,.2f}" if signed else f"${value:,.2f}"
+
+        def ratio(m):
+            if not m["n"] or not (m["w"] or m["l"]):
+                return "N/A"
+            return "∞" if m["pf"] == float("inf") else f"{m['pf']:.2f}"
+
+        def row(label, m):
+            if not m["n"]:
+                return f"{label}: 0 closes | WR N/A | Net $0.00"
+            return (f"{label}: {m['n']} closes | {m['wr']:.0f}% WR | "
+                    f"{money(m['net'], True)} | PF {ratio(m)}")
+
+        def groups(key, records, symbol=False):
+            # Omit obsolete engine rows with no actual trades, but retain evidence.
+            items = sorted(grouped(key, records).items(), key=lambda pair: metrics(pair[1])["net"], reverse=True)
+            return [row(name.split("/")[0] if symbol else name, metrics(subset)) for name, subset in items] or ["None"]
+
+        active = str(self.strat.strategy_version)
+        active_m = metrics([r for r in version_rows if str(r.get("strategy_version")) == active])
+        other_m = metrics([r for r in version_rows if str(r.get("strategy_version")) != active])
+        open_count = sum(bool((self.state.get(symbol) or {}).get("pos")) for symbol in self.cfg.symbols)
+        be = all_m["n"] - all_m["w"] - all_m["l"]
+        exits = grouped("exit_type", rows)
+        r_text = f"{all_m['avg_r']:+.2f}R" if all_m["r_count"] else "N/A"
+        out = [
+            f"📊 EMA HYBRID {active} — PAPER",
+            f"Exchange: {self.cfg.exchange_id.upper()} | Stats since: {since_label}",
+            "",
+            f"📌 OPEN POSITIONS ({open_count})",
+            sep,
+            *(open_positions or ["None"]),
+        ]
+        if pending_orders:
+            out.extend(["", f"⏳ PENDING ORDERS ({len(pending_orders)})", sep, *pending_orders])
+        out.extend([
+            "", "💰 ACCOUNT BALANCE — PAPER", sep,
+            f"Wallet: {money(account['wallet'])}",
+            f"Current Equity: {money(account['equity'])}",
+            f"Available Balance: {money(account['available'])}",
+            f"Used Margin: {money(account['used'])}",
+            f"Realized PnL (since reset): {money(all_m['net'], True)}",
+            f"Unrealized PnL (gross est.): {money(account['unrealized'], True)}",
+        ])
+        if account["reserved"]:
+            out.append(f"Reserved Margin: {money(account['reserved'])}")
+        out.extend([
+            "", "📈 OVERALL — SINCE RESET", sep,
+            f"Trades: {all_m['n']} ({all_m['w']}W / {all_m['l']}L / {be}BE)",
+            f"Win rate: {all_m['wr']:.1f}%" if all_m["n"] else "Win rate: N/A",
+            f"TP1: {all_m['tp1']} | TP2: {len(exits.get('TP2', []))} | SL: {len(exits.get('SL', []))} | Locked: {len(exits.get('TP1_LOCK', []))}",
+            f"Gross PnL: {money(all_m['gross_realized'], True)} | Net: {money(all_m['net'], True)}",
+            f"Fees: ${all_m['fees']:.4f} | Funding cost: ${all_m['funding']:+.4f}",
+            f"Profit Factor: {ratio(all_m)} | Avg R: {r_text}",
+            f"Max realized DD: {money(all_m['max_dd'])} | Avg hold: {all_m['avg_duration']:.0f}m",
+            row(f"MTD {now.strftime('%b')}", month_m),
+            "", "🧬 BY STRATEGY VERSION", sep,
+            row(active + " (active)", active_m),
+        ])
+        if other_m["n"]:
+            out.append(row("Earlier / other versions", other_m))
+        out.extend(["", "🌐 BY SYMBOL", sep, *groups("symbol", rows, symbol=True),
+                    "", "🧩 BY ENGINE", sep, *groups("engine", rows),
+                    "", "📝 LAST 5 CLOSES", sep])
+        for trade in reversed(rows[-5:]):
+            name = str(trade.get("symbol") or "?").split("/")[0]
+            side = str(trade.get("side") or "?").upper()
+            net = val(trade, "net_pnl", val(trade, "pnl"))
+            reason = str(trade.get("exit_type") or "UNKNOWN").upper()
+            out.append(f"{'✅' if net > 1e-10 else '❌' if net < -1e-10 else '➖'} {name} {side} {money(net, True)} — {reason}")
+        if not rows:
+            out.append("None")
+        incomplete = sum("INCOMPLETE" in str(r.get("funding_source", "")) for r in rows)
+        legacy = sum(r.get("accounting_version") != VERSION for r in rows)
+        out.extend(["", "PAPER estimates; cross margin, no modeled liquidation."])
+        if legacy or incomplete:
+            out.append(f"Data quality: legacy {legacy} | funding incomplete {incomplete}.")
+        if account.get("missing"):
+            out.append("Mark unavailable: " + ", ".join(str(s).split("/")[0] for s in account["missing"]))
+        out.extend([f"🕒 Updated: {now.strftime('%Y-%m-%d %H:%M UTC')}", "Details: /statsdetail"])
         return "\n".join(out)
 
     def _set_view_v3(self, symbol: str, _df15_alias, df15, df1h, _df1h_alias):

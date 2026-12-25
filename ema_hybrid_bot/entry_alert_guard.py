@@ -228,9 +228,9 @@ class EntryAlertGuardMixin:
             pf_text = "0.00"
         return total, wr, pf_text, net
 
-    async def _build_stats_report(self) -> str:
-        report = await super()._build_stats_report()
-        if not bool(getattr(self.cfg, "paper", False)):
+    async def _build_stats_report(self, *, detail: bool = False) -> str:
+        report = await super()._build_stats_report(detail=detail)
+        if not detail or not bool(getattr(self.cfg, "paper", False)):
             return report
 
         now = datetime.now(timezone.utc)

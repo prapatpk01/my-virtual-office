@@ -99,6 +99,10 @@ with tempfile.TemporaryDirectory() as state:
         assert abs(done["net_r"]-.58)<1e-9
         assert old in p.read_text()
         report=await bot._build_stats_report()
+        assert "EMA HYBRID V2 — PAPER" in report and "ACCOUNT BALANCE" in report
+        assert "BY ACCOUNTING VERSION" not in report and "BY ENGINE" in report
+        assert "/statsdetail" in report
+        report=await bot._build_stats_report(detail=True)
         assert "STATS V5" in report and "BY ACCOUNTING VERSION" in report
         # V2.2 actual scan path: missing/wide spread and net R block, valid PAPER fill.
         bot.strat.strategy_version="V2.2"
@@ -130,7 +134,7 @@ with tempfile.TemporaryDirectory() as state:
 
         row22=bot._paper_trade_finalize(symbol,st22["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
         assert row22["strategy_version"]=="V2.2"
-        assert "V2.2 DIAGNOSTICS" in await bot._build_stats_report()
+        assert "V2.2 DIAGNOSTICS" in await bot._build_stats_report(detail=True)
         # Restart must not let inherited HMA recovery discard the PAPER record.
         st22["pos"].pop("ema_trade_journaled",None)
         bot.state[symbol]=st22
@@ -162,7 +166,7 @@ with tempfile.TemporaryDirectory() as state:
         assert abs(st30["pos"]["tp1_price"]-101.098)<1e-8
         row30=bot._paper_trade_finalize(symbol,st30["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
         assert row30["strategy_version"]=="V3.0"
-        assert "V3.0 DIAGNOSTICS" in await bot._build_stats_report()
+        assert "V3.0 DIAGNOSTICS" in await bot._build_stats_report(detail=True)
         bot.strat.strategy_version="V3.1B"
         bot.strat.last_engine_status.update(strategy_version="V3.1B", arbitration="V31B_PULLBACK", event="fixture31", threshold=55)
         sig22=replace(sig22,trigger="MA_CROSS|V3.1B|ENGINE_TP2")
@@ -175,7 +179,32 @@ with tempfile.TemporaryDirectory() as state:
         assert st31["pos"]["leverage"]==20
         row31=bot._paper_trade_finalize(symbol,st31["pos"],types.SimpleNamespace(realized_pnl=1,fee_cost=.24,avg_price=101.512),"TP2")
         assert row31["strategy_version"]=="V3.1B"
-        assert "V3.1B DIAGNOSTICS" in await bot._build_stats_report()
+        assert "V3.1B DIAGNOSTICS" in await bot._build_stats_report(detail=True)
+        # Compact /stats shows actual amounts, active vs earlier versions, and
+        # closed-trade metrics without mutating journal, state, or orders.
+        import copy
+        bot.state[symbol]=st31
+        bot.client.fetch_ticker.return_value={"last":101}
+        snapshot=copy.deepcopy(bot.state)
+        journal=copy.deepcopy(bot.ema_journal)
+        compact=await bot._build_stats_report()
+        assert "OPEN POSITIONS (1)" in compact and "BTC LONG" in compact,compact
+        assert "V3.1B (active): 1 closes" in compact and "Earlier / other versions:" in compact
+        assert "TP2:" in compact and "LAST 5 CLOSES" in compact
+        assert "V3.1B DIAGNOSTICS" not in compact and len(compact)<3500,compact
+        assert bot.state==snapshot and bot.ema_journal==journal
+        bot.tg.send_text.reset_mock()
+        await bot._handle_cmd("/stats")
+        assert bot.tg.send_text.await_count==1
+        assert "ACCOUNT BALANCE" in bot.tg.send_text.await_args.args[0]
+        bot.tg.send_text.reset_mock()
+        await bot._handle_cmd("/statsdetail")
+        assert "V3.1B DIAGNOSTICS" in "\n".join(c.args[0] for c in bot.tg.send_text.await_args_list)
+        bot.client.fetch_ticker.side_effect=RuntimeError("mark missing")
+        missing=await bot._build_stats_report()
+        assert "Now: N/A" in missing and "Current Equity: N/A" in missing,missing
+        bot.client.fetch_ticker.side_effect=None
+        assert bot.client.create_order.await_count==4
         bot.client.paper=False
         try: await bot._scan_active_engines(symbol,{})
         except RuntimeError: pass
