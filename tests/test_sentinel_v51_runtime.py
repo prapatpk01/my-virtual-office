@@ -179,3 +179,22 @@ def test_v51_watch_mock_only_paper_single_alert_per_closed_bar():
         bot.connector.paper = False
         notify_watch(bot,strategy,signal,100.)
         assert bot.telegram.notify.call_count == 1
+
+
+def test_v51_close_caption_labels_legacy_and_active_using_entry_identity():
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    import run_strategy_router as router
+    notifier=SimpleNamespace(notify=Mock())
+    outcome=dict(strategy=f"SentinelV9({SYM}):L",symbol=SYM,side="long",entry=100.,exit=101.,
+        pnl_usd=1.02,pnl_r=.29,reason="QUANT_NO_FOLLOW_THROUGH_EXIT",paper_mode=True,
+        module="FIB_TRENDLINE_PROFILE",quant_version="STRUCTURE3.2")
+    router._sentinel_notify_trade_closed(notifier,SYM,outcome,{})
+    text=notifier.notify.call_args.args[0]
+    assert "Entry version: V3.2 Structure" in text and "not counted in V5.1" in text
+    assert "SentinelV5.1(" not in text
+    outcome.update(module=cfg.MODULE,quant_version=cfg.VERSION)
+    router._sentinel_notify_trade_closed(notifier,SYM,outcome,{})
+    text=notifier.notify.call_args.args[0]
+    assert "Entry version: V5.1 Momentum" in text and "V5.1 performance" in text
+    assert "SentinelV5.1(" in text

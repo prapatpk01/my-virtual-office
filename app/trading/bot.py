@@ -682,6 +682,20 @@ class TradingBot:
                                 elapsed, delay, self.interval, len(self.risk.get_positions()),
                                 self.state.error or "CYCLE_COMPLETE"))
                     logger.info("%s", activity(self._structure_log_version, counts, rejects))
+                    if self.connector.paper and self._structure_log_version == v51cfg.VERSION:
+                        # Reconcile displayed closed-trip categories from the
+                        # persisted ledger at heartbeat; no quotes or orders.
+                        try:
+                            from .sentinel_stats import apply_paper_stats_window
+                            from .sentinel_log_format import stats
+                            summary = apply_paper_stats_window(dict(
+                                _ledger=[dict(r) for r in self._sig._outcomes],
+                                _fired=[dict(r) for r in self._sig._fired],
+                                stats_epoch=dict(self._sig._stats_epoch),
+                                open_positions=len(self.risk.get_positions())))
+                            logger.info("%s", stats(self._structure_log_version, summary))
+                        except Exception as exc:
+                            logger.warning("[SENTINEL V5.1 | STATS] heartbeat summary unavailable: %s", exc)
                 else:
                     logger.info("[SENTINEL HEARTBEAT 30M] mode=%s | cycle=%.1fs | next=%.0fs | execution=%ds | positions=%d | status=%s",
                                 "PAPER" if self.connector.paper else "LIVE", elapsed, delay, self.interval,

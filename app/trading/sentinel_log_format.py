@@ -105,9 +105,14 @@ def activity(version, counts, rejects):
 def stats(version, snapshot):
     p=snapshot["momentum_v51_view" if version==v51cfg.VERSION else "structure_v3_view"]
     series="V5.1" if version==v51cfg.VERSION else "V3 series"
-    return (f"[{label(version)} | STATS] PAPER {series} | "
-            f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
-            f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")
+    report = (f"[{label(version)} | STATS] PAPER {series} | "
+              f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
+              f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")
+    if version==v51cfg.VERSION and snapshot.get("prior_strategy_view") is not None:
+        prior=snapshot["prior_strategy_view"]
+        report+=(f" | Legacy/prior (incl. unattributed) Closed={prior['trades']} Net={prior['net_pnl']:+.2f} USDT"
+                 f" | AllRoundTrips={snapshot['trades']} Net={snapshot['net_pnl']:+.2f} USDT")
+    return report
 
 
 def module_details(version, symbol, closed_at, q):

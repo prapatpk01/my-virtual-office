@@ -587,10 +587,13 @@ def _sentinel_notify_trade_closed(self, symbol: str, outcome: dict, stats: dict)
     if outcome.get("paper_mode") is not True and fill.get("net_pnl") is not None:
         pnl_usd = float(fill.get("net_pnl") or 0.0)
     sign = "+" if pnl_usd >= 0 else "-"
-    display=strategy.replace("SentinelV9(","SentinelV5.1(") if outcome.get("quant_version")==v51cfg.VERSION or ctx.get("quant_version")==v51cfg.VERSION else _humanize_strategy_text(strategy)
+    from trading.sentinel_stats import is_v51_trade, entry_version_label
+    active_entry = is_v51_trade(outcome)
+    display=strategy.replace("SentinelV9(","SentinelV5.1(") if active_entry else _humanize_strategy_text(strategy)
     lines = [
         f"{result_emoji} *{label}*",
         f"`{symbol}` {side} · `{display}`",
+        f"Entry version: {entry_version_label(outcome)} · " + ("V5.1 performance" if active_entry else "Legacy / not counted in V5.1"),
         f"Entry `{entry:,.4f}` → Exit `{exit_px:,.4f}`",
         f"💵 Net P&L `{sign}${abs(pnl_usd):,.4f}` | `{pnl_r:+.2f}R`",
     ]

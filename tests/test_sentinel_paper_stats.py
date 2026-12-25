@@ -166,3 +166,68 @@ class FreshQuantStatsTest(unittest.TestCase):
             self.assertEqual(s.reset_paper_stats_once("test-epoch"),"deferred")
             self.assertEqual(len(s._outcomes),1)
             self.assertIn("BTC||S",s._paper_positions)
+
+
+class V51PriorStrategyStatsTest(unittest.TestCase):
+    def test_inherited_sol_close_excluded_from_v51_but_visible(self):
+        from app.trading import sentinel_v51_config as cfg
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d)/"state.json")
+            sig = SignalState(path)
+            symbol = "SOL/USDT:USDT"
+            strategy = f"SentinelV9({symbol}):L"
+            # Actual legacy entry identity is retained across the V5.1 runtime.
+            sig.open_paper_position(symbol,"long",61.866429,61.325768,strategy,
+                tp=63.055882,tp1=62.67742,amount=6.465542,leverage=20,
+                module="FIB_TRENDLINE_PROFILE",paper_mode=True,paper_fee_rate=.0006,tp1_close_pct=.5,quant_version="STRUCTURE3.2")
+            row = sig.record_outcome(symbol,"long",61.866429,62.099,61.325768,63.055882,
+                                     "QUANT_NO_FOLLOW_THROUGH_EXIT",strategy,paper_mode=True)
+            self.assertEqual(row["quant_version"],"STRUCTURE3.2")
+            self.assertEqual(row["pnl_usd"],1.02)
+            sig = SignalState(path)
+            def snap():
+                bot = SimpleNamespace(_sig=sig,_structure_log_version=cfg.VERSION,
+                    connector=SimpleNamespace(paper=True),risk=SimpleNamespace(get_positions=lambda: []))
+                return asyncio.run(build_paper_snapshot(bot))
+            s=snap()
+            self.assertEqual(s["momentum_v51_view"]["trades"],0)
+            self.assertEqual(s["prior_strategy_view"]["trades"],1)
+            self.assertEqual(s["prior_strategy_view"]["net_pnl"],1.02)
+            self.assertEqual(s["prior_strategy_view"]["by_version"]["V3.2 Structure"]["trades"],1)
+            text=render_paper_stats(s)
+            self.assertIn("V5.1 — CLOSED ROUND TRIPS",text)
+            self.assertIn("LEGACY / PRIOR STRATEGY CLOSES",text)
+            self.assertIn("All closed round trips: 1 | Net +$1.02",text)
+            self.assertIn("SOL LONG +$1.02",text)
+            self.assertIn("V3.2 Structure · Fib + Trendline + VP",text)
+            # New V5.1 close remains separate even with the same strategy key family.
+            symbol2="BTC/USDT:USDT";strategy2=f"SentinelV9({symbol2}):L"
+            sig.open_paper_position(symbol2,"long",100.,98.,strategy2,amount=2.,leverage=20,
+                module=cfg.MODULE,paper_mode=True,quant_version=cfg.VERSION)
+            sig.record_outcome(symbol2,"long",100.,103.,98.,None,"runner",strategy2,paper_mode=True)
+            s=snap()
+            self.assertEqual(s["momentum_v51_view"]["trades"],1)
+            self.assertEqual(s["prior_strategy_view"]["trades"],1)
+            self.assertEqual(s["trades"],2)
+            self.assertAlmostEqual(s["net_pnl"],s["momentum_v51_view"]["net_pnl"]+s["prior_strategy_view"]["net_pnl"])
+            self.assertEqual(len(SignalState(path)._outcomes),2)
+            self.assertEqual(s["prior_strategy_view"]["last5"][0]["symbol"],symbol)
+            self.assertEqual(s["momentum_v51_view"]["last5"][0]["symbol"],symbol2)
+
+    def test_unattributed_not_promoted_and_window_consistent(self):
+        from app.trading import sentinel_v51_config as cfg
+        t=1800000000000
+        rows=[
+            dict(ts=t-1000,pnl_usd=3,pnl_r=1,quant_version="STRUCTURE3.0",module="BB_TRENDLINE"),
+            dict(ts=t+1000,pnl_usd=1,pnl_r=.3,quant_version=cfg.VERSION,module="UNKNOWN"),
+            dict(ts=t+2000,pnl_usd=-1,pnl_r=-.5,module=cfg.MODULE),
+            dict(ts=t+3000,pnl_usd=2,pnl_r=1,quant_version=cfg.VERSION,module=cfg.MODULE),
+            dict(ts=t+4000,pnl_usd=99,virtual=True),
+            dict(ts=t+5000,pnl_usd=99,paper_mode=False),
+        ]
+        s=apply_paper_stats_window(dict(_ledger=rows,_fired=[],stats_epoch=dict(reset_at=t)))
+        self.assertEqual((s["trades"],s["net_pnl"]),(3,2))
+        self.assertEqual(s["momentum_v51_view"]["trades"],1)
+        prior=s["prior_strategy_view"]
+        self.assertEqual((prior["trades"],prior["net_pnl"]),(2,0))
+        self.assertEqual(set(prior["by_version"]),{"Unattributed V5.1 module","Unattributed entry version"})

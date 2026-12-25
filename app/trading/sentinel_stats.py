@@ -74,6 +74,26 @@ def module_name(row):
     return "UNKNOWN"
 
 
+def is_v51_trade(row):
+    """Entry identity, not whichever runtime happened to close this position."""
+    return row.get("quant_version") == v51cfg.VERSION and module_name(row) == v51cfg.MODULE
+
+
+def entry_version_label(row):
+    version = row.get("quant_version")
+    if is_v51_trade(row):
+        return "V5.1 Momentum"
+    if version == v51cfg.VERSION:
+        return "Unattributed V5.1 module"
+    if version is None or not str(version).strip():
+        return "Unattributed entry version"
+    value = str(version)
+    for prefix, family in (("STRUCTURE", "Structure"), ("MOMENTUM", "Momentum"), ("QUANT", "Quant")):
+        if value.startswith(prefix):
+            return f"V{value.removeprefix(prefix)} {family}"
+    return value
+
+
 def exit_kind(row):
     reason = str(row.get("reason") or "").lower()
     if "reconcile" in reason or "exchange_sl_tp" in reason:
@@ -126,7 +146,15 @@ def apply_paper_stats_window(snapshot, reset_at=None):
         "exit_counts": {k: sum(exit_kind(r) == k for r in v3)
                         for k in ("tp2", "target", "sl", "locked_sl", "runner", "adaptive", "quant_time", "reconcile", "other")},
     }
-    v51 = [r for r in rows if r.get("quant_version")==v51cfg.VERSION and module_name(r)==v51cfg.MODULE]
+    v51 = [r for r in rows if is_v51_trade(r)]
+    prior = [r for r in rows if not is_v51_trade(r)]
+    # This is a strict partition of the same filtered PAPER round trips.
+    # Prior strategies and unattributed records are never re-labelled V5.1.
+    out["prior_strategy_view"] = {
+        **metrics(prior),
+        "by_version": group(prior, entry_version_label),
+        "last5": list(reversed(prior[-5:])),
+    }
     out["momentum_v51_view"] = {
         **metrics(v51),
         "by_strategy": group(v51, lambda r: str(r.get("strategy") or "UNKNOWN")),
@@ -240,13 +268,16 @@ def render_paper_stats(s):
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
         held = "N/A" if not p["ts"] else f"{max(0,(time.time()-p['ts']/1000)/3600):.1f}h"
-        pname=str(p['strategy']).replace("SentinelV9(","SentinelV5.1(") if p['module']==v51cfg.MODULE else p['strategy']
+        pname=str(p['strategy']).replace("SentinelV9(","SentinelV5.1(") if is_v51_trade(p) else p['strategy']
         lines += [f"{icon} {p['symbol']} {p['side'].upper()}", f"Strategy: {pname}",
                   f"Module: {MODULE_LABELS.get(p['module'], p['module'])}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
                   f"Size  : {fmt(p['amount'],'.8g')} | PnL : {usd(p['upnl'],True)}",
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
                   f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
                   f"Runner: Chandelier 22/3 | Held: {held}" if p["module"]==v51cfg.MODULE else f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
+        if v51:
+            scope = "active" if is_v51_trade(p) else "legacy / excluded from V5.1"
+            lines.append(f"Entry version: {entry_version_label(p)} ({scope})")
         if p["module"]==v51cfg.MODULE:
             lines.append("Exit: TP1 1.50R / 50% | BE+0.15R | Chandelier runner (no fixed TP2)")
         elif p["module"] in ("VOLATILITY_EXPANSION","BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE",v51cfg.LEGACY_FIXED_MODULE):
@@ -265,7 +296,7 @@ def render_paper_stats(s):
               f"Current Equity   : {usd(s['equity'])}",
               f"Available Balance: {usd(s['available'])}",
               f"Used Margin      : {usd(s['used_margin'])}",
-              f"Realized PnL     : {usd(s['realized_pnl'],True)}",
+              f"Realized PnL (all): {usd(s['realized_pnl'],True)}" if v51 else f"Realized PnL     : {usd(s['realized_pnl'],True)}",
               f"Unrealized PnL   : {usd(s['unrealized_pnl'],True)} (est. net)",
               f"ROI              : {fmt(s['return_pct'],'+.2f')}%",
               "", "📈 V5.1 — CLOSED ROUND TRIPS" if v51 else "📈 V3 — CLOSED ROUND TRIPS", line,
@@ -297,13 +328,31 @@ def render_paper_stats(s):
         if not perf[key]:
             lines.append("None")
         lines.append("")
-    lines += ["📝 LAST 5 CLOSES",line]
+    lines += ["📝 V5.1 — LAST 5 CLOSES" if v51 else "📝 LAST 5 CLOSES",line]
     for i,r in enumerate(perf["last5"],1):
         pnl = number(r.get("pnl_usd"),0)
         icon = "✅" if pnl>0 else "❌" if pnl<0 else "➖"
         lines.append(f"{i}. {icon} {symbol_name(r)} {str(r.get('side','')).upper()} {usd(pnl,True)} | {fmt(number(r.get('pnl_r')),'+.2f')}R — {r.get('reason','')}")
     if not perf["last5"]:
         lines.append("None")
+    if v51:
+        prior = s["prior_strategy_view"]
+        lines += ["", "📚 LEGACY / PRIOR STRATEGY CLOSES", line,
+                  "Separate from V5.1 performance (same stats window).",
+                  f"Trades: {prior['trades']} ({prior['wins']}W / {prior['losses']}L / {prior['breakeven']}BE)",
+                  f"Net PnL: {usd(prior['net_pnl'],True)} | Total R: {rfmt(prior['total_r'])}",
+                  f"All closed round trips: {s['trades']} | Net {usd(s['net_pnl'],True)}"]
+        for name, d in prior["by_version"].items():
+            lines.append(f"{name}: {d['trades']} closes | {usd(d['net_pnl'],True)}")
+        if prior["last5"]:
+            lines.append("Last 5 legacy / prior closes:")
+        for i, r in enumerate(prior["last5"],1):
+            pnl = number(r.get("pnl_usd"),0)
+            icon = "✅" if pnl>0 else "❌" if pnl<0 else "➖"
+            lines.append(f"{i}. {icon} {symbol_name(r)} {str(r.get('side','')).upper()} "
+                         f"{usd(pnl,True)} | {rfmt(number(r.get('pnl_r')))}")
+            lines.append(f"{entry_version_label(r)} · {MODULE_LABELS.get(module_name(r),module_name(r))}"
+                         f" — {r.get('reason','')}")
     lines += ["", f"⏱ Updated: {dt(time.time())}"]
     return "\n".join(lines)
 
