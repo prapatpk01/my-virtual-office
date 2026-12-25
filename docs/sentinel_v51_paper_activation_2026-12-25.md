@@ -17,9 +17,13 @@ No real exchange orders; router rejects non-PAPER Bitget configuration.
 * TP1 1.50R / 50%; lock SL BE+0.15R; remainder follows closed H1
   Chandelier 22/3 ATR (monotonic). 2.50R is a reference for net RR only,
   NO fixed TP2 installed in risk state, connector, ledger or restart.
-  Before TP1 close after 48 hours if current gain <0.5R. Post-close
-  symbol cooldown 4h. These are the actual tested V5.1 rules, not V6
-  fixed targets or shorter timer. Existing position original rules remain.
+  Before TP1 close after 48 hours if current gain <0.5R. The research
+  results above used a 4h post-close symbol cooldown; at the user's
+  request the PAPER runtime now uses 30 minutes after each full close,
+  measured from the actual retained close timestamp, and requires a fresh
+  closed H1 candle at or after expiry. The prior backtest is not a test of
+  this revised cooldown. The independent loss-streak guard is unchanged.
+  Existing position original exit rules remain.
 * <=0.5% equity risk inclusive estimated fees/reserve, margin <=20 USDT,
   max two positions, leverage<=20; BTC/SOL same-direction block, daily
   loss guard; crypto 24/7, commodities FX-week gate. Ledger retains history;

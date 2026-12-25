@@ -2,7 +2,7 @@
 The reference 2.5R is a cost gate, not a hard TP2. Legacy positions are
 managed to their originally stored terms; never create another legacy entry.
 """
-import math,time
+import logging,math,time
 from .base import Signal,SignalType
 from .sentinel_structure_strategy import SentinelStructureStrategy
 from .sentinel_quant_strategy import SentinelQuantStrategy,TF,closed
@@ -13,10 +13,16 @@ from .. import sentinel_v51_config as cfg
 PROFILE=v51.PROFILES[-1]
 RUNNER=next(p for p in v5.PROFILES if p.name=='chandelier_runner')
 
-def validate_execution(meta,direction,price,now_ms):
+def post_close_eligible(last_exit_ms, candidate_close_ms):
+    """A new H1 close must occur after the full-position cooldown expires."""
+    return not last_exit_ms or candidate_close_ms >= last_exit_ms + cfg.COOLDOWN_MS
+
+
+def validate_execution(meta,direction,price,now_ms,*,last_exit_ms=0):
     try:
         c=meta['v51_candidate']
         if c['side']!=direction or not 0<=now_ms-int(c['ts'])<=cfg.ENTRY_WINDOW_MS:return False
+        if not post_close_eligible(last_exit_ms,int(c['ts'])):return False
         if not v5.entry_at_open(c,float(price))[0]:return False
         p,why=v5.entry_at_open(c,float(meta['limit_price']))
         return bool(p and why=='PASS' and meta.get('selected_strategy')==cfg.MODULE and
@@ -49,6 +55,15 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
         close_times=[int(o.get('ts') or 0) for o in outcomes if o.get('symbol')==self.symbol and not o.get('virtual')
                      and o.get('paper_mode') is not False and str(o.get('strategy','')).startswith('SentinelV')]
         self._last_exit_ms=max([self._last_exit_ms,*close_times])
+        if self._last_exit_ms:
+            # The journal persists the actual close timestamp, not a 4h
+            # expiration. Recompute only this symbol's post-close window.
+            until=self._last_exit_ms+cfg.COOLDOWN_MS
+            remaining=max(0,math.ceil((until-int(time.time()*1000))/60_000))
+            utc=lambda ts:time.strftime("%Y-%m-%d %H:%M:%S UTC",time.gmtime(ts/1000))
+            logging.getLogger("trading_bot").info(
+                "[SENTINEL V5.1 | POST-CLOSE] %s | Restored last close=%s | Cooldown=%dm | Eligible after=%s | Remaining=%dm",
+                self.symbol,utc(self._last_exit_ms),cfg.POST_CLOSE_COOLDOWN_MINUTES,utc(until),remaining)
 
     def record_closed_trade(self,*a,**kw):
         super().record_closed_trade(*a,**kw)
@@ -88,13 +103,13 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
             self.quant_diag=dict(d,regime=d.get('context','WAIT_DATA'))
             self._candidate=None if self._open_position else c
         if self._open_position:return self._quant_hold(current_price,'MANAGING_MOMENTUM_RUNNER')
-        if now-self._last_exit_ms<cfg.COOLDOWN_MS:
+        if not post_close_eligible(self._last_exit_ms,now):
             self._candidate=None
             self.quant_diag.update(cooldown_remaining_min=math.ceil((self._last_exit_ms+cfg.COOLDOWN_MS-now)/60_000))
             return self._quant_hold(current_price,'POST_EXIT_COOLDOWN')
         c=self._candidate
         if not c:return self._quant_hold(current_price,self.quant_diag.get('reason','WAIT_BREAKOUT'))
-        if not 0<=now-c['ts']<=cfg.ENTRY_WINDOW_MS or self._consumed_bar==hour or c['ts']<self._last_exit_ms+cfg.COOLDOWN_MS:
+        if not 0<=now-c['ts']<=cfg.ENTRY_WINDOW_MS or self._consumed_bar==hour or not post_close_eligible(self._last_exit_ms,c['ts']):
             self._candidate=None;return self._quant_hold(current_price,'ENTRY_WINDOW_EXPIRED')
         s=c['sign'];px=float(current_price);limit=px+s*min(.0003*px,.10*c['atr'])
         # Read-only telemetry for the quote-time guard. Values describe the

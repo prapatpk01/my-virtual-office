@@ -68,7 +68,8 @@ def _build_config() -> dict:
     logger.info("[%s | ENGINE] H1 Donchian 24 breakout + 4H EMA20 context | ADX14>=20 OR RVOL>=1.15 (H1) | 90s entry window", banner)
     logger.info("[%s | RISK] TP1=1.50R/50%% | Runner=Chandelier22/3 (no hard TP2) | BE+0.15R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
                 banner, config["max_positions"], config["leverage"])
-    logger.info("[%s | TIME RULE] Exit after 48h if current R < 0.5 before TP1 | Post-close symbol cooldown 4h", banner)
+    logger.info("[%s | TIME RULE] Exit after 48h if current R < 0.5 before TP1 | Post-close symbol cooldown %dm",
+                banner, v51cfg.POST_CLOSE_COOLDOWN_MINUTES)
     logger.info("[%s | CADENCE] Scan=1H | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
     return config
 
@@ -525,7 +526,8 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
         if module == v51cfg.MODULE:
-            exit_text = "V5.1 Donchian 24H | TP1 1.50R trim50% | BE+0.15R | Chandelier 22/3 runner | No fixed TP2 | Time exit 48h / Cooldown 4h"
+            exit_text = (f"V5.1 Donchian 24H | TP1 1.50R trim50% | BE+0.15R | Chandelier 22/3 runner | "
+                         f"No fixed TP2 | Time exit 48h / Cooldown {v51cfg.POST_CLOSE_COOLDOWN_MINUTES}m")
             text = text.replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)", "🏁 V5.1 Exit : "+exit_text)
             if ctx: text += "\n" + "\n".join(_context_lines(ctx))
             return _humanize_strategy_text(text).replace("SentinelStructure(", "SentinelV5.1(")
@@ -600,6 +602,8 @@ def _sentinel_notify_trade_closed(self, symbol: str, outcome: dict, stats: dict)
     if ctx:
         lines.extend(_context_lines(ctx))
     lines.append(f"📌 Reason : `{outcome.get('reason', 'closed')}`")
+    if outcome.get("paper_mode") is not False and not outcome.get("virtual"):
+        lines.append(f"⏳ Symbol re-entry cooldown: {v51cfg.POST_CLOSE_COOLDOWN_MINUTES}m; requires a new H1 close.")
     self.notify("\n".join(lines))
 
 

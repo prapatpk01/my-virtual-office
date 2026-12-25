@@ -63,7 +63,7 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
             parts.append(f"SL={_value(q['sl_pct'])}%/2.50%")
         parts.append(f"NetRR={_value(q.get('net_rr',q.get('net_rr_reference')))} (min {v51cfg.MIN_NET_RR})")
         if reason=="POST_EXIT_COOLDOWN":
-            parts.append(f"CooldownRemaining={q.get('cooldown_remaining_min','N/A')}m")
+            parts.append(f"CooldownRemaining={q.get('cooldown_remaining_min','N/A')}m (rule {v51cfg.POST_CLOSE_COOLDOWN_MINUTES}m)")
         parts.append(f"TP1={v51cfg.TP1_R}R RUNNER=Chandelier22/3")
         return " | ".join(parts)
     statuses=q.get("modules") or {}

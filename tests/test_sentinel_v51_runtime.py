@@ -112,7 +112,7 @@ def test_v51_cooldown_and_timeout():
     with patch("time.time",return_value=(1800000000000+cfg.TIME_STOP_MS-1000)/1000):assert st.tick_open_position(100.9).action=='hold'
     with patch("time.time",return_value=(1800000000000+cfg.TIME_STOP_MS)/1000):assert st.tick_open_position(100.9).action=='close'
     st.restore_v51_cooldown([dict(symbol=SYM,strategy=st.name,ts=1800000000000,paper_mode=True)])
-    assert st._last_exit_ms==1800000000000 and cfg.COOLDOWN_MS==4*HOUR
+    assert st._last_exit_ms==1800000000000 and cfg.COOLDOWN_MS==30*60_000
 
 def test_v51_watch_and_donchian_chart():
     import os
@@ -192,9 +192,106 @@ def test_v51_close_caption_labels_legacy_and_active_using_entry_identity():
     router._sentinel_notify_trade_closed(notifier,SYM,outcome,{})
     text=notifier.notify.call_args.args[0]
     assert "Entry version: V3.2 Structure" in text and "not counted in V5.1" in text
+    assert "Symbol re-entry cooldown: 30m" in text
     assert "SentinelV5.1(" not in text
     outcome.update(module=cfg.MODULE,quant_version=cfg.VERSION)
     router._sentinel_notify_trade_closed(notifier,SYM,outcome,{})
     text=notifier.notify.call_args.args[0]
     assert "Entry version: V5.1 Momentum" in text and "V5.1 performance" in text
     assert "SentinelV5.1(" in text
+
+
+def test_v51_30m_restarts_from_actual_legacy_close_and_rejects_preexpiry_bar(tmp_path):
+    """A prior 4h runtime persisted the close time, not a cooldown deadline."""
+    import run_strategy_router
+    from trading.bot import TradingBot
+    SOL = "SOL/USDT:USDT"
+    t=1800000000000//HOUR*HOUR
+    close_ts=t-30*60_000+15_000  # 15 seconds after the half-hour
+    path=str(tmp_path/'legacy.json')
+    sig=SignalState(path)
+    key=f"SentinelV9({SOL}):L"
+    with patch("time.time",return_value=(close_ts-2*HOUR)/1000):
+        sig.open_paper_position(SOL,'long',61.866429,61.325768,key,tp=63.055882,
+            tp1=62.67742,amount=6.465542,leverage=20,module='FIB_TRENDLINE_PROFILE',
+            paper_mode=True,paper_fee_rate=.0006,tp1_close_pct=.5,quant_version='STRUCTURE3.2')
+    with patch("time.time",return_value=close_ts/1000):
+        sig.record_outcome(SOL,'long',61.866429,62.099,61.325768,63.055882,
+            'QUANT_NO_FOLLOW_THROUGH_EXIT',key,paper_mode=True)
+    # Non-paper and virtual records and other symbols must not extend SOL.
+    sig._outcomes.extend([
+        dict(symbol=SOL,strategy=key,ts=t,paper_mode=False),
+        dict(symbol=SOL,strategy=key,ts=t,virtual=True,paper_mode=True),
+        dict(symbol=SYM,strategy=f"SentinelV9({SYM}):L",ts=t-1000,paper_mode=True),
+    ])
+    sig._save()
+
+    async def run():
+        # Reconciliation before the cooldown expires, exactly at first H1 close.
+        st=SentinelV51PaperStrategy(SOL)
+        risk=RiskManager(cooldown_hours=3,max_open_positions=2)
+        risk._cooldown_until[SYM]=(t+2*HOUR)/1000
+        bot=TradingBot(FakePaperConnector(),[st],risk_manager=risk,state_file=path)
+        with patch("time.time",return_value=t/1000):
+            await bot._reconcile_positions()
+        assert st._last_exit_ms==close_ts
+        assert risk._cooldown_until[SYM]==(t+2*HOUR)/1000
+        assert not bot.risk.get_positions()
+        assert len(SignalState(path)._outcomes)==4
+
+        c=candidate(t,'long')
+        with patch("trading.strategies.sentinel_v51_runtime.v51.evaluate",return_value=(dict(reason="CANDIDATE",context="LONG"),c)),patch("time.time",return_value=(t+10000)/1000):
+            blocked=await st.analyze(hist(t,TF),100.,{"1h":hist(t,HOUR),"4h":hist(t,FOUR)})
+        assert blocked.type==SignalType.HOLD
+        assert blocked.metadata["hold_reason"]=="POST_EXIT_COOLDOWN"
+        assert blocked.metadata["quant"]["cooldown_remaining_min"]==1
+
+        # Restart just after expiry: the 10:00 signal itself preceded expiry
+        # by 15 s, so even though its 90 s execution window is open it is invalid.
+        fresh=SentinelV51PaperStrategy(SOL)
+        with patch("time.time",return_value=(t+30000)/1000):
+            fresh.restore_v51_cooldown(SignalState(path)._outcomes)
+        expired,_=await signal(fresh,t,'long')
+        assert expired.type==SignalType.HOLD and expired.metadata["hold_reason"]=="ENTRY_WINDOW_EXPIRED"
+
+        # Next eligible closed H1 can signal normally; no synthetic entry now.
+        new,b=await signal(fresh,t+HOUR,'long')
+        assert new.type==SignalType.BUY
+        assert validate_execution(new.metadata,'long',100.,t+HOUR+30000,last_exit_ms=close_ts)
+        with patch("time.time",return_value=(t+HOUR+30000)/1000):
+            await bot._reconcile_positions()
+        records=SignalState(path)._outcomes
+        assert len(records)==4 and records[0]["pnl_usd"]==1.02
+    asyncio.run(run())
+
+
+def test_exact_30_minute_boundary_and_execution_revalidation(tmp_path):
+    from trading.strategies.sentinel_v51_runtime import post_close_eligible
+    t=1800000000000//HOUR*HOUR
+    last=t-30*60_000
+    assert not post_close_eligible(last,t-1)
+    assert post_close_eligible(last,t)
+    async def run():
+        st=SentinelV51PaperStrategy(SYM)
+        st.restore_v51_cooldown([dict(symbol=SYM,strategy=st.name,paper_mode=True,ts=last)])
+        sig,_=await signal(st,t,'long')
+        assert sig.type==SignalType.BUY
+        # Quote-time revalidation after actual retained close moves expiry past
+        # candidate H1 close; window is otherwise valid.
+        assert validate_execution(sig.metadata,'long',100.,t+30000,last_exit_ms=last)
+        assert not validate_execution(sig.metadata,'long',100.,t+30000,last_exit_ms=last+1)
+        assert not validate_execution(sig.metadata,'long',100.,t+91000,last_exit_ms=last)
+        # The actual execution path obtains the latest strategy close timestamp
+        # rather than trusting an older queued Signal's metadata.
+        import run_strategy_router
+        from trading.bot import TradingBot
+        conn=FakePaperConnector()
+        bot=TradingBot(conn,[st],risk_manager=RiskManager(max_open_positions=2),
+                       state_file=str(tmp_path/'revalidate.json'))
+        st.restore_v51_cooldown([dict(symbol=SYM,strategy=st.name,paper_mode=True,ts=last+1)])
+        with patch("time.time",return_value=(t+30000)/1000):
+            await bot._maybe_notify(sig,{},st.name,hist(t,TF))
+        assert not conn.orders
+        assert not bot.risk.get_positions()
+        assert cfg.TIME_STOP_MS==48*HOUR
+    asyncio.run(run())

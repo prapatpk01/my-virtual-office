@@ -263,7 +263,10 @@ def render_paper_stats(s):
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
     lines = ["📊 SENTINEL V5.1 — PAPER" if v51 else "📊 SENTINEL STRUCTURE V3.2 — PAPER", f"Account since: {dt(s['since'])}",
-             "Performance: V5.1 only | Account: full PAPER ledger" if v51 else "Performance: V3 series | Account: full PAPER ledger", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
+             "Performance: V5.1 only | Account: full PAPER ledger" if v51 else "Performance: V3 series | Account: full PAPER ledger"]
+    if v51:
+        lines.append(f"Post-close symbol cooldown: {v51cfg.POST_CLOSE_COOLDOWN_MINUTES}m (new H1 close required)")
+    lines += ["", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"

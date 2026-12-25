@@ -1780,7 +1780,8 @@ class TradingBot:
                 reject("INVALID_QUANT_PLAN"); return
             if v51:
                 from .strategies.sentinel_v51_runtime import validate_execution
-                if not validate_execution(meta,direction,price,int(time.time()*1000)):
+                if not validate_execution(meta,direction,price,int(time.time()*1000),
+                                          last_exit_ms=getattr(self._resolve_strategy_inst(strategy_name),"_last_exit_ms",0)):
                     reject("V51_PLAN_EXPIRED_OR_INVALID");return
             rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee,trim=trim)
             if rr < (v51cfg.MIN_NET_RR if v51 else MIN_NET_RR if v3 else min_net_rr(module)):
@@ -2011,7 +2012,8 @@ class TradingBot:
                 bid, ask = fresh.get("bid"), fresh.get("ask")
                 if v51 and (not bid or not ask or not 0<float(bid)<=float(ask)):
                     reject("FRESH_SIDE_QUOTE_UNAVAILABLE");return
-                if v51 and not validate_execution(meta,direction,touch,int(time.time()*1000)):
+                if v51 and not validate_execution(meta,direction,touch,int(time.time()*1000),
+                                                  last_exit_ms=getattr(self._resolve_strategy_inst(strategy_name),"_last_exit_ms",0)):
                     reject("V51_PLAN_EXPIRED_OR_INVALID");return
                 if bid and ask and (float(ask)-float(bid))/limit>.0006:
                     reject("SPREAD_TOO_WIDE"); return
