@@ -24,7 +24,7 @@ from .telegram_notifier import TelegramNotifier
 from .signal_state import SignalState
 from .position_monitor import PositionMonitor
 from .quant_log_cadence import QuantLogCadence
-from . import sentinel_v6_config as v6cfg
+from . import sentinel_v51_config as v51cfg
 from .engines.portfolio_engine import PortfolioEngine
 from .engines.drift_detector import DriftAction
 
@@ -150,11 +150,11 @@ class TradingBot:
         # [SCAN] lines during the same candle when the bot loop ticks faster.
         self._last_scan_log_bar_ts: dict[str, int] = {}
         self._quant_log_cadence = QuantLogCadence() if strategies and all(
-            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2", "STRUCTURE3.0", "STRUCTURE3.1", "STRUCTURE3.2", v6cfg.VERSION) for st in strategies
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2", "STRUCTURE3.0", "STRUCTURE3.1", "STRUCTURE3.2", v51cfg.VERSION) for st in strategies
         ) else None
 
         self._structure_log_version = next((st.VERSION for st in strategies
-                                            if getattr(st,"VERSION","") in ("STRUCTURE3.0","STRUCTURE3.1","STRUCTURE3.2",v6cfg.VERSION)),None)
+                                            if getattr(st,"VERSION","") in ("STRUCTURE3.0","STRUCTURE3.1","STRUCTURE3.2",v51cfg.VERSION)),None)
         self._quant_replay_done = set()
 
         # Warm-up: skip opening new positions for the first N ticks after
@@ -290,8 +290,8 @@ class TradingBot:
         only hma_fast/hma_slow draws the HMA pair instead."""
         if strategy_inst is None:
             return {}
-        if getattr(strategy_inst,"VERSION",None)==v6cfg.VERSION and getattr(strategy_inst,"quant_module",None)==v6cfg.MODULE:
-            return {"ema_fast":9,"ema_slow":21,"lower_panel":"structure"}
+        if getattr(strategy_inst,"VERSION",None)==v51cfg.VERSION and getattr(strategy_inst,"quant_module",None)==v51cfg.MODULE:
+            return {"ma_type":"donchian","ema_fast":24,"ema_slow":24,"lower_panel":"structure"}
         kwargs: dict = {}
         if hasattr(strategy_inst, "ema_fast") and hasattr(strategy_inst, "ema_slow"):
             kwargs["ema_fast"] = strategy_inst.ema_fast
@@ -445,7 +445,7 @@ class TradingBot:
             from .paper_recovery_audit import repair_audited_paper_ledger, prepare_recovery
             repair_audited_paper_ledger(self._sig)
             for st in self.strategies:
-                hook=getattr(st,"restore_v6_cooldown",None)
+                hook=getattr(st,"restore_v51_cooldown",None)
                 if callable(hook):hook(self._sig._outcomes)
             restored = 0
             for key, saved in list(getattr(self._sig, "_paper_positions", {}).items()):
@@ -463,8 +463,9 @@ class TradingBot:
                     if prepare_recovery(saved, strategy_inst):
                         self._sig._save()
                     sl, tp = saved.get("sl"), saved.get("tp")
-                    self.risk.open_position(symbol, side, entry, amount, strategy=strategy_name,
-                                            stop_loss=sl, take_profit=tp)
+                    restored_pos=self.risk.open_position(symbol, side, entry, amount, strategy=strategy_name,
+                                            stop_loss=sl, take_profit=0.0 if saved.get("module")==v51cfg.MODULE else tp)
+                    if saved.get("module")==v51cfg.MODULE:restored_pos.take_profit=None
                     self._position_open_times[key] = float(saved.get("ts") or time.time() * 1000) / 1000.0
                     self._portfolio.add_position(
                         symbol=symbol, direction=side, entry_price=entry,
@@ -746,7 +747,7 @@ class TradingBot:
             adaptive_allowed = True
             if hasattr(strategy_inst, "tick_open_position"):
                 try:
-                    self._observe_v6_progress(strategy_inst, f"{sym}||{strategy_name}", price)
+                    self._observe_legacy_progress(strategy_inst, f"{sym}||{strategy_name}", price)
                     pos_update = strategy_inst.tick_open_position(
                         current_price=price,
                         position_key=f"{sym}||{strategy_name}",
@@ -852,7 +853,7 @@ class TradingBot:
 
                 mtf_candles = {}
                 _base_tf = os.getenv("CANDLE_TF", "15m")
-                _mtf_specs = [(t, 100) for t in (("1h",) if hasattr(strategy,"quant_module") else ("1h", "4h")) if t != _base_tf]
+                _mtf_specs = [(t, 100) for t in (("1h","4h") if getattr(strategy,"VERSION",None)==v51cfg.VERSION else ("1h",) if hasattr(strategy,"quant_module") else ("1h", "4h")) if t != _base_tf]
                 # Only fetch 5m when this strategy actually uses 5m execution.
                 # TrendConfirm V4 uses the 15m base candles directly.
                 if _base_tf != "5m" and (getattr(strategy, "entry_tf", "") == "5m" or (hasattr(strategy,"quant_module") and strategy._open_position and not strategy.quant_module)):
@@ -874,9 +875,9 @@ class TradingBot:
                         and candles and mtf_candles.get("1h")):
                     self._quant_replay_done.add(strategy.symbol)
                     try:
-                        if getattr(strategy,"VERSION","")==v6cfg.VERSION:
-                            from .strategies.sentinel_v6_runtime import replay_v6
-                            report=await asyncio.to_thread(replay_v6,candles,mtf_candles["1h"],strategy.symbol,int(time.time()*1000))
+                        if getattr(strategy,"VERSION","")==v51cfg.VERSION:
+                            from .strategies.sentinel_v51_runtime import replay_v51
+                            report=await asyncio.to_thread(replay_v51,candles,mtf_candles["1h"],mtf_candles.get("4h"),strategy.symbol,int(time.time()*1000))
                         elif getattr(strategy,"VERSION","") in ("STRUCTURE3.0", "STRUCTURE3.1", "STRUCTURE3.2"):
                             from .strategies.sentinel_structure_strategy import replay_setup_counts
                             report = await asyncio.to_thread(replay_setup_counts, candles, mtf_candles["1h"],
@@ -951,7 +952,7 @@ class TradingBot:
                 }
                 new_signals.append(sig_dict)
 
-                if signal.type == SignalType.HOLD and getattr(strategy,"VERSION",None) in ("STRUCTURE3.2",v6cfg.VERSION) and self._warmup_ticks_remaining==0:
+                if signal.type == SignalType.HOLD and getattr(strategy,"VERSION",None) in ("STRUCTURE3.2",v51cfg.VERSION) and self._warmup_ticks_remaining==0:
                     # Notification-only, never allowed to interrupt execution.
                     try:
                         from .sentinel_watch import notify_watch
@@ -1183,14 +1184,14 @@ class TradingBot:
                     pos_side = pos_info["side"] if self._hedge_mode else None
                     pos_key = f"{sym}||{strategy_name}"
                     saved=self._sig._paper_positions.get(pos_key) or {}
-                    v6_tp1=(float(saved["tp1"]) if self.connector.paper and saved.get("module")==v6cfg.MODULE
+                    exact_tp1=(float(saved["tp1"]) if self.connector.paper and saved.get("module") in (v51cfg.MODULE,v51cfg.LEGACY_FIXED_MODULE)
                             and not saved.get("tp1_hit") and saved.get("tp1") is not None else None)
-                    if v6_tp1 is not None:
+                    if exact_tp1 is not None:
                         sign=1 if pos_info["side"]=="long" else -1
-                        if sign*(price-v6_tp1)<0:raise RuntimeError("V6 TP1 not touched")
+                        if sign*(price-exact_tp1)<0:raise RuntimeError("TP1 not touched")
                     close_order = await self._create_order(
                         sym, close_side, close_amt, pos_side=pos_side,
-                        order_type="limit" if v6_tp1 is not None else "market",price=v6_tp1,
+                        order_type="limit" if exact_tp1 is not None else "market",price=exact_tp1,
                         strategy_name=strategy_name,
                     )
                     entry_fill = self._entry_fills.get(pos_key)
@@ -1320,14 +1321,14 @@ class TradingBot:
 
         return False
 
-    def _observe_v6_progress(self, strategy_inst, key, price):
+    def _observe_legacy_progress(self, strategy_inst, key, price):
         """Persist newly observed MFE before exit decisions so a restart cannot
-        forget an already-qualified position. PAPER V6 only."""
-        if not self.connector.paper or not hasattr(strategy_inst, "observe_v6_progress"):
+        forget an already-qualified legacy fixed-target PAPER position."""
+        if not self.connector.paper or not hasattr(strategy_inst, "observe_legacy_progress"):
             return
         saved=self._sig._paper_positions.get(key)
-        if not saved or saved.get("module")!=v6cfg.MODULE:return
-        peak=strategy_inst.observe_v6_progress(float(price))
+        if not saved or saved.get("module")!=v51cfg.LEGACY_FIXED_MODULE:return
+        peak=strategy_inst.observe_legacy_progress(float(price))
         if peak is not None and peak>float(saved.get("v6_peak_r") or 0.):
             previous=saved.get("v6_peak_r")
             saved["v6_peak_r"]=peak
@@ -1758,17 +1759,17 @@ class TradingBot:
             module = meta.get("selected_strategy")
             trim = float(meta.get("tp1_close_pct") or 0)
             v3 = meta.get("version") in STRUCTURE_VERSIONS
-            v6 = meta.get("version")==v6cfg.VERSION
-            valid_modules = (v6cfg.MODULE,) if v6 else V3_MODULES if v3 else QUANT_MODULES
-            if module not in valid_modules or ((v6 or v3 or module==QUANT_MODULES[1]) and
+            v51 = meta.get("version")==v51cfg.VERSION
+            valid_modules = (v51cfg.MODULE,) if v51 else V3_MODULES if v3 else QUANT_MODULES
+            if module not in valid_modules or ((v51 or v3 or module==QUANT_MODULES[1]) and
                     (trim!=EXPANSION_TRIM or not meta.get("tp1_price"))):
                 reject("INVALID_QUANT_PLAN"); return
-            if v6:
-                from .strategies.sentinel_v6_runtime import validate_execution
+            if v51:
+                from .strategies.sentinel_v51_runtime import validate_execution
                 if not validate_execution(meta,direction,price,int(time.time()*1000)):
-                    reject("V6_PLAN_EXPIRED_OR_INVALID");return
+                    reject("V51_PLAN_EXPIRED_OR_INVALID");return
             rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee,trim=trim)
-            if rr < (v6cfg.MIN_NET_RR if v6 else MIN_NET_RR if v3 else min_net_rr(module)):
+            if rr < (v51cfg.MIN_NET_RR if v51 else MIN_NET_RR if v3 else min_net_rr(module)):
                 reject("NET_RR"); return
             try:
                 snapshot = await build_paper_snapshot(self)
@@ -1994,10 +1995,10 @@ class TradingBot:
                 if sign*(touch-limit)>0 or not limit_price_valid(last,limit,direction,meta.get("entry_trigger")) or sign*(last-sl_p)<=0 or sign*(tp_p-last)<=0 or (meta.get("tp1_price") and sign*(float(meta["tp1_price"])-last)<=0):
                     reject("LIMIT_TOUCH_NO_LONGER_VALID"); return
                 bid, ask = fresh.get("bid"), fresh.get("ask")
-                if v6 and (not bid or not ask or not 0<float(bid)<=float(ask)):
+                if v51 and (not bid or not ask or not 0<float(bid)<=float(ask)):
                     reject("FRESH_SIDE_QUOTE_UNAVAILABLE");return
-                if v6 and not validate_execution(meta,direction,touch,int(time.time()*1000)):
-                    reject("V6_PLAN_EXPIRED_OR_INVALID");return
+                if v51 and not validate_execution(meta,direction,touch,int(time.time()*1000)):
+                    reject("V51_PLAN_EXPIRED_OR_INVALID");return
                 if bid and ask and (float(ask)-float(bid))/limit>.0006:
                     reject("SPREAD_TOO_WIDE"); return
             except Exception:
@@ -2013,8 +2014,11 @@ class TradingBot:
             # numbers (avgPx / fillSz / fee), not our request.
             entry_px = order.price or price
             entry_sz = order.filled or amount
-            self.risk.open_position(sym, direction, entry_px, entry_sz, strategy=strategy_name,
-                                    stop_loss=sl_p, take_profit=tp_p)
+            runner = quant and meta.get("version")==v51cfg.VERSION and meta.get("runner_mode")=="chandelier"
+            if runner:tp_p=None  # 2.5R reference NEVER becomes a hard target
+            opened_pos=self.risk.open_position(sym, direction, entry_px, entry_sz, strategy=strategy_name,
+                                    stop_loss=sl_p, take_profit=0.0 if runner else tp_p)
+            if runner:opened_pos.take_profit=None
             # Count down the post-cooldown strict window once a real entry opens.
             self.risk.consume_strict_entry(sym)
 
@@ -2090,9 +2094,9 @@ class TradingBot:
             )
             self._record_trade(trade)
             logger.info(
-                "[%s] %s %s @ %.4f  SL=%.4f  TP=%.4f (paper=%s)",
+                "[%s] %s %s @ %.4f  SL=%.4f  TP=%s (paper=%s)",
                 strategy_name, direction.upper(), sym, price,
-                sl_p or 0, tp_p or 0, self.connector.paper,
+                sl_p or 0, "CHANDELIER_RUNNER" if runner else f"{tp_p or 0:.4f}", self.connector.paper,
             )
         except Exception as e:
             # Order genuinely never went through — no real position exists,
@@ -2147,12 +2151,12 @@ class TradingBot:
                         _chart_analysis = meta.get("analysis_15m") or {}
                         _chart_h1 = _chart_analysis.get("htf_1h") or {}
                         _chart_context = []
-                        if quant and meta.get("version")==v6cfg.VERSION:
+                        if quant and meta.get("version")==v51cfg.VERSION:
                             q=meta.get("quant") or {}
-                            _chart_context=[f"V6 EMA9/21 | H1 {q.get('structure')} {q.get('regime')}",
-                                            f"ADX1H: {q.get('adx')} | RVOL15M: {q.get('rvol')} | Net RR {meta.get('net_rr'):.2f}",
-                                            "15M CLOSED CANDLE / PAPER LIMIT PROXY"]
-                            chart_candles=getattr(strategy_inst,"_latest_15m",None) or chart_candles
+                            _chart_context=[f"V5.1 DONCHIAN 24H | 4H {q.get('regime')}",
+                                            f"ADX1H: {q.get('adx')} | RVOL1H: {q.get('rvol')} | Reference RR {meta.get('net_rr'):.2f}",
+                                            "1H CLOSED / CHANDELIER 22/3 RUNNER"]
+                            chart_candles=getattr(strategy_inst,"_latest_1h",None) or chart_candles
                         elif quant:
                             q=meta.get("quant") or {}
                             _chart_context=[f"MODULE: {meta.get('selected_strategy')} | REGIME: {q.get('regime')}",
@@ -2182,7 +2186,7 @@ class TradingBot:
                             ),
                             macro_bias=macro_info.get("bias", ""),
                             dir_label=dir_label,
-                            tf_label="15m" if quant else "5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
+                            tf_label="1h" if quant and meta.get("version")==v51cfg.VERSION else "15m" if quant else "5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
                             else _strategy_tf_label,
                             t1_pct=(
                                 abs(_chart_tp1 - _chart_entry) / max(_chart_entry, 1e-12)

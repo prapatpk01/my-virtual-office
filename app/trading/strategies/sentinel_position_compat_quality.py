@@ -22,7 +22,7 @@ from __future__ import annotations
 import numpy as np
 
 from .base import SignalType
-from .sentinel_v8_strategy import SentinelV8Strategy
+from .sentinel_position_compat_base import SentinelV8Strategy
 
 
 class SentinelV81Strategy(SentinelV8Strategy):

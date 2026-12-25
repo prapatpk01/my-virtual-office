@@ -61,7 +61,7 @@ class PositionMonitor:
         health = payload.get("health") or payload.get("last_health") or {}
         version = saved.get("version") or str(health.get("model") or "")
         if module in MODULE_SHORT or version.startswith("STRUCTURE"):
-            banner = label(version if version.startswith("STRUCTURE") else "STRUCTURE3.2")
+            banner = label(version if version.startswith(("STRUCTURE","MOMENTUM")) else "STRUCTURE3.2")
             header = f"[{banner} | POSITION {event}]"
             if event == "MONITOR":
                 status=health.get("label","UNKNOWN")
@@ -69,10 +69,10 @@ class PositionMonitor:
                             header,symbol_short(symbol),payload.get("side","N/A"),MODULE_SHORT.get(module,module or "-"),
                             self._health_icon(status),health.get("score","N/A"),
                             _price(payload.get("entry")),_price(payload.get("mark")),_pnl(payload.get("unrealized_pnl_gross"),payload.get("pnl_pct_on_notional")),
-                            _price(payload.get("sl")),_price(payload.get("tp1")),payload.get("tp1_status","N/A"),_price(payload.get("tp2")),
+                            _price(payload.get("sl")),_price(payload.get("tp1")),payload.get("tp1_status","N/A"),("CHANDELIER" if module=="DONCHIAN_MOMENTUM" else _price(payload.get("tp2"))),
                             health.get("regime","WAIT_DATA"),health.get("risk","N/A"),health.get("fit","N/A"),health.get("progress","N/A"),health.get("decision","WAIT_DATA"))
                 return
-            strategy = strategy.replace("SentinelV9(", "SentinelStructure(")
+            strategy = strategy.replace("SentinelV9(", "SentinelV5.1(" if module=="DONCHIAN_MOMENTUM" else "SentinelStructure(")
         lines = [f"[{event}] {symbol} | {strategy}"]
         if event == "ENTRY":
             lines += [
@@ -204,7 +204,7 @@ class PositionMonitor:
             return {"price": round(d, 8), "pct": round(d / mark * 100, 4)}
         if getattr(strategy_inst,"quant_module",None):
             q=getattr(strategy_inst,"quant_health",{})
-            model=getattr(strategy_inst,"VERSION","QUANT2.0") if getattr(strategy_inst,"quant_module",None) in ("BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE","EMA_STRUCTURE_PULLBACK") else "QUANT2.0"
+            model=getattr(strategy_inst,"VERSION","QUANT2.0") if getattr(strategy_inst,"quant_module",None) in ("BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE","EMA_STRUCTURE_PULLBACK","DONCHIAN_MOMENTUM") else "QUANT2.0"
             health=q if q and 0<=now*1000-q.get("bar_close",0)<=960_000 else {"model":model,"label":"UNKNOWN","score":"N/A","decision":"WAIT_DATA"}
         elif hasattr(strategy_inst, "adaptive_position_update"):
             snapshot = getattr(strategy_inst, "_adaptive_health", {})

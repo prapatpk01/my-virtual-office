@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import numpy as np
 
-from .sentinel_v9_strategy import SentinelV9Strategy
+from .sentinel_position_compat_manager import SentinelV9Strategy
 from .base import Signal, SignalType
 from ..engines.adaptive_position_intelligence import AdaptivePositionIntelligence
 from ..engines.position_manager import PositionUpdate

@@ -4,18 +4,18 @@ Stable strategy keys, ledger schemas, risk decisions and cadence are unchanged.
 Every event is one physical log record for Railway mobile.
 """
 from math import isfinite
-from . import sentinel_v6_config as v6cfg
+from . import sentinel_v51_config as v51cfg
 
 MODULE_SHORT = {
     "BB_TRENDLINE": "BB/TL",
     "OB_STRUCTURE_VWAP": "OB/VWAP",
     "FIB_TRENDLINE_PROFILE": "FIB/VP",
-    v6cfg.MODULE: "EMA/STRUCTURE",
+    v51cfg.MODULE: "DONCHIAN",
 }
 
 
 def label(version):
-    return f"SENTINEL V{str(version).removeprefix('STRUCTURE')}"
+    return f"SENTINEL V{str(version).removeprefix('STRUCTURE').removeprefix('MOMENTUM')}"
 
 
 def symbol_short(symbol):
@@ -35,20 +35,20 @@ def _counts(counts):
 
 
 def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module):
-    if str(version)==v6cfg.VERSION:
+    if str(version)==v51cfg.VERSION:
         if reason=="POST_EXIT_COOLDOWN":
             return f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at} | HOLD: POST_EXIT_COOLDOWN | Remaining={q.get('cooldown_remaining_min','N/A')}m | Px={_value(price,'.6g')}"
         return " | ".join([f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
             f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
-            f"1H={q.get('regime','N/A')} {q.get('structure','N/A')} EMA9/21={_value(q.get('ema9_1h'),'.6g')}/{_value(q.get('ema21_1h'),'.6g')}",
-            f"15M EMA9/21={_value(q.get('ema9_15m'),'.6g')}/{_value(q.get('ema21_15m'),'.6g')} Zone={_value(q.get('zone_low'),'.6g')}-{_value(q.get('zone_high'),'.6g')}",
-            f"Touch={'YES' if q.get('touches') else 'WAIT'} MicroBOS={'PASS' if q.get('micro_bos') else 'WAIT'} ADX1H={_value(q.get('adx'))} RVOL15M={_value(q.get('rvol'))}",
-            f"SL={_value(q.get('sl_pct'))}% NetRR={_value(q.get('net_rr'))} (min {v6cfg.MIN_NET_RR}) V6 TP1={v6cfg.TP1_R}R TP2={v6cfg.TP2_R}R"])
+            f"4H={q.get('regime','N/A')} EMA20SlopeATR={_value(q.get('context_slope'))}",
+            f"Donchian24H={_value(q.get('channel_low'),'.6g')}-{_value(q.get('channel_high'),'.6g')} H1Close={_value(q.get('h1_close'),'.6g')} ATR={_value(q.get('atr'),'.6g')}",
+            f"ADX1H={_value(q.get('adx'))} RVOL1H={_value(q.get('rvol'))} Quality={q.get('quality_state','WAIT')}",
+            f"NetRR={_value(q.get('net_rr',q.get('net_rr_reference')))} (min {v51cfg.MIN_NET_RR}) TP1={v51cfg.TP1_R}R RUNNER=Chandelier22/3"])
     statuses=q.get("modules") or {}
     parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
            f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
            f"Context={q.get('regime','N/A')}",
-           module_summary(q) if str(version)=="STRUCTURE3.2" else " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items() if raw!=v6cfg.MODULE),
+           module_summary(q) if str(version)=="STRUCTURE3.2" else " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items() if raw!=v51cfg.MODULE),
            f"Veto={q.get('veto','N/A')}"]
     if q.get("shock_ratios"):
         ratios=q["shock_ratios"]
@@ -62,7 +62,7 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
 
 
 def replay(version, symbol, checked, setups, vetoes, reasons):
-    modules=" ".join(f"{short}={setups.get(raw,0)}" for raw,short in MODULE_SHORT.items() if raw!=v6cfg.MODULE)
+    modules=" ".join(f"{short}={setups.get(raw,0)}" for raw,short in MODULE_SHORT.items() if raw!=v51cfg.MODULE)
     return (f"[{label(version)} | REPLAY] {symbol_short(symbol)} | {checked} closed 15M bars | "
             f"Setups={sum(setups.values())} ({modules}) | Veto P/S/H={vetoes.get('PASS',0)}/{vetoes.get('SOFT_VETO',0)}/{vetoes.get('HARD_VETO',0)}"
             f" | Wait: {_counts(reasons)} | " + ("Historical direct/staged setups; no pending-watch or fills/PnL" if version=="STRUCTURE3.2" else "Historical same-bar setups only; no pending-watch or fills/PnL"))
@@ -81,8 +81,8 @@ def activity(version, counts, rejects):
 
 
 def stats(version, snapshot):
-    p=snapshot["structure_v6_view" if version==v6cfg.VERSION else "structure_v3_view"]
-    series="V6" if version==v6cfg.VERSION else "V3 series"
+    p=snapshot["momentum_v51_view" if version==v51cfg.VERSION else "structure_v3_view"]
+    series="V5.1" if version==v51cfg.VERSION else "V3 series"
     return (f"[{label(version)} | STATS] PAPER {series} | "
             f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
             f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")
@@ -95,7 +95,7 @@ def module_details(version, symbol, closed_at, q):
     global_block=q.get("reason") if q.get("regime") in ("SHOCK","WARMUP","WAIT_DATA") else None
     result=[]
     for raw,short in MODULE_SHORT.items():
-        if raw==v6cfg.MODULE:continue
+        if raw==v51cfg.MODULE:continue
         d=details.get(raw)
         tag=f"[{label(version)} | MODULE] {symbol_short(symbol)} {closed_at} {short}"
         if not d:
@@ -130,7 +130,7 @@ def module_summary(q):
             'FIB_TRENDLINE_PROFILE':('FibPct','TLgapATR','VPgapATR')}
     global_block=q.get('reason') if q.get('regime') in ('SHOCK','WARMUP','WAIT_DATA') else None
     for raw,short in MODULE_SHORT.items():
-        if raw==v6cfg.MODULE:continue
+        if raw==v51cfg.MODULE:continue
         d=details.get(raw) or {}; w=watches.get(raw); state=statuses.get(raw,'WAIT')
         if global_block: chunks.append(f'{short}=BLOCK:{global_block}'); continue
         if not d: chunks.append(f'{short}={state}'); continue

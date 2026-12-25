@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 
 from .signal_state import PAPER_START_BALANCE, PAPER_LEVERAGE, PAPER_TAKER_FEE
-from . import sentinel_v6_config as v6cfg
+from . import sentinel_v51_config as v51cfg
 
 
 def number(value, default=None):
@@ -61,10 +61,11 @@ def symbol_name(row):
 
 
 ACTIVE_MODULES = ("BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
-MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT") + ACTIVE_MODULES + (v6cfg.MODULE,)
+MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT") + ACTIVE_MODULES + (v51cfg.MODULE,v51cfg.LEGACY_FIXED_MODULE)
 MODULE_LABELS = dict(zip(ACTIVE_MODULES, ("BB + Trendline", "OB + Structure + VWAP", "Fib + Trendline + VP")))
 
-MODULE_LABELS[v6cfg.MODULE]="EMA9/21 + Structure Pullback"
+MODULE_LABELS[v51cfg.MODULE]="Donchian Momentum / RVOL or ADX"
+MODULE_LABELS[v51cfg.LEGACY_FIXED_MODULE]="Legacy EMA Structure (exit only)"
 
 def module_name(row):
     for value in (row.get("module"), row.get("setup_engine"), (row.get("engine_context") or {}).get("setup_engine")):
@@ -125,16 +126,16 @@ def apply_paper_stats_window(snapshot, reset_at=None):
         "exit_counts": {k: sum(exit_kind(r) == k for r in v3)
                         for k in ("tp2", "target", "sl", "locked_sl", "runner", "adaptive", "quant_time", "reconcile", "other")},
     }
-    v6 = [r for r in rows if r.get("quant_version")==v6cfg.VERSION and module_name(r)==v6cfg.MODULE]
-    out["structure_v6_view"] = {
-        **metrics(v6),
-        "by_strategy": group(v6, lambda r: str(r.get("strategy") or "UNKNOWN")),
-        "by_module": {v6cfg.MODULE:metrics([]), **group(v6,module_name)},
-        "per_symbol": group(v6,symbol_name),
-        "last5":list(reversed(v6[-5:])),
-        "tp1":sum(r.get("tp1_hit") is True for r in v6),
-        "tp1_unknown":sum(r.get("tp1_hit") is None for r in v6),
-        "exit_counts":{k:sum(exit_kind(r)==k for r in v6) for k in ("tp2","target","sl","locked_sl","runner","adaptive","quant_time","reconcile","other")},
+    v51 = [r for r in rows if r.get("quant_version")==v51cfg.VERSION and module_name(r)==v51cfg.MODULE]
+    out["momentum_v51_view"] = {
+        **metrics(v51),
+        "by_strategy": group(v51, lambda r: str(r.get("strategy") or "UNKNOWN")),
+        "by_module": {v51cfg.MODULE:metrics([]), **group(v51,module_name)},
+        "per_symbol": group(v51,symbol_name),
+        "last5":list(reversed(v51[-5:])),
+        "tp1":sum(r.get("tp1_hit") is True for r in v51),
+        "tp1_unknown":sum(r.get("tp1_hit") is None for r in v51),
+        "exit_counts":{k:sum(exit_kind(r)==k for r in v51) for k in ("tp2","target","sl","locked_sl","runner","adaptive","quant_time","reconcile","other")},
     }
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
@@ -219,8 +220,8 @@ async def build_paper_snapshot(bot):
 
 def render_paper_stats(s):
     line = "――――――――――――――"
-    v6=s.get("active_version")==v6cfg.VERSION
-    perf = s["structure_v6_view" if v6 else "structure_v3_view"]
+    v51=s.get("active_version")==v51cfg.VERSION
+    perf = s["momentum_v51_view" if v51 else "structure_v3_view"]
     def fmt(v, spec=".2f"):
         return "N/A" if v is None else format(v,spec)
     def pct(v):
@@ -233,25 +234,27 @@ def render_paper_stats(s):
         return (("-" if v < 0 else "+" if signed else "") + "$" + format(abs(v),",.2f"))
     def dt(ts):
         return datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "No retained records"
-    lines = ["📊 SENTINEL V6.0 — PAPER" if v6 else "📊 SENTINEL STRUCTURE V3.2 — PAPER", f"Account since: {dt(s['since'])}",
-             "Performance: V6 only | Account: full PAPER ledger" if v6 else "Performance: V3 series | Account: full PAPER ledger", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
+    lines = ["📊 SENTINEL V5.1 — PAPER" if v51 else "📊 SENTINEL STRUCTURE V3.2 — PAPER", f"Account since: {dt(s['since'])}",
+             "Performance: V5.1 only | Account: full PAPER ledger" if v51 else "Performance: V3 series | Account: full PAPER ledger", "", f"📌 OPEN POSITIONS ({s['open_positions']})", line]
     for p in s["position_list"]:
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
         held = "N/A" if not p["ts"] else f"{max(0,(time.time()-p['ts']/1000)/3600):.1f}h"
-        pname=str(p['strategy']).replace("SentinelV9(","SentinelV6(") if p['module']==v6cfg.MODULE else p['strategy']
+        pname=str(p['strategy']).replace("SentinelV9(","SentinelV5.1(") if p['module']==v51cfg.MODULE else p['strategy']
         lines += [f"{icon} {p['symbol']} {p['side'].upper()}", f"Strategy: {pname}",
                   f"Module: {MODULE_LABELS.get(p['module'], p['module'])}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
                   f"Size  : {fmt(p['amount'],'.8g')} | PnL : {usd(p['upnl'],True)}",
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
                   f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
-                  f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
-        if p["module"] in ("VOLATILITY_EXPANSION","BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE",v6cfg.MODULE):
+                  f"Runner: Chandelier 22/3 | Held: {held}" if p["module"]==v51cfg.MODULE else f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
+        if p["module"]==v51cfg.MODULE:
+            lines.append("Exit: TP1 1.50R / 50% | BE+0.15R | Chandelier runner (no fixed TP2)")
+        elif p["module"] in ("VOLATILITY_EXPANSION","BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE",v51cfg.LEGACY_FIXED_MODULE):
             trim = number(p.get("tp1_close_pct"),.30)
             risk = p.get("initial_risk")
             tp2_r = abs(p["tp2"]-p["entry"])/risk if risk and p["tp2"] and p["entry"] else None
             tp1_r=abs(float(p["tp1"])-p["entry"])/risk if risk and p["tp1"] and p["entry"] else None
-            lines.append(f"Exit: TP1 {fmt(tp1_r,'.2f') if p['module']==v6cfg.MODULE else '1.5'}R / {trim:.0%} | TP2 {fmt(tp2_r,'.2f')}R / {1-trim:.0%} | {p.get('target_tier') or 'V2.0 LEGACY'}")
+            lines.append(f"Exit: TP1 {fmt(tp1_r,'.2f') if p['module']==v51cfg.LEGACY_FIXED_MODULE else '1.5'}R / {trim:.0%} | TP2 {fmt(tp2_r,'.2f')}R / {1-trim:.0%} | {p.get('target_tier') or 'V2.0 LEGACY'}")
         if p["legacy"]:
             lines.append(f"Legacy ledger size: {fmt(p['ledger_amount'],'.8g')} (estimated PnL/margin)")
         lines.append("")
@@ -265,7 +268,7 @@ def render_paper_stats(s):
               f"Realized PnL     : {usd(s['realized_pnl'],True)}",
               f"Unrealized PnL   : {usd(s['unrealized_pnl'],True)} (est. net)",
               f"ROI              : {fmt(s['return_pct'],'+.2f')}%",
-              "", "📈 V6 — CLOSED ROUND TRIPS" if v6 else "📈 V3 — CLOSED ROUND TRIPS", line,
+              "", "📈 V5.1 — CLOSED ROUND TRIPS" if v51 else "📈 V3 — CLOSED ROUND TRIPS", line,
               f"Trades: {perf['trades']} ({perf['wins']}W / {perf['losses']}L / {perf['breakeven']}BE)",
               f"Win Rate: {pct(perf['win_rate'])}",
               f"Net PnL: {usd(perf['net_pnl'],True)}",
@@ -287,7 +290,7 @@ def render_paper_stats(s):
             if key == "by_module":
                 lines.append(MODULE_LABELS.get(name,name))
             else:
-                lines.append(name.replace("SentinelV9(","SentinelV6(") if v6 and key=="by_strategy" else name)
+                lines.append(name.replace("SentinelV9(","SentinelV5.1(") if v51 and key=="by_strategy" else name)
             wr = f"{d['win_rate']:.1f}%" if d['win_rate'] is not None else "N/A"
             rr = f"{d['total_r']:+.2f}R" if d['total_r'] is not None else "N/A"
             lines.append(f"{d['trades']} closes | WR {wr} | {usd(d['net_pnl'],True)} | {rr}")

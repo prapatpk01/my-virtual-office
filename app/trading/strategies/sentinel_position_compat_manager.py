@@ -19,7 +19,7 @@ import math
 import numpy as np
 
 from .base import Signal, SignalType
-from .sentinel_v81_strategy import SentinelV81Strategy
+from .sentinel_position_compat_quality import SentinelV81Strategy
 
 
 class SentinelV9Strategy(SentinelV81Strategy):

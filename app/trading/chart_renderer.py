@@ -223,10 +223,15 @@ def render_entry_chart(
         use_wt_panel = mode in {"wt", "wavetrend"}
         use_structure_view = mode in {"structure", "bos", "retest"}
 
-        ma_fn = _chart_hma if ma_type == "hma" else _chart_ema
-        ma1 = pd.Series(ma_fn(closes, ema_fast), index=df.index)
-        ma2 = pd.Series(ma_fn(closes, ema_slow), index=df.index)
-        ma_label = "HMA" if ma_type == "hma" else "EMA"
+        if ma_type=="donchian":
+            ma1=df["High"].rolling(ema_fast).max().shift(1)
+            ma2=df["Low"].rolling(ema_slow).min().shift(1)
+            ma_label="Donchian"
+        else:
+            ma_fn = _chart_hma if ma_type == "hma" else _chart_ema
+            ma1 = pd.Series(ma_fn(closes, ema_fast), index=df.index)
+            ma2 = pd.Series(ma_fn(closes, ema_slow), index=df.index)
+            ma_label = "HMA" if ma_type == "hma" else "EMA"
         res_level, sup_level = _swing_levels(df, lookback=40)
 
         addplots = [
@@ -492,7 +497,7 @@ def render_entry_chart(
         legend_lines = [
             f"{entry_label} {entry:,.4f}",
             f"Trigger: {entry_trigger or 'n/a'}",
-            f"{ma_label}{ema_fast} / {ma_label}{ema_slow}"
+            (f"Donchian {ema_fast} prior high/low" if ma_type=="donchian" else f"{ma_label}{ema_fast} / {ma_label}{ema_slow}")
             + (f" / EMA{extra_ema}" if extra_ema else "")
             + (f" / SMA{sma_period}" if sma_period else ""),
         ]
