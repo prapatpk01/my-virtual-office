@@ -30,7 +30,8 @@ import ccxt
 from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
-from trading import aegis, adaptive_v92 as v92
+from trading import aegis, adaptive_v92 as v92, adaptive_v93 as v93
+from trading.adaptive_v93_shadow import Book as RegimeShadowBook, modeled_funding
 
 BUILD_ID = "adaptive-smc-v9.2-aegis"
 logging.basicConfig(
@@ -1233,6 +1234,14 @@ async def main() -> None:
             paper_account["updated_at"] = time.time()
             save_json(paper_account_path, paper_account)
  
+    # Separate research ledger: no exchange client and no V9.2 state references.
+    shadow93 = None
+    if paper and env_bool("V93_SHADOW_ENABLED", True):
+        try:
+            shadow93 = RegimeShadowBook(path=os.path.join(state_dir, "adaptive_v93_shadow_v1.json"))
+            logger.info("[V9.3 SHADOW] EMA9/21/55 | profile=%s | separate PAPER research ledger | no orders", shadow93.profile.name)
+        except Exception:
+            logger.exception("[V9.3 SHADOW] isolated ledger unavailable; V9.2 continues unchanged")
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
     health_history = load_json(health_ledger_path, [])
     if not isinstance(health_history, list):
@@ -1325,6 +1334,9 @@ async def main() -> None:
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
+                if command == "/stats93":
+                    queue.put_nowait({"kind":"text","text":shadow93.report() if shadow93 else "V9.3 shadow unavailable/disabled; V9.2 remains active."})
+                    continue
                 if command == "/help":
                     help_text = "\n".join([
                         "🤖 ADAPTIVE SMC — COMMAND GUIDE",
@@ -1333,6 +1345,7 @@ async def main() -> None:
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
+                        "/stats93 — V9.3 Regime Shadow (บัญชีจำลองแยก ไม่ส่งออร์เดอร์)",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
@@ -1589,7 +1602,7 @@ async def main() -> None:
             "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
             f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
             "R:R: Gross validates SL/TP structure; Net R includes actual exchange fees when fill data is complete.\n"
-            "Commands: /help · /balance · /rebalance · /stats · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
+            "Commands: /help · /balance · /rebalance · /stats · /stats93 · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
         )})
 
     # First live reconciliation before any scanner is allowed to open a trade.
@@ -1750,6 +1763,26 @@ async def main() -> None:
                     if not fresh:
                         log_status(symbol,"[%s] WAIT V92 STALE_MTF",symbol)
                         continue
+                    # V9.3 shadow uses the same closed bars as replay. It processes
+                    # pending entries on the following bar open; no signal can access
+                    # future candles or trigger the real V9.2 execution path.
+                    if shadow93:
+                        try:
+                            f93=v93.normalized(closed_5m);m93=v93.normalized(closed_15m);h93=v93.normalized(closed_1h)
+                            ctx93=v93.context(m93,h93)
+                            diag93=v93.diagnose(f93[-60:],ctx93,shadow93.profile,shock or aegis.inspect_m5(closed_5m,time.time()))
+                            if aegis_block and diag93.get("status")=="CANDIDATE":
+                                diag93=dict(diag93,status="WAIT",reason="AEGIS_EVENT_BLOCK")
+                            last93=shadow93.s["last"].get(symbol)
+                            todo93=[row for row in f93 if last93 is not None and row[0]>last93] if last93 is not None else f93[-1:]
+                            for row93 in todo93:
+                                shadow93.step(symbol,row93,diag93 if row93==f93[-1] else None,modeled_funding(symbol,int(row93[0])))
+                            shadow93.save()
+                            logger.info("[V9.3 SHADOW] %s | %s %s | %s %s | ADX=%.1f CHOP=%.1f ATRrel=%.2f RVOL=%.2f | EMA9/21/55 %.6g/%.6g/%.6g",
+                                symbol,diag93.get("regime"),diag93.get("side","-"),diag93.get("status"),diag93.get("reason"),diag93.get("adx",0.),diag93.get("chop",0.),diag93.get("atr_ratio",0.),diag93.get("rvol",0.),
+                                diag93.get("ema9",0.),diag93.get("ema21",0.),diag93.get("ema55",0.))
+                        except Exception:
+                            logger.exception("[V9.3 SHADOW] isolated diagnostic failure; V9.2 continues")
                     indicators = compute(closed_5m, closed_15m, closed_1h)
                     if indicators:
                         latest_indicators[symbol] = indicators

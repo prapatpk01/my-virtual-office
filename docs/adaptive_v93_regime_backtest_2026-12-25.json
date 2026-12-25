@@ -1,0 +1,3589 @@
+{
+  "data": {
+    "BTCUSDT": {
+      "n": 80748,
+      "first": 1773964800.0,
+      "last": 1798188900.0,
+      "sha256": "d349f313e5e41ee7a76e64c271b086248a0b6711484bb6d05699b3ed056c7a85"
+    },
+    "SOLUSDT": {
+      "n": 80748,
+      "first": 1773964800.0,
+      "last": 1798188900.0,
+      "sha256": "a87bf045443ed7a16776a2807bc17a593f15227e89c6029131e5be8bfd83c5f9"
+    },
+    "XAUUSDT": {
+      "n": 80748,
+      "first": 1773964800.0,
+      "last": 1798188900.0,
+      "sha256": "3c6253fb83e711be58c212f6435c9caf079abb4dfc8c3f4cb4e7cf19728b9479"
+    },
+    "CLUSDT": {
+      "n": 80748,
+      "first": 1773964800.0,
+      "last": 1798188900.0,
+      "sha256": "ac7b12e33f7c43ab050a04ab8a1f5051d306109d1e5716f1527f954b330578b5"
+    }
+  },
+  "windows": {
+    "dev1": [
+      1781913600,
+      1787184000
+    ],
+    "dev2": [
+      1787184000,
+      1792454400
+    ],
+    "dev3": [
+      1792454400,
+      1798189200
+    ]
+  },
+  "holdout_windows": {
+    "reserve1": [
+      1774569600,
+      1778284800
+    ],
+    "reserve2": [
+      1778284800,
+      1781913600
+    ]
+  },
+  "results": {
+    "balanced": {
+      "dev1": {
+        "n": 132,
+        "wins": 57,
+        "net": -110.7779,
+        "pf": 0.4207,
+        "avg_r": -0.32271,
+        "fees": 63.30917,
+        "funding": -4.6629,
+        "mae": 0.941,
+        "mfe": 1.261,
+        "dd": 11.537819932493282,
+        "equity": 889.2220964573645,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "CANDIDATE:TREND": 154,
+          "ENTRY:TREND": 82,
+          "EXIT:SL": 75,
+          "SCAN:RANGE": 4738,
+          "CANDIDATE:RANGE": 36,
+          "ENTRY:RANGE": 23,
+          "CANDIDATE:COMPRESSION": 47,
+          "ENTRY:COMPRESSION": 27,
+          "TP1": 57,
+          "EXIT:TP2": 15,
+          "EXIT:LOCKED_SL": 42,
+          "BLOCK:SESSION_COOLDOWN": 16,
+          "BLOCK:CORRELATION": 4,
+          "BLOCK:PORTFOLIO_CAP": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 82,
+            "wins": 34,
+            "net": -70.89048,
+            "pf": 0.4298,
+            "avg_r": -0.33591,
+            "fees": 39.30296,
+            "funding": -3.20169,
+            "mae": 0.971,
+            "mfe": 1.26
+          },
+          "RANGE": {
+            "n": 23,
+            "wins": 14,
+            "net": -0.2716,
+            "pf": 0.987,
+            "avg_r": 0.00819,
+            "fees": 11.04291,
+            "funding": -0.34282,
+            "mae": 0.752,
+            "mfe": 1.532
+          },
+          "COMPRESSION": {
+            "n": 27,
+            "wins": 9,
+            "net": -39.61582,
+            "pf": 0.1395,
+            "avg_r": -0.5645,
+            "fees": 12.9633,
+            "funding": -1.11839,
+            "mae": 1.012,
+            "mfe": 1.033
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 12,
+            "wins": 7,
+            "net": -4.81399,
+            "pf": 0.6062,
+            "avg_r": -0.15672,
+            "fees": 5.75913,
+            "funding": -0.25987,
+            "mae": 0.705,
+            "mfe": 1.419
+          },
+          "CLUSDT": {
+            "n": 53,
+            "wins": 20,
+            "net": -54.24823,
+            "pf": 0.3732,
+            "avg_r": -0.4118,
+            "fees": 25.38977,
+            "funding": -3.33477,
+            "mae": 1.012,
+            "mfe": 1.053
+          },
+          "SOLUSDT": {
+            "n": 61,
+            "wins": 26,
+            "net": -52.43525,
+            "pf": 0.411,
+            "avg_r": -0.30942,
+            "fees": 29.28135,
+            "funding": -0.38041,
+            "mae": 0.938,
+            "mfe": 1.326
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 4,
+            "net": 0.71956,
+            "pf": 1.2105,
+            "avg_r": -0.00275,
+            "fees": 2.87892,
+            "funding": -0.68784,
+            "mae": 0.821,
+            "mfe": 2.113
+          }
+        },
+        "unverified": 0
+      },
+      "dev1_stress": {
+        "n": 41,
+        "wins": 13,
+        "net": -65.87436,
+        "pf": 0.2595,
+        "avg_r": -0.52731,
+        "fees": 29.41412,
+        "funding": -2.09244,
+        "mae": 1.07,
+        "mfe": 0.9,
+        "dd": 7.216789332403163,
+        "equity": 934.125635532528,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "CANDIDATE:TREND": 154,
+          "BLOCK:QUOTE_OR_NET_RR": 140,
+          "SCAN:RANGE": 4738,
+          "ENTRY:TREND": 26,
+          "EXIT:SL": 28,
+          "CANDIDATE:RANGE": 36,
+          "ENTRY:RANGE": 7,
+          "CANDIDATE:COMPRESSION": 47,
+          "ENTRY:COMPRESSION": 8,
+          "TP1": 13,
+          "EXIT:LOCKED_SL": 10,
+          "BLOCK:SESSION_COOLDOWN": 7,
+          "BLOCK:CORRELATION": 3,
+          "EXIT:TP2": 3
+        },
+        "module": {
+          "TREND": {
+            "n": 26,
+            "wins": 9,
+            "net": -39.8435,
+            "pf": 0.2796,
+            "avg_r": -0.49002,
+            "fees": 18.61377,
+            "funding": -1.82932,
+            "mae": 1.065,
+            "mfe": 0.95
+          },
+          "RANGE": {
+            "n": 7,
+            "wins": 2,
+            "net": -7.36184,
+            "pf": 0.4685,
+            "avg_r": -0.46503,
+            "fees": 5.04579,
+            "funding": -0.06029,
+            "mae": 1.081,
+            "mfe": 0.941
+          },
+          "COMPRESSION": {
+            "n": 8,
+            "wins": 2,
+            "net": -18.66903,
+            "pf": 0.057,
+            "avg_r": -0.703,
+            "fees": 5.75456,
+            "funding": -0.20283,
+            "mae": 1.081,
+            "mfe": 0.701
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 1,
+            "net": -4.11637,
+            "pf": 0.2852,
+            "avg_r": -0.53106,
+            "fees": 2.1614,
+            "funding": -0.04004,
+            "mae": 0.893,
+            "mfe": 0.532
+          },
+          "CLUSDT": {
+            "n": 17,
+            "wins": 6,
+            "net": -24.44011,
+            "pf": 0.329,
+            "avg_r": -0.4598,
+            "fees": 12.13446,
+            "funding": -1.9519,
+            "mae": 1.119,
+            "mfe": 0.976
+          },
+          "SOLUSDT": {
+            "n": 21,
+            "wins": 6,
+            "net": -37.31788,
+            "pf": 0.2022,
+            "avg_r": -0.58142,
+            "fees": 15.11826,
+            "funding": -0.1005,
+            "mae": 1.056,
+            "mfe": 0.89
+          }
+        },
+        "unverified": 0
+      },
+      "dev2": {
+        "n": 140,
+        "wins": 67,
+        "net": -68.26424,
+        "pf": 0.6375,
+        "avg_r": -0.19511,
+        "fees": 67.1909,
+        "funding": -1.88619,
+        "mae": 0.915,
+        "mfe": 1.339,
+        "dd": 7.276724510370644,
+        "equity": 931.7357554635447,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "CANDIDATE:TREND": 197,
+          "ENTRY:TREND": 92,
+          "TP1": 66,
+          "SCAN:SHOCK": 5631,
+          "EXIT:TP2": 25,
+          "EXIT:LOCKED_SL": 41,
+          "EXIT:SL": 73,
+          "BLOCK:SESSION_COOLDOWN": 20,
+          "SCAN:COMPRESSION": 13534,
+          "SCAN:RANGE": 4799,
+          "CANDIDATE:RANGE": 47,
+          "ENTRY:RANGE": 32,
+          "BLOCK:PORTFOLIO_CAP": 6,
+          "CANDIDATE:COMPRESSION": 18,
+          "ENTRY:COMPRESSION": 16,
+          "BLOCK:CORRELATION": 12,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 92,
+            "wins": 47,
+            "net": -18.13176,
+            "pf": 0.8455,
+            "avg_r": -0.10039,
+            "fees": 44.18353,
+            "funding": -0.767,
+            "mae": 0.9,
+            "mfe": 1.46
+          },
+          "RANGE": {
+            "n": 32,
+            "wins": 13,
+            "net": -31.59444,
+            "pf": 0.3224,
+            "avg_r": -0.36332,
+            "fees": 15.33294,
+            "funding": -0.93648,
+            "mae": 0.982,
+            "mfe": 1.133
+          },
+          "COMPRESSION": {
+            "n": 16,
+            "wins": 7,
+            "net": -18.53804,
+            "pf": 0.2379,
+            "avg_r": -0.40337,
+            "fees": 7.67443,
+            "funding": -0.18271,
+            "mae": 0.864,
+            "mfe": 1.05
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 25,
+            "wins": 11,
+            "net": -19.21953,
+            "pf": 0.4538,
+            "avg_r": -0.25299,
+            "fees": 11.99838,
+            "funding": -0.32005,
+            "mae": 0.977,
+            "mfe": 1.4
+          },
+          "CLUSDT": {
+            "n": 44,
+            "wins": 21,
+            "net": -29.93129,
+            "pf": 0.4735,
+            "avg_r": -0.2579,
+            "fees": 21.12171,
+            "funding": -1.04995,
+            "mae": 0.929,
+            "mfe": 1.243
+          },
+          "SOLUSDT": {
+            "n": 70,
+            "wins": 34,
+            "net": -19.82105,
+            "pf": 0.7941,
+            "avg_r": -0.14179,
+            "fees": 33.59166,
+            "funding": -0.37925,
+            "mae": 0.887,
+            "mfe": 1.377
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 1,
+            "net": 0.70763,
+            "pf": null,
+            "avg_r": 0.2822,
+            "fees": 0.47916,
+            "funding": -0.13693,
+            "mae": 0.636,
+            "mfe": 1.284
+          }
+        },
+        "unverified": 0
+      },
+      "dev2_stress": {
+        "n": 43,
+        "wins": 15,
+        "net": -50.62855,
+        "pf": 0.455,
+        "avg_r": -0.36417,
+        "fees": 30.88067,
+        "funding": -0.60503,
+        "mae": 1.057,
+        "mfe": 1.078,
+        "dd": 5.292245348850773,
+        "equity": 949.3714479531997,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "CANDIDATE:TREND": 197,
+          "BLOCK:QUOTE_OR_NET_RR": 155,
+          "SCAN:SHOCK": 5631,
+          "ENTRY:TREND": 25,
+          "TP1": 15,
+          "EXIT:LOCKED_SL": 8,
+          "EXIT:SL": 27,
+          "BLOCK:SESSION_COOLDOWN": 11,
+          "SCAN:COMPRESSION": 13534,
+          "EXIT:TP2": 7,
+          "SCAN:RANGE": 4799,
+          "CANDIDATE:RANGE": 47,
+          "BLOCK:CORRELATION": 5,
+          "CANDIDATE:COMPRESSION": 18,
+          "ENTRY:RANGE": 15,
+          "ENTRY:COMPRESSION": 3,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 25,
+            "wins": 11,
+            "net": -14.36891,
+            "pf": 0.7222,
+            "avg_r": -0.16446,
+            "fees": 18.0326,
+            "funding": -0.44216,
+            "mae": 1.064,
+            "mfe": 1.326
+          },
+          "RANGE": {
+            "n": 15,
+            "wins": 2,
+            "net": -34.04637,
+            "pf": 0.064,
+            "avg_r": -0.7526,
+            "fees": 10.73019,
+            "funding": -0.0202,
+            "mae": 1.142,
+            "mfe": 0.628
+          },
+          "COMPRESSION": {
+            "n": 3,
+            "wins": 2,
+            "net": -2.21327,
+            "pf": 0.5375,
+            "avg_r": -0.08627,
+            "fees": 2.11789,
+            "funding": -0.14267,
+            "mae": 0.577,
+            "mfe": 1.265
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 4,
+            "wins": 0,
+            "net": -15.70985,
+            "pf": 0.0,
+            "avg_r": -1.00431,
+            "fees": 2.87285,
+            "funding": -0.07996,
+            "mae": 1.382,
+            "mfe": 0.512
+          },
+          "CLUSDT": {
+            "n": 6,
+            "wins": 1,
+            "net": -14.31565,
+            "pf": 0.0841,
+            "avg_r": -0.77999,
+            "fees": 4.32807,
+            "funding": -0.30478,
+            "mae": 1.105,
+            "mfe": 0.487
+          },
+          "SOLUSDT": {
+            "n": 33,
+            "wins": 14,
+            "net": -20.60305,
+            "pf": 0.6653,
+            "avg_r": -0.21097,
+            "fees": 23.67976,
+            "funding": -0.22028,
+            "mae": 1.009,
+            "mfe": 1.255
+          }
+        },
+        "unverified": 0
+      },
+      "dev3": {
+        "n": 185,
+        "wins": 79,
+        "net": -148.59819,
+        "pf": 0.5057,
+        "avg_r": -0.27605,
+        "fees": 87.51113,
+        "funding": 0.40518,
+        "mae": 0.927,
+        "mfe": 1.265,
+        "dd": 15.06441815328517,
+        "equity": 851.4018063645772,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "CANDIDATE:RANGE": 48,
+          "ENTRY:RANGE": 30,
+          "TP1": 79,
+          "EXIT:TP2": 26,
+          "SCAN:SHOCK": 6311,
+          "EXIT:SL": 106,
+          "SCAN:COMPRESSION": 13653,
+          "EXIT:LOCKED_SL": 53,
+          "CANDIDATE:TREND": 350,
+          "ENTRY:TREND": 122,
+          "CANDIDATE:COMPRESSION": 59,
+          "ENTRY:COMPRESSION": 33,
+          "BLOCK:CORRELATION": 50,
+          "BLOCK:SESSION_COOLDOWN": 28,
+          "BLOCK:PORTFOLIO_CAP": 5,
+          "BLOCK:LOSS_GUARD": 16
+        },
+        "module": {
+          "TREND": {
+            "n": 122,
+            "wins": 54,
+            "net": -92.88486,
+            "pf": 0.5405,
+            "avg_r": -0.24664,
+            "fees": 57.32126,
+            "funding": 0.1524,
+            "mae": 0.902,
+            "mfe": 1.3
+          },
+          "RANGE": {
+            "n": 30,
+            "wins": 14,
+            "net": -18.89502,
+            "pf": 0.517,
+            "avg_r": -0.23126,
+            "fees": 14.39212,
+            "funding": 0.18055,
+            "mae": 0.957,
+            "mfe": 1.358
+          },
+          "COMPRESSION": {
+            "n": 33,
+            "wins": 11,
+            "net": -36.81831,
+            "pf": 0.3794,
+            "avg_r": -0.42547,
+            "fees": 15.79775,
+            "funding": 0.07223,
+            "mae": 0.994,
+            "mfe": 1.048
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 67,
+            "wins": 31,
+            "net": -32.1523,
+            "pf": 0.7,
+            "avg_r": -0.15441,
+            "fees": 31.24314,
+            "funding": 0.09855,
+            "mae": 0.94,
+            "mfe": 1.432
+          },
+          "CLUSDT": {
+            "n": 31,
+            "wins": 16,
+            "net": -6.74697,
+            "pf": 0.8239,
+            "avg_r": -0.08945,
+            "fees": 14.87732,
+            "funding": 0.27507,
+            "mae": 0.813,
+            "mfe": 1.353
+          },
+          "SOLUSDT": {
+            "n": 79,
+            "wins": 30,
+            "net": -99.11367,
+            "pf": 0.3073,
+            "avg_r": -0.41364,
+            "fees": 37.54534,
+            "funding": 0.03155,
+            "mae": 0.955,
+            "mfe": 1.146
+          },
+          "XAUUSDT": {
+            "n": 8,
+            "wins": 2,
+            "net": -10.58526,
+            "pf": 0.1192,
+            "avg_r": -0.65899,
+            "fees": 3.84532,
+            "funding": 0.0,
+            "mae": 0.994,
+            "mfe": 0.692
+          }
+        },
+        "unverified": 0
+      },
+      "dev3_stress": {
+        "n": 101,
+        "wins": 38,
+        "net": -141.02292,
+        "pf": 0.3749,
+        "avg_r": -0.39118,
+        "fees": 70.43209,
+        "funding": 0.10917,
+        "mae": 0.952,
+        "mfe": 1.163,
+        "dd": 14.355222156795858,
+        "equity": 858.9770771896126,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "CANDIDATE:RANGE": 48,
+          "BLOCK:QUOTE_OR_NET_RR": 183,
+          "SCAN:SHOCK": 6311,
+          "SCAN:COMPRESSION": 13653,
+          "CANDIDATE:TREND": 350,
+          "ENTRY:TREND": 70,
+          "TP1": 38,
+          "EXIT:LOCKED_SL": 28,
+          "CANDIDATE:COMPRESSION": 59,
+          "ENTRY:COMPRESSION": 18,
+          "EXIT:SL": 63,
+          "BLOCK:SESSION_COOLDOWN": 24,
+          "BLOCK:CORRELATION": 23,
+          "EXIT:TP2": 10,
+          "ENTRY:RANGE": 13,
+          "BLOCK:PORTFOLIO_CAP": 4
+        },
+        "module": {
+          "TREND": {
+            "n": 70,
+            "wins": 28,
+            "net": -91.5539,
+            "pf": 0.4194,
+            "avg_r": -0.34113,
+            "fees": 48.24255,
+            "funding": -0.04496,
+            "mae": 0.939,
+            "mfe": 1.234
+          },
+          "RANGE": {
+            "n": 13,
+            "wins": 6,
+            "net": -16.87521,
+            "pf": 0.2602,
+            "avg_r": -0.37439,
+            "fees": 9.35385,
+            "funding": 0.15498,
+            "mae": 0.984,
+            "mfe": 1.196
+          },
+          "COMPRESSION": {
+            "n": 18,
+            "wins": 4,
+            "net": -32.59382,
+            "pf": 0.277,
+            "avg_r": -0.59793,
+            "fees": 12.8357,
+            "funding": -0.00086,
+            "mae": 0.983,
+            "mfe": 0.863
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 38,
+            "wins": 19,
+            "net": -24.81833,
+            "pf": 0.6393,
+            "avg_r": -0.1878,
+            "fees": 25.80258,
+            "funding": 0.02685,
+            "mae": 0.859,
+            "mfe": 1.41
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 4,
+            "net": -11.87665,
+            "pf": 0.3713,
+            "avg_r": -0.38697,
+            "fees": 7.19976,
+            "funding": 0.09735,
+            "mae": 0.864,
+            "mfe": 1.127
+          },
+          "SOLUSDT": {
+            "n": 52,
+            "wins": 15,
+            "net": -101.70152,
+            "pf": 0.2481,
+            "avg_r": -0.5289,
+            "fees": 36.70814,
+            "funding": -0.01503,
+            "mae": 1.033,
+            "mfe": 1.011
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -2.62643,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 0.72161,
+            "funding": 0.0,
+            "mae": 1.198,
+            "mfe": 0.085
+          }
+        },
+        "unverified": 0
+      }
+    },
+    "selective": {
+      "dev1": {
+        "n": 40,
+        "wins": 16,
+        "net": -41.63599,
+        "pf": 0.3442,
+        "avg_r": -0.40125,
+        "fees": 19.17753,
+        "funding": -1.57455,
+        "mae": 0.994,
+        "mfe": 1.165,
+        "dd": 4.957569148780247,
+        "equity": 958.364005681429,
+        "counts": {
+          "SCAN:TRANSITION": 34306,
+          "SCAN:COMPRESSION": 11434,
+          "SCAN:TREND": 17161,
+          "SCAN:SHOCK": 5379,
+          "CANDIDATE:TREND": 45,
+          "ENTRY:TREND": 30,
+          "EXIT:SL": 24,
+          "SCAN:RANGE": 1992,
+          "CANDIDATE:COMPRESSION": 7,
+          "ENTRY:COMPRESSION": 5,
+          "TP1": 16,
+          "EXIT:LOCKED_SL": 14,
+          "CANDIDATE:RANGE": 6,
+          "ENTRY:RANGE": 5,
+          "BLOCK:SESSION_COOLDOWN": 3,
+          "EXIT:TP2": 2
+        },
+        "module": {
+          "TREND": {
+            "n": 30,
+            "wins": 13,
+            "net": -28.8252,
+            "pf": 0.3692,
+            "avg_r": -0.37284,
+            "fees": 14.37653,
+            "funding": -1.51453,
+            "mae": 1.025,
+            "mfe": 1.271
+          },
+          "RANGE": {
+            "n": 5,
+            "wins": 1,
+            "net": -7.58061,
+            "pf": 0.3122,
+            "avg_r": -0.51426,
+            "fees": 2.40184,
+            "funding": -0.06002,
+            "mae": 0.964,
+            "mfe": 0.746
+          },
+          "COMPRESSION": {
+            "n": 5,
+            "wins": 2,
+            "net": -5.23019,
+            "pf": 0.228,
+            "avg_r": -0.45867,
+            "fees": 2.39917,
+            "funding": 0.0,
+            "mae": 0.836,
+            "mfe": 0.948
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 6,
+            "wins": 3,
+            "net": -2.81056,
+            "pf": 0.6233,
+            "avg_r": -0.15502,
+            "fees": 2.88482,
+            "funding": -0.18007,
+            "mae": 0.857,
+            "mfe": 1.531
+          },
+          "CLUSDT": {
+            "n": 19,
+            "wins": 10,
+            "net": -9.45652,
+            "pf": 0.5975,
+            "avg_r": -0.22357,
+            "fees": 9.09263,
+            "funding": -1.17759,
+            "mae": 0.892,
+            "mfe": 1.085
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 2,
+            "net": -29.94363,
+            "pf": 0.0797,
+            "avg_r": -0.80004,
+            "fees": 6.71932,
+            "funding": -0.08005,
+            "mae": 1.215,
+            "mfe": 0.842
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 1,
+            "net": 0.57471,
+            "pf": null,
+            "avg_r": 0.32858,
+            "fees": 0.48076,
+            "funding": -0.13685,
+            "mae": 0.661,
+            "mfe": 5.017
+          }
+        },
+        "unverified": 0
+      },
+      "dev1_stress": {
+        "n": 9,
+        "wins": 5,
+        "net": -5.40895,
+        "pf": 0.5492,
+        "avg_r": -0.25559,
+        "fees": 6.41496,
+        "funding": -0.64152,
+        "mae": 0.946,
+        "mfe": 1.22,
+        "dd": 1.4937875119721302,
+        "equity": 994.5910486117507,
+        "counts": {
+          "SCAN:TRANSITION": 34306,
+          "SCAN:COMPRESSION": 11434,
+          "SCAN:TREND": 17161,
+          "SCAN:SHOCK": 5379,
+          "CANDIDATE:TREND": 45,
+          "BLOCK:QUOTE_OR_NET_RR": 38,
+          "SCAN:RANGE": 1992,
+          "CANDIDATE:COMPRESSION": 7,
+          "ENTRY:TREND": 5,
+          "TP1": 5,
+          "EXIT:LOCKED_SL": 5,
+          "ENTRY:COMPRESSION": 2,
+          "EXIT:SL": 4,
+          "CANDIDATE:RANGE": 6,
+          "ENTRY:RANGE": 2
+        },
+        "module": {
+          "TREND": {
+            "n": 5,
+            "wins": 4,
+            "net": 2.87106,
+            "pf": 1.9661,
+            "avg_r": 0.08647,
+            "fees": 3.53936,
+            "funding": -0.60164,
+            "mae": 0.902,
+            "mfe": 1.803
+          },
+          "RANGE": {
+            "n": 2,
+            "wins": 0,
+            "net": -6.56382,
+            "pf": 0.0,
+            "avg_r": -1.00571,
+            "fees": 1.43564,
+            "funding": -0.03987,
+            "mae": 1.162,
+            "mfe": 0.286
+          },
+          "COMPRESSION": {
+            "n": 2,
+            "wins": 1,
+            "net": -1.7162,
+            "pf": 0.3034,
+            "avg_r": -0.36062,
+            "fees": 1.43997,
+            "funding": 0.0,
+            "mae": 0.84,
+            "mfe": 0.698
+          }
+        },
+        "symbols": {
+          "CLUSDT": {
+            "n": 5,
+            "wins": 4,
+            "net": 2.06715,
+            "pf": 1.682,
+            "avg_r": 0.06964,
+            "fees": 3.53864,
+            "funding": -0.60164,
+            "mae": 0.766,
+            "mfe": 1.611
+          },
+          "SOLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "net": -7.47611,
+            "pf": 0.1664,
+            "avg_r": -0.66212,
+            "fees": 2.87633,
+            "funding": -0.03987,
+            "mae": 1.171,
+            "mfe": 0.731
+          }
+        },
+        "unverified": 0
+      },
+      "dev2": {
+        "n": 49,
+        "wins": 23,
+        "net": -18.87126,
+        "pf": 0.7304,
+        "avg_r": -0.17957,
+        "fees": 23.52845,
+        "funding": -0.14354,
+        "mae": 0.898,
+        "mfe": 1.437,
+        "dd": 3.3419864758303977,
+        "equity": 981.1287408517719,
+        "counts": {
+          "SCAN:TREND": 15873,
+          "SCAN:TRANSITION": 35544,
+          "CANDIDATE:TREND": 63,
+          "ENTRY:TREND": 39,
+          "TP1": 22,
+          "EXIT:LOCKED_SL": 13,
+          "SCAN:SHOCK": 5618,
+          "EXIT:SL": 26,
+          "EXIT:TP2": 9,
+          "BLOCK:SESSION_COOLDOWN": 5,
+          "SCAN:RANGE": 2558,
+          "SCAN:COMPRESSION": 10679,
+          "CANDIDATE:RANGE": 9,
+          "ENTRY:RANGE": 7,
+          "CANDIDATE:COMPRESSION": 4,
+          "ENTRY:COMPRESSION": 3,
+          "BLOCK:CORRELATION": 4,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 39,
+            "wins": 21,
+            "net": -1.09074,
+            "pf": 0.9788,
+            "avg_r": -0.03039,
+            "fees": 18.72593,
+            "funding": -0.14354,
+            "mae": 0.868,
+            "mfe": 1.616
+          },
+          "RANGE": {
+            "n": 7,
+            "wins": 1,
+            "net": -14.79706,
+            "pf": 0.0046,
+            "avg_r": -0.85312,
+            "fees": 3.36201,
+            "funding": 0.0,
+            "mae": 1.044,
+            "mfe": 0.576
+          },
+          "COMPRESSION": {
+            "n": 3,
+            "wins": 1,
+            "net": -2.98346,
+            "pf": 0.1995,
+            "avg_r": -0.54729,
+            "fees": 1.44051,
+            "funding": 0.0,
+            "mae": 0.949,
+            "mfe": 1.122
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 10,
+            "wins": 3,
+            "net": -12.20869,
+            "pf": 0.2604,
+            "avg_r": -0.51188,
+            "fees": 4.79969,
+            "funding": -0.07985,
+            "mae": 1.105,
+            "mfe": 1.176
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 5,
+            "net": -5.25581,
+            "pf": 0.6075,
+            "avg_r": -0.20357,
+            "fees": 4.80007,
+            "funding": 0.09972,
+            "mae": 0.8,
+            "mfe": 1.207
+          },
+          "SOLUSDT": {
+            "n": 29,
+            "wins": 15,
+            "net": -1.40675,
+            "pf": 0.9649,
+            "avg_r": -0.0567,
+            "fees": 13.92869,
+            "funding": -0.16341,
+            "mae": 0.86,
+            "mfe": 1.606
+          }
+        },
+        "unverified": 0
+      },
+      "dev2_stress": {
+        "n": 10,
+        "wins": 7,
+        "net": 13.16065,
+        "pf": 2.1198,
+        "avg_r": 0.39977,
+        "fees": 7.216,
+        "funding": -0.15985,
+        "mae": 0.933,
+        "mfe": 1.965,
+        "dd": 1.0257678317161327,
+        "equity": 1013.160649196107,
+        "counts": {
+          "SCAN:TREND": 15873,
+          "SCAN:TRANSITION": 35544,
+          "CANDIDATE:TREND": 63,
+          "ENTRY:TREND": 10,
+          "TP1": 7,
+          "EXIT:LOCKED_SL": 2,
+          "SCAN:SHOCK": 5618,
+          "BLOCK:QUOTE_OR_NET_RR": 54,
+          "EXIT:TP2": 5,
+          "EXIT:SL": 3,
+          "BLOCK:SESSION_COOLDOWN": 2,
+          "SCAN:RANGE": 2558,
+          "SCAN:COMPRESSION": 10679,
+          "CANDIDATE:RANGE": 9,
+          "CANDIDATE:COMPRESSION": 4
+        },
+        "module": {
+          "TREND": {
+            "n": 10,
+            "wins": 7,
+            "net": 13.16065,
+            "pf": 2.1198,
+            "avg_r": 0.39977,
+            "fees": 7.216,
+            "funding": -0.15985,
+            "mae": 0.933,
+            "mfe": 1.965
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -4.54924,
+            "pf": 0.0,
+            "avg_r": -1.00884,
+            "fees": 0.71669,
+            "funding": -0.03984,
+            "mae": 1.061,
+            "mfe": 0.511
+          },
+          "SOLUSDT": {
+            "n": 9,
+            "wins": 7,
+            "net": 17.70989,
+            "pf": 3.4586,
+            "avg_r": 0.55628,
+            "fees": 6.4993,
+            "funding": -0.12001,
+            "mae": 0.919,
+            "mfe": 2.126
+          }
+        },
+        "unverified": 0
+      },
+      "dev3": {
+        "n": 89,
+        "wins": 35,
+        "net": -80.41786,
+        "pf": 0.4943,
+        "avg_r": -0.32308,
+        "fees": 42.05212,
+        "funding": -0.10207,
+        "mae": 0.987,
+        "mfe": 1.227,
+        "dd": 8.519531764074618,
+        "equity": 919.5821416090618,
+        "counts": {
+          "SCAN:RANGE": 3166,
+          "SCAN:TREND": 20164,
+          "SCAN:TRANSITION": 35940,
+          "SCAN:SHOCK": 6284,
+          "CANDIDATE:RANGE": 11,
+          "ENTRY:RANGE": 7,
+          "TP1": 34,
+          "EXIT:LOCKED_SL": 23,
+          "SCAN:COMPRESSION": 10910,
+          "CANDIDATE:COMPRESSION": 15,
+          "ENTRY:COMPRESSION": 12,
+          "EXIT:SL": 54,
+          "CANDIDATE:TREND": 125,
+          "ENTRY:TREND": 70,
+          "EXIT:TP2": 11,
+          "BLOCK:SESSION_COOLDOWN": 14,
+          "BLOCK:CORRELATION": 5,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 70,
+            "wins": 29,
+            "net": -59.68048,
+            "pf": 0.5354,
+            "avg_r": -0.27613,
+            "fees": 32.9344,
+            "funding": -0.09807,
+            "mae": 0.966,
+            "mfe": 1.28
+          },
+          "RANGE": {
+            "n": 7,
+            "wins": 3,
+            "net": -5.452,
+            "pf": 0.341,
+            "avg_r": -0.39002,
+            "fees": 3.35929,
+            "funding": 0.0,
+            "mae": 1.085,
+            "mfe": 1.261
+          },
+          "COMPRESSION": {
+            "n": 12,
+            "wins": 3,
+            "net": -15.28538,
+            "pf": 0.3145,
+            "avg_r": -0.55792,
+            "fees": 5.75843,
+            "funding": -0.004,
+            "mae": 1.057,
+            "mfe": 0.896
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 30,
+            "wins": 13,
+            "net": -16.10545,
+            "pf": 0.6929,
+            "avg_r": -0.18895,
+            "fees": 13.90192,
+            "funding": 0.06249,
+            "mae": 1.024,
+            "mfe": 1.524
+          },
+          "CLUSDT": {
+            "n": 9,
+            "wins": 3,
+            "net": -10.09035,
+            "pf": 0.3332,
+            "avg_r": -0.44737,
+            "fees": 4.32313,
+            "funding": -0.07547,
+            "mae": 0.942,
+            "mfe": 0.912
+          },
+          "SOLUSDT": {
+            "n": 50,
+            "wins": 19,
+            "net": -54.22206,
+            "pf": 0.407,
+            "avg_r": -0.38119,
+            "fees": 23.82707,
+            "funding": -0.08909,
+            "mae": 0.974,
+            "mfe": 1.105
+          }
+        },
+        "unverified": 0
+      },
+      "dev3_stress": {
+        "n": 28,
+        "wins": 11,
+        "net": -32.88509,
+        "pf": 0.5016,
+        "avg_r": -0.30521,
+        "fees": 19.09218,
+        "funding": 0.02342,
+        "mae": 1.038,
+        "mfe": 1.42,
+        "dd": 4.226141967397394,
+        "equity": 967.1149146831613,
+        "counts": {
+          "SCAN:RANGE": 3166,
+          "SCAN:TREND": 20164,
+          "SCAN:TRANSITION": 35940,
+          "SCAN:SHOCK": 6284,
+          "CANDIDATE:RANGE": 11,
+          "BLOCK:QUOTE_OR_NET_RR": 86,
+          "SCAN:COMPRESSION": 10910,
+          "CANDIDATE:COMPRESSION": 15,
+          "CANDIDATE:TREND": 125,
+          "ENTRY:TREND": 24,
+          "TP1": 11,
+          "EXIT:TP2": 4,
+          "BLOCK:SESSION_COOLDOWN": 6,
+          "EXIT:SL": 17,
+          "EXIT:LOCKED_SL": 7,
+          "BLOCK:CORRELATION": 6,
+          "ENTRY:COMPRESSION": 3,
+          "ENTRY:RANGE": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 24,
+            "wins": 8,
+            "net": -36.4153,
+            "pf": 0.4217,
+            "avg_r": -0.39751,
+            "fees": 16.21096,
+            "funding": 0.02742,
+            "mae": 1.125,
+            "mfe": 1.353
+          },
+          "RANGE": {
+            "n": 1,
+            "wins": 1,
+            "net": 1.10723,
+            "pf": null,
+            "avg_r": 0.39687,
+            "fees": 0.72175,
+            "funding": 0.0,
+            "mae": 0.232,
+            "mfe": 1.981
+          },
+          "COMPRESSION": {
+            "n": 3,
+            "wins": 2,
+            "net": 2.42299,
+            "pf": 1.8038,
+            "avg_r": 0.19914,
+            "fees": 2.15946,
+            "funding": -0.004,
+            "mae": 0.608,
+            "mfe": 1.765
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 16,
+            "wins": 5,
+            "net": -27.008,
+            "pf": 0.3502,
+            "avg_r": -0.47969,
+            "fees": 10.74976,
+            "funding": 0.02622,
+            "mae": 1.223,
+            "mfe": 1.277
+          },
+          "CLUSDT": {
+            "n": 2,
+            "wins": 0,
+            "net": -7.06752,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 1.44484,
+            "funding": 0.0,
+            "mae": 1.426,
+            "mfe": 0.492
+          },
+          "SOLUSDT": {
+            "n": 10,
+            "wins": 6,
+            "net": 1.19044,
+            "pf": 1.0686,
+            "avg_r": 0.11292,
+            "fees": 6.89758,
+            "funding": -0.0028,
+            "mae": 0.664,
+            "mfe": 1.835
+          }
+        },
+        "unverified": 0
+      }
+    },
+    "trend_only": {
+      "dev1": {
+        "n": 82,
+        "wins": 34,
+        "net": -70.80468,
+        "pf": 0.4305,
+        "avg_r": -0.33591,
+        "fees": 39.32135,
+        "funding": -3.2235,
+        "mae": 0.971,
+        "mfe": 1.26,
+        "dd": 7.58282633187926,
+        "equity": 929.1953202000446,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "CANDIDATE:TREND": 154,
+          "ENTRY:TREND": 82,
+          "EXIT:SL": 48,
+          "SCAN:RANGE": 4738,
+          "TP1": 34,
+          "EXIT:TP2": 10,
+          "EXIT:LOCKED_SL": 24,
+          "BLOCK:SESSION_COOLDOWN": 7,
+          "BLOCK:CORRELATION": 3
+        },
+        "module": {
+          "TREND": {
+            "n": 82,
+            "wins": 34,
+            "net": -70.80468,
+            "pf": 0.4305,
+            "avg_r": -0.33591,
+            "fees": 39.32135,
+            "funding": -3.2235,
+            "mae": 0.971,
+            "mfe": 1.26
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 9,
+            "wins": 5,
+            "net": -3.67792,
+            "pf": 0.6234,
+            "avg_r": -0.1636,
+            "fees": 4.31949,
+            "funding": -0.19993,
+            "mae": 0.773,
+            "mfe": 1.435
+          },
+          "CLUSDT": {
+            "n": 38,
+            "wins": 17,
+            "net": -27.31698,
+            "pf": 0.5104,
+            "avg_r": -0.30207,
+            "fees": 18.20575,
+            "funding": -2.70669,
+            "mae": 0.948,
+            "mfe": 1.1
+          },
+          "SOLUSDT": {
+            "n": 31,
+            "wins": 9,
+            "net": -41.80991,
+            "pf": 0.266,
+            "avg_r": -0.49772,
+            "fees": 14.87869,
+            "funding": -0.18003,
+            "mae": 1.094,
+            "mfe": 1.249
+          },
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 3,
+            "net": 2.00013,
+            "pf": 2.111,
+            "avg_r": 0.20905,
+            "fees": 1.91741,
+            "funding": -0.13685,
+            "mae": 0.683,
+            "mfe": 2.466
+          }
+        },
+        "unverified": 0
+      },
+      "dev1_stress": {
+        "n": 26,
+        "wins": 9,
+        "net": -39.79309,
+        "pf": 0.2805,
+        "avg_r": -0.49002,
+        "fees": 18.63104,
+        "funding": -1.84299,
+        "mae": 1.065,
+        "mfe": 0.95,
+        "dd": 4.62429598884753,
+        "equity": 960.2069072047651,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "CANDIDATE:TREND": 154,
+          "BLOCK:QUOTE_OR_NET_RR": 87,
+          "SCAN:RANGE": 4738,
+          "ENTRY:TREND": 26,
+          "EXIT:SL": 17,
+          "TP1": 9,
+          "EXIT:LOCKED_SL": 7,
+          "BLOCK:CORRELATION": 1,
+          "BLOCK:SESSION_COOLDOWN": 3,
+          "EXIT:TP2": 2
+        },
+        "module": {
+          "TREND": {
+            "n": 26,
+            "wins": 9,
+            "net": -39.79309,
+            "pf": 0.2805,
+            "avg_r": -0.49002,
+            "fees": 18.63104,
+            "funding": -1.84299,
+            "mae": 1.065,
+            "mfe": 0.95
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 2,
+            "wins": 1,
+            "net": -1.37896,
+            "pf": 0.5437,
+            "avg_r": -0.28917,
+            "fees": 1.43973,
+            "funding": 0.0,
+            "mae": 0.752,
+            "mfe": 0.734
+          },
+          "CLUSDT": {
+            "n": 13,
+            "wins": 5,
+            "net": -15.17654,
+            "pf": 0.4264,
+            "avg_r": -0.38778,
+            "fees": 9.27686,
+            "funding": -1.80281,
+            "mae": 1.079,
+            "mfe": 1.06
+          },
+          "SOLUSDT": {
+            "n": 11,
+            "wins": 3,
+            "net": -23.2376,
+            "pf": 0.1002,
+            "avg_r": -0.64737,
+            "fees": 7.91445,
+            "funding": -0.04018,
+            "mae": 1.104,
+            "mfe": 0.859
+          }
+        },
+        "unverified": 0
+      },
+      "dev2": {
+        "n": 92,
+        "wins": 47,
+        "net": -18.13176,
+        "pf": 0.8455,
+        "avg_r": -0.10039,
+        "fees": 44.18353,
+        "funding": -0.767,
+        "mae": 0.9,
+        "mfe": 1.46,
+        "dd": 2.598855272508641,
+        "equity": 981.8682376124201,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "CANDIDATE:TREND": 197,
+          "ENTRY:TREND": 92,
+          "TP1": 47,
+          "SCAN:SHOCK": 5631,
+          "EXIT:TP2": 21,
+          "EXIT:LOCKED_SL": 26,
+          "EXIT:SL": 45,
+          "BLOCK:SESSION_COOLDOWN": 11,
+          "SCAN:COMPRESSION": 13534,
+          "SCAN:RANGE": 4799,
+          "BLOCK:CORRELATION": 16,
+          "BLOCK:PORTFOLIO_CAP": 2
+        },
+        "module": {
+          "TREND": {
+            "n": 92,
+            "wins": 47,
+            "net": -18.13176,
+            "pf": 0.8455,
+            "avg_r": -0.10039,
+            "fees": 44.18353,
+            "funding": -0.767,
+            "mae": 0.9,
+            "mfe": 1.46
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 14,
+            "wins": 6,
+            "net": -13.22624,
+            "pf": 0.4173,
+            "avg_r": -0.26228,
+            "fees": 6.7154,
+            "funding": -0.2,
+            "mae": 1.049,
+            "mfe": 1.426
+          },
+          "CLUSDT": {
+            "n": 33,
+            "wins": 14,
+            "net": -28.87343,
+            "pf": 0.3999,
+            "avg_r": -0.33559,
+            "fees": 15.84592,
+            "funding": -0.20795,
+            "mae": 0.991,
+            "mfe": 1.118
+          },
+          "SOLUSDT": {
+            "n": 45,
+            "wins": 27,
+            "net": 23.96792,
+            "pf": 1.515,
+            "avg_r": 0.12246,
+            "fees": 21.62222,
+            "funding": -0.35906,
+            "mae": 0.787,
+            "mfe": 1.722
+          }
+        },
+        "unverified": 0
+      },
+      "dev2_stress": {
+        "n": 25,
+        "wins": 11,
+        "net": -14.36891,
+        "pf": 0.7222,
+        "avg_r": -0.16446,
+        "fees": 18.0326,
+        "funding": -0.44216,
+        "mae": 1.064,
+        "mfe": 1.326,
+        "dd": 1.8613063466901207,
+        "equity": 985.6310910082373,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "CANDIDATE:TREND": 197,
+          "BLOCK:QUOTE_OR_NET_RR": 119,
+          "SCAN:SHOCK": 5631,
+          "ENTRY:TREND": 25,
+          "TP1": 11,
+          "EXIT:LOCKED_SL": 4,
+          "EXIT:SL": 14,
+          "BLOCK:SESSION_COOLDOWN": 6,
+          "SCAN:COMPRESSION": 13534,
+          "EXIT:TP2": 7,
+          "SCAN:RANGE": 4799,
+          "BLOCK:CORRELATION": 5
+        },
+        "module": {
+          "TREND": {
+            "n": 25,
+            "wins": 11,
+            "net": -14.36891,
+            "pf": 0.7222,
+            "avg_r": -0.16446,
+            "fees": 18.0326,
+            "funding": -0.44216,
+            "mae": 1.064,
+            "mfe": 1.326
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 0,
+            "net": -12.70186,
+            "pf": 0.0,
+            "avg_r": -1.00575,
+            "fees": 2.1509,
+            "funding": -0.07996,
+            "mae": 1.428,
+            "mfe": 0.496
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 0,
+            "net": -10.42335,
+            "pf": 0.0,
+            "avg_r": -1.01434,
+            "fees": 2.16696,
+            "funding": -0.16211,
+            "mae": 1.114,
+            "mfe": 0.263
+          },
+          "SOLUSDT": {
+            "n": 19,
+            "wins": 11,
+            "net": 8.7563,
+            "pf": 1.3061,
+            "avg_r": 0.10257,
+            "fees": 13.71473,
+            "funding": -0.20009,
+            "mae": 0.998,
+            "mfe": 1.625
+          }
+        },
+        "unverified": 0
+      },
+      "dev3": {
+        "n": 129,
+        "wins": 58,
+        "net": -97.08609,
+        "pf": 0.5411,
+        "avg_r": -0.24348,
+        "fees": 60.80607,
+        "funding": 0.15492,
+        "mae": 0.893,
+        "mfe": 1.283,
+        "dd": 10.09699942047884,
+        "equity": 902.9139111514982,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "SCAN:SHOCK": 6311,
+          "SCAN:COMPRESSION": 13653,
+          "CANDIDATE:TREND": 350,
+          "ENTRY:TREND": 129,
+          "EXIT:SL": 71,
+          "TP1": 57,
+          "EXIT:LOCKED_SL": 39,
+          "EXIT:TP2": 18,
+          "BLOCK:CORRELATION": 48,
+          "BLOCK:SESSION_COOLDOWN": 24,
+          "BLOCK:PORTFOLIO_CAP": 1,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 129,
+            "wins": 58,
+            "net": -97.08609,
+            "pf": 0.5411,
+            "avg_r": -0.24348,
+            "fees": 60.80607,
+            "funding": 0.15492,
+            "mae": 0.893,
+            "mfe": 1.283
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 52,
+            "wins": 28,
+            "net": -8.65413,
+            "pf": 0.8853,
+            "avg_r": -0.03986,
+            "fees": 24.11222,
+            "funding": 0.08201,
+            "mae": 0.879,
+            "mfe": 1.544
+          },
+          "CLUSDT": {
+            "n": 21,
+            "wins": 12,
+            "net": 3.6468,
+            "pf": 1.1552,
+            "avg_r": 0.04395,
+            "fees": 10.07616,
+            "funding": 0.06498,
+            "mae": 0.722,
+            "mfe": 1.435
+          },
+          "SOLUSDT": {
+            "n": 49,
+            "wins": 16,
+            "net": -83.22111,
+            "pf": 0.1866,
+            "avg_r": -0.53035,
+            "fees": 23.25166,
+            "funding": 0.00793,
+            "mae": 0.968,
+            "mfe": 1.012
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 2,
+            "net": -8.85765,
+            "pf": 0.1392,
+            "avg_r": -0.61028,
+            "fees": 3.36602,
+            "funding": 0.0,
+            "mae": 0.975,
+            "mfe": 0.791
+          }
+        },
+        "unverified": 0
+      },
+      "dev3_stress": {
+        "n": 70,
+        "wins": 28,
+        "net": -92.02384,
+        "pf": 0.4202,
+        "avg_r": -0.34113,
+        "fees": 48.47195,
+        "funding": -0.04316,
+        "mae": 0.939,
+        "mfe": 1.234,
+        "dd": 9.519871845883896,
+        "equity": 907.9761570101306,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "SCAN:SHOCK": 6311,
+          "SCAN:COMPRESSION": 13653,
+          "CANDIDATE:TREND": 350,
+          "BLOCK:QUOTE_OR_NET_RR": 133,
+          "ENTRY:TREND": 70,
+          "TP1": 28,
+          "EXIT:LOCKED_SL": 20,
+          "EXIT:SL": 42,
+          "BLOCK:SESSION_COOLDOWN": 22,
+          "BLOCK:CORRELATION": 25,
+          "EXIT:TP2": 8
+        },
+        "module": {
+          "TREND": {
+            "n": 70,
+            "wins": 28,
+            "net": -92.02384,
+            "pf": 0.4202,
+            "avg_r": -0.34113,
+            "fees": 48.47195,
+            "funding": -0.04316,
+            "mae": 0.939,
+            "mfe": 1.234
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 28,
+            "wins": 17,
+            "net": -1.33089,
+            "pf": 0.9696,
+            "avg_r": 0.00778,
+            "fees": 18.7697,
+            "funding": 0.03597,
+            "mae": 0.801,
+            "mfe": 1.669
+          },
+          "CLUSDT": {
+            "n": 6,
+            "wins": 3,
+            "net": -3.72643,
+            "pf": 0.6198,
+            "avg_r": -0.19523,
+            "fees": 4.31878,
+            "funding": -0.04241,
+            "mae": 0.817,
+            "mfe": 1.267
+          },
+          "SOLUSDT": {
+            "n": 35,
+            "wins": 8,
+            "net": -84.3401,
+            "pf": 0.1777,
+            "avg_r": -0.62644,
+            "fees": 24.66186,
+            "funding": -0.03672,
+            "mae": 1.062,
+            "mfe": 0.914
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -2.62643,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 0.72161,
+            "funding": 0.0,
+            "mae": 1.198,
+            "mfe": 0.085
+          }
+        },
+        "unverified": 0
+      }
+    },
+    "range_only": {
+      "dev1": {
+        "n": 23,
+        "wins": 14,
+        "net": -0.2716,
+        "pf": 0.987,
+        "avg_r": 0.00819,
+        "fees": 11.04291,
+        "funding": -0.34282,
+        "mae": 0.752,
+        "mfe": 1.532,
+        "dd": 1.6107852894866461,
+        "equity": 999.728397107589,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "SCAN:RANGE": 4738,
+          "CANDIDATE:RANGE": 36,
+          "ENTRY:RANGE": 23,
+          "EXIT:SL": 9,
+          "BLOCK:SESSION_COOLDOWN": 6,
+          "TP1": 14,
+          "EXIT:LOCKED_SL": 9,
+          "BLOCK:CORRELATION": 2,
+          "EXIT:TP2": 5
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 23,
+            "wins": 14,
+            "net": -0.2716,
+            "pf": 0.987,
+            "avg_r": 0.00819,
+            "fees": 11.04291,
+            "funding": -0.34282,
+            "mae": 0.752,
+            "mfe": 1.532
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 2,
+            "net": -1.13606,
+            "pf": 0.5376,
+            "avg_r": -0.13609,
+            "fees": 1.43964,
+            "funding": -0.05994,
+            "mae": 0.501,
+            "mfe": 1.371
+          },
+          "CLUSDT": {
+            "n": 6,
+            "wins": 2,
+            "net": -5.51688,
+            "pf": 0.354,
+            "avg_r": -0.42214,
+            "fees": 2.88093,
+            "funding": -0.16262,
+            "mae": 1.039,
+            "mfe": 1.026
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 10,
+            "net": 6.38134,
+            "pf": 1.6467,
+            "avg_r": 0.22353,
+            "fees": 6.72234,
+            "funding": -0.12026,
+            "mae": 0.684,
+            "mfe": 1.783
+          }
+        },
+        "unverified": 0
+      },
+      "dev1_stress": {
+        "n": 7,
+        "wins": 2,
+        "net": -7.36184,
+        "pf": 0.4685,
+        "avg_r": -0.46503,
+        "fees": 5.04579,
+        "funding": -0.06029,
+        "mae": 1.081,
+        "mfe": 0.941,
+        "dd": 1.5609575342228819,
+        "equity": 992.6381607914153,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "SCAN:RANGE": 4738,
+          "CANDIDATE:RANGE": 36,
+          "ENTRY:RANGE": 7,
+          "EXIT:SL": 5,
+          "BLOCK:SESSION_COOLDOWN": 4,
+          "TP1": 2,
+          "EXIT:LOCKED_SL": 1,
+          "BLOCK:QUOTE_OR_NET_RR": 21,
+          "BLOCK:CORRELATION": 2,
+          "EXIT:TP2": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 7,
+            "wins": 2,
+            "net": -7.36184,
+            "pf": 0.4685,
+            "avg_r": -0.46503,
+            "fees": 5.04579,
+            "funding": -0.06029,
+            "mae": 1.081,
+            "mfe": 0.941
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -2.73742,
+            "pf": 0.0,
+            "avg_r": -1.01484,
+            "fees": 0.72167,
+            "funding": -0.04004,
+            "mae": 1.174,
+            "mfe": 0.13
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -2.47438,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 0.71853,
+            "funding": 0.0,
+            "mae": 1.38,
+            "mfe": 0.307
+          },
+          "SOLUSDT": {
+            "n": 5,
+            "wins": 2,
+            "net": -2.15004,
+            "pf": 0.7511,
+            "avg_r": -0.24807,
+            "fees": 3.6056,
+            "funding": -0.02026,
+            "mae": 1.002,
+            "mfe": 1.23
+          }
+        },
+        "unverified": 0
+      },
+      "dev2": {
+        "n": 32,
+        "wins": 13,
+        "net": -31.69066,
+        "pf": 0.3218,
+        "avg_r": -0.36332,
+        "fees": 15.34176,
+        "funding": -0.93648,
+        "mae": 0.982,
+        "mfe": 1.133,
+        "dd": 3.672342810634395,
+        "equity": 968.3093382902084,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "SCAN:SHOCK": 5631,
+          "SCAN:COMPRESSION": 13534,
+          "SCAN:RANGE": 4799,
+          "CANDIDATE:RANGE": 47,
+          "ENTRY:RANGE": 32,
+          "TP1": 12,
+          "EXIT:TP2": 4,
+          "EXIT:LOCKED_SL": 8,
+          "EXIT:SL": 19,
+          "BLOCK:SESSION_COOLDOWN": 8,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 32,
+            "wins": 13,
+            "net": -31.69066,
+            "pf": 0.3218,
+            "avg_r": -0.36332,
+            "fees": 15.34176,
+            "funding": -0.93648,
+            "mae": 0.982,
+            "mfe": 1.133
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 8,
+            "wins": 3,
+            "net": -5.69237,
+            "pf": 0.4606,
+            "avg_r": -0.30201,
+            "fees": 3.84419,
+            "funding": -0.08002,
+            "mae": 0.963,
+            "mfe": 1.448
+          },
+          "CLUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": -1.33203,
+            "pf": 0.791,
+            "avg_r": -0.04764,
+            "fees": 3.35954,
+            "funding": -0.69933,
+            "mae": 0.914,
+            "mfe": 1.551
+          },
+          "SOLUSDT": {
+            "n": 16,
+            "wins": 5,
+            "net": -25.37389,
+            "pf": 0.1485,
+            "avg_r": -0.57242,
+            "fees": 7.65887,
+            "funding": -0.0202,
+            "mae": 1.042,
+            "mfe": 0.783
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 1,
+            "net": 0.70763,
+            "pf": null,
+            "avg_r": 0.2822,
+            "fees": 0.47916,
+            "funding": -0.13693,
+            "mae": 0.636,
+            "mfe": 1.284
+          }
+        },
+        "unverified": 0
+      },
+      "dev2_stress": {
+        "n": 15,
+        "wins": 2,
+        "net": -34.11567,
+        "pf": 0.0638,
+        "avg_r": -0.7526,
+        "fees": 10.73924,
+        "funding": -0.0202,
+        "mae": 1.142,
+        "mfe": 0.628,
+        "dd": 3.4725568693714877,
+        "equity": 965.8843262464136,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "SCAN:SHOCK": 5631,
+          "SCAN:COMPRESSION": 13534,
+          "SCAN:RANGE": 4799,
+          "CANDIDATE:RANGE": 47,
+          "BLOCK:QUOTE_OR_NET_RR": 22,
+          "ENTRY:RANGE": 15,
+          "EXIT:SL": 12,
+          "BLOCK:SESSION_COOLDOWN": 5,
+          "TP1": 2,
+          "EXIT:LOCKED_SL": 2,
+          "EXIT:END_MARK": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 15,
+            "wins": 2,
+            "net": -34.11567,
+            "pf": 0.0638,
+            "avg_r": -0.7526,
+            "fees": 10.73924,
+            "funding": -0.0202,
+            "mae": 1.142,
+            "mfe": 0.628
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -3.00798,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 0.72195,
+            "funding": 0.0,
+            "mae": 1.242,
+            "mfe": 0.561
+          },
+          "CLUSDT": {
+            "n": 2,
+            "wins": 0,
+            "net": -5.20739,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 1.44317,
+            "funding": 0.0,
+            "mae": 1.434,
+            "mfe": 0.199
+          },
+          "SOLUSDT": {
+            "n": 12,
+            "wins": 2,
+            "net": -25.9003,
+            "pf": 0.0824,
+            "avg_r": -0.69076,
+            "fees": 8.57412,
+            "funding": -0.0202,
+            "mae": 1.085,
+            "mfe": 0.706
+          }
+        },
+        "unverified": 0
+      },
+      "dev3": {
+        "n": 32,
+        "wins": 15,
+        "net": -20.14077,
+        "pf": 0.5086,
+        "avg_r": -0.23662,
+        "fees": 15.35219,
+        "funding": 0.18055,
+        "mae": 0.939,
+        "mfe": 1.343,
+        "dd": 2.704267060676432,
+        "equity": 979.8592254944774,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "CANDIDATE:RANGE": 48,
+          "ENTRY:RANGE": 32,
+          "TP1": 15,
+          "EXIT:TP2": 4,
+          "SCAN:SHOCK": 6311,
+          "EXIT:SL": 17,
+          "SCAN:COMPRESSION": 13653,
+          "EXIT:LOCKED_SL": 11,
+          "BLOCK:CORRELATION": 3,
+          "BLOCK:SESSION_COOLDOWN": 4
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 32,
+            "wins": 15,
+            "net": -20.14077,
+            "pf": 0.5086,
+            "avg_r": -0.23662,
+            "fees": 15.35219,
+            "funding": 0.18055,
+            "mae": 0.939,
+            "mfe": 1.343
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": -1.05945,
+            "pf": 0.8754,
+            "avg_r": 0.03422,
+            "fees": 3.35595,
+            "funding": 0.02837,
+            "mae": 0.669,
+            "mfe": 1.407
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 4,
+            "net": -3.97611,
+            "pf": 0.5264,
+            "avg_r": -0.2158,
+            "fees": 3.84233,
+            "funding": 0.13976,
+            "mae": 0.879,
+            "mfe": 1.391
+          },
+          "SOLUSDT": {
+            "n": 16,
+            "wins": 7,
+            "net": -13.3776,
+            "pf": 0.4016,
+            "avg_r": -0.31782,
+            "fees": 7.67461,
+            "funding": 0.01242,
+            "mae": 1.075,
+            "mfe": 1.375
+          },
+          "XAUUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -1.72761,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 0.4793,
+            "funding": 0.0,
+            "mae": 1.13,
+            "mfe": 0.0
+          }
+        },
+        "unverified": 0
+      },
+      "dev3_stress": {
+        "n": 13,
+        "wins": 6,
+        "net": -16.87521,
+        "pf": 0.2602,
+        "avg_r": -0.37439,
+        "fees": 9.35385,
+        "funding": 0.15498,
+        "mae": 0.984,
+        "mfe": 1.196,
+        "dd": 2.038655357960412,
+        "equity": 983.1247897781569,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "CANDIDATE:RANGE": 48,
+          "BLOCK:QUOTE_OR_NET_RR": 27,
+          "SCAN:SHOCK": 6311,
+          "SCAN:COMPRESSION": 13653,
+          "ENTRY:RANGE": 13,
+          "TP1": 6,
+          "EXIT:LOCKED_SL": 6,
+          "EXIT:SL": 7,
+          "BLOCK:CORRELATION": 1,
+          "BLOCK:SESSION_COOLDOWN": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 13,
+            "wins": 6,
+            "net": -16.87521,
+            "pf": 0.2602,
+            "avg_r": -0.37439,
+            "fees": 9.35385,
+            "funding": 0.15498,
+            "mae": 0.984,
+            "mfe": 1.196
+          },
+          "COMPRESSION": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 1,
+            "net": -5.24322,
+            "pf": 0.1268,
+            "avg_r": -0.57851,
+            "fees": 2.15809,
+            "funding": 0.00281,
+            "mae": 0.777,
+            "mfe": 0.481
+          },
+          "CLUSDT": {
+            "n": 2,
+            "wins": 1,
+            "net": -1.88386,
+            "pf": 0.3329,
+            "avg_r": -0.34913,
+            "fees": 1.43969,
+            "funding": 0.13976,
+            "mae": 0.797,
+            "mfe": 1.759
+          },
+          "SOLUSDT": {
+            "n": 8,
+            "wins": 4,
+            "net": -9.74814,
+            "pf": 0.3027,
+            "avg_r": -0.30416,
+            "fees": 5.75607,
+            "funding": 0.01242,
+            "mae": 1.108,
+            "mfe": 1.324
+          }
+        },
+        "unverified": 0
+      }
+    },
+    "compression_only": {
+      "dev1": {
+        "n": 27,
+        "wins": 9,
+        "net": -39.61582,
+        "pf": 0.1395,
+        "avg_r": -0.5645,
+        "fees": 12.9633,
+        "funding": -1.11839,
+        "mae": 1.012,
+        "mfe": 1.033,
+        "dd": 4.026033624101322,
+        "equity": 960.3841842816444,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "SCAN:RANGE": 4738,
+          "CANDIDATE:COMPRESSION": 47,
+          "ENTRY:COMPRESSION": 27,
+          "EXIT:SL": 18,
+          "BLOCK:SESSION_COOLDOWN": 3,
+          "TP1": 9,
+          "EXIT:LOCKED_SL": 9
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 27,
+            "wins": 9,
+            "net": -39.61582,
+            "pf": 0.1395,
+            "avg_r": -0.5645,
+            "fees": 12.9633,
+            "funding": -1.11839,
+            "mae": 1.012,
+            "mfe": 1.033
+          }
+        },
+        "symbols": {
+          "CLUSDT": {
+            "n": 9,
+            "wins": 1,
+            "net": -21.32857,
+            "pf": 0.04,
+            "avg_r": -0.86821,
+            "fees": 4.32148,
+            "funding": -0.48728,
+            "mae": 1.263,
+            "mfe": 0.871
+          },
+          "SOLUSDT": {
+            "n": 16,
+            "wins": 7,
+            "net": -17.00667,
+            "pf": 0.234,
+            "avg_r": -0.41093,
+            "fees": 7.68032,
+            "funding": -0.08012,
+            "mae": 0.86,
+            "mfe": 1.077
+          },
+          "XAUUSDT": {
+            "n": 2,
+            "wins": 1,
+            "net": -1.28057,
+            "pf": 0.2086,
+            "avg_r": -0.42635,
+            "fees": 0.9615,
+            "funding": -0.55099,
+            "mae": 1.098,
+            "mfe": 1.406
+          }
+        },
+        "unverified": 0
+      },
+      "dev1_stress": {
+        "n": 8,
+        "wins": 2,
+        "net": -18.66903,
+        "pf": 0.057,
+        "avg_r": -0.703,
+        "fees": 5.75456,
+        "funding": -0.20283,
+        "mae": 1.081,
+        "mfe": 0.701,
+        "dd": 1.9043589815031685,
+        "equity": 981.3309709745,
+        "counts": {
+          "SCAN:COMPRESSION": 15807,
+          "SCAN:TRANSITION": 23831,
+          "SCAN:TREND": 20496,
+          "SCAN:SHOCK": 5400,
+          "SCAN:RANGE": 4738,
+          "CANDIDATE:COMPRESSION": 47,
+          "BLOCK:QUOTE_OR_NET_RR": 32,
+          "ENTRY:COMPRESSION": 8,
+          "TP1": 2,
+          "EXIT:LOCKED_SL": 2,
+          "EXIT:SL": 6
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 8,
+            "wins": 2,
+            "net": -18.66903,
+            "pf": 0.057,
+            "avg_r": -0.703,
+            "fees": 5.75456,
+            "funding": -0.20283,
+            "mae": 1.081,
+            "mfe": 0.701
+          }
+        },
+        "symbols": {
+          "CLUSDT": {
+            "n": 3,
+            "wins": 1,
+            "net": -6.73878,
+            "pf": 0.0999,
+            "avg_r": -0.59183,
+            "fees": 2.15635,
+            "funding": -0.16275,
+            "mae": 1.207,
+            "mfe": 0.836
+          },
+          "SOLUSDT": {
+            "n": 5,
+            "wins": 1,
+            "net": -11.93024,
+            "pf": 0.031,
+            "avg_r": -0.7697,
+            "fees": 3.59821,
+            "funding": -0.04007,
+            "mae": 1.005,
+            "mfe": 0.619
+          }
+        },
+        "unverified": 0
+      },
+      "dev2": {
+        "n": 16,
+        "wins": 7,
+        "net": -18.63871,
+        "pf": 0.2369,
+        "avg_r": -0.40337,
+        "fees": 7.6845,
+        "funding": -0.18271,
+        "mae": 0.864,
+        "mfe": 1.05,
+        "dd": 1.8638709679475367,
+        "equity": 981.3612903205246,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "SCAN:SHOCK": 5631,
+          "SCAN:COMPRESSION": 13534,
+          "SCAN:RANGE": 4799,
+          "CANDIDATE:COMPRESSION": 18,
+          "ENTRY:COMPRESSION": 16,
+          "EXIT:SL": 9,
+          "TP1": 7,
+          "EXIT:LOCKED_SL": 7,
+          "BLOCK:SESSION_COOLDOWN": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 16,
+            "wins": 7,
+            "net": -18.63871,
+            "pf": 0.2369,
+            "avg_r": -0.40337,
+            "fees": 7.6845,
+            "funding": -0.18271,
+            "mae": 0.864,
+            "mfe": 1.05
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 3,
+            "wins": 2,
+            "net": -0.30091,
+            "pf": 0.8446,
+            "avg_r": -0.07893,
+            "fees": 1.43879,
+            "funding": -0.04003,
+            "mae": 0.678,
+            "mfe": 1.154
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 3,
+            "net": 0.27418,
+            "pf": 1.1161,
+            "avg_r": 0.0151,
+            "fees": 1.91625,
+            "funding": -0.14267,
+            "mae": 0.441,
+            "mfe": 1.74
+          },
+          "SOLUSDT": {
+            "n": 9,
+            "wins": 2,
+            "net": -18.61197,
+            "pf": 0.0753,
+            "avg_r": -0.6975,
+            "fees": 4.32946,
+            "funding": 0.0,
+            "mae": 1.114,
+            "mfe": 0.71
+          }
+        },
+        "unverified": 0
+      },
+      "dev2_stress": {
+        "n": 3,
+        "wins": 2,
+        "net": -2.42807,
+        "pf": 0.5144,
+        "avg_r": -0.08627,
+        "fees": 2.14832,
+        "funding": -0.14267,
+        "mae": 0.577,
+        "mfe": 1.265,
+        "dd": 0.6835226047687483,
+        "equity": 997.5719322757017,
+        "counts": {
+          "SCAN:TREND": 19536,
+          "SCAN:TRANSITION": 26772,
+          "SCAN:SHOCK": 5631,
+          "SCAN:COMPRESSION": 13534,
+          "SCAN:RANGE": 4799,
+          "CANDIDATE:COMPRESSION": 18,
+          "BLOCK:QUOTE_OR_NET_RR": 14,
+          "ENTRY:COMPRESSION": 3,
+          "TP1": 2,
+          "EXIT:LOCKED_SL": 2,
+          "EXIT:SL": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 3,
+            "wins": 2,
+            "net": -2.42807,
+            "pf": 0.5144,
+            "avg_r": -0.08627,
+            "fees": 2.14832,
+            "funding": -0.14267,
+            "mae": 0.577,
+            "mfe": 1.265
+          }
+        },
+        "symbols": {
+          "CLUSDT": {
+            "n": 1,
+            "wins": 1,
+            "net": 1.31508,
+            "pf": null,
+            "avg_r": 0.3631,
+            "fees": 0.71793,
+            "funding": -0.14267,
+            "mae": 0.422,
+            "mfe": 1.735
+          },
+          "SOLUSDT": {
+            "n": 2,
+            "wins": 1,
+            "net": -3.74315,
+            "pf": 0.2514,
+            "avg_r": -0.31096,
+            "fees": 1.43039,
+            "funding": 0.0,
+            "mae": 0.655,
+            "mfe": 1.03
+          }
+        },
+        "unverified": 0
+      },
+      "dev3": {
+        "n": 34,
+        "wins": 12,
+        "net": -35.25807,
+        "pf": 0.4061,
+        "avg_r": -0.4003,
+        "fees": 16.31356,
+        "funding": 0.07331,
+        "mae": 0.979,
+        "mfe": 1.067,
+        "dd": 3.858568503730346,
+        "equity": 964.7419322740521,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "SCAN:SHOCK": 6311,
+          "SCAN:COMPRESSION": 13653,
+          "CANDIDATE:COMPRESSION": 59,
+          "ENTRY:COMPRESSION": 34,
+          "EXIT:SL": 22,
+          "TP1": 12,
+          "EXIT:LOCKED_SL": 8,
+          "BLOCK:SESSION_COOLDOWN": 2,
+          "BLOCK:CORRELATION": 2,
+          "EXIT:TP2": 4
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 34,
+            "wins": 12,
+            "net": -35.25807,
+            "pf": 0.4061,
+            "avg_r": -0.4003,
+            "fees": 16.31356,
+            "funding": 0.07331,
+            "mae": 0.979,
+            "mfe": 1.067
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 13,
+            "wins": 2,
+            "net": -25.14218,
+            "pf": 0.1493,
+            "avg_r": -0.70935,
+            "fees": 6.24941,
+            "funding": -0.01158,
+            "mae": 1.198,
+            "mfe": 0.825
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 0,
+            "net": -8.28216,
+            "pf": 0.0,
+            "avg_r": -0.98988,
+            "fees": 1.43961,
+            "funding": 0.07034,
+            "mae": 1.416,
+            "mfe": 0.278
+          },
+          "SOLUSDT": {
+            "n": 18,
+            "wins": 10,
+            "net": -1.83373,
+            "pf": 0.9148,
+            "avg_r": -0.07883,
+            "fees": 8.62454,
+            "funding": 0.01456,
+            "mae": 0.748,
+            "mfe": 1.373
+          }
+        },
+        "unverified": 0
+      },
+      "dev3_stress": {
+        "n": 18,
+        "wins": 4,
+        "net": -32.46505,
+        "pf": 0.2843,
+        "avg_r": -0.59793,
+        "fees": 12.92197,
+        "funding": 0.00019,
+        "mae": 0.983,
+        "mfe": 0.863,
+        "dd": 3.246504996456804,
+        "equity": 967.534950035432,
+        "counts": {
+          "SCAN:RANGE": 6260,
+          "SCAN:TREND": 24609,
+          "SCAN:TRANSITION": 25631,
+          "SCAN:SHOCK": 6311,
+          "SCAN:COMPRESSION": 13653,
+          "CANDIDATE:COMPRESSION": 59,
+          "BLOCK:QUOTE_OR_NET_RR": 23,
+          "ENTRY:COMPRESSION": 18,
+          "EXIT:SL": 14,
+          "TP1": 4,
+          "EXIT:LOCKED_SL": 2,
+          "EXIT:TP2": 2,
+          "BLOCK:SESSION_COOLDOWN": 1,
+          "BLOCK:CORRELATION": 1
+        },
+        "module": {
+          "TREND": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "RANGE": {
+            "n": 0,
+            "wins": 0,
+            "net": 0,
+            "pf": null,
+            "avg_r": 0.0,
+            "fees": 0,
+            "funding": 0,
+            "mae": 0.0,
+            "mfe": 0.0
+          },
+          "COMPRESSION": {
+            "n": 18,
+            "wins": 4,
+            "net": -32.46505,
+            "pf": 0.2843,
+            "avg_r": -0.59793,
+            "fees": 12.92197,
+            "funding": 0.00019,
+            "mae": 0.983,
+            "mfe": 0.863
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 1,
+            "net": -18.50272,
+            "pf": 0.0663,
+            "avg_r": -0.80271,
+            "fees": 5.05188,
+            "funding": -0.01158,
+            "mae": 1.123,
+            "mfe": 0.773
+          },
+          "CLUSDT": {
+            "n": 2,
+            "wins": 0,
+            "net": -6.26636,
+            "pf": 0.0,
+            "avg_r": -1.0,
+            "fees": 1.44129,
+            "funding": 0.0,
+            "mae": 1.071,
+            "mfe": 0.073
+          },
+          "SOLUSDT": {
+            "n": 9,
+            "wins": 3,
+            "net": -7.69597,
+            "pf": 0.6008,
+            "avg_r": -0.34932,
+            "fees": 6.42881,
+            "funding": 0.01177,
+            "mae": 0.854,
+            "mfe": 1.109
+          }
+        },
+        "unverified": 0
+      }
+    }
+  },
+  "method": "5M closed decisions; next M5 open; adverse-first OHLC; actual available Bitget funding, otherwise adverse rate estimate; 0.06% fee and .01% slip per side; stress 1.5x; $1k independently each window; no historical news calendar; no live orders",
+  "selected": "selective",
+  "dev_qualified": false,
+  "holdout": {
+    "reserve1": {
+      "n": 37,
+      "wins": 17,
+      "net": -10.9665,
+      "pf": 0.8009,
+      "avg_r": -0.17452,
+      "fees": 17.61144,
+      "funding": -1.49927,
+      "mae": 0.99,
+      "mfe": 1.368,
+      "dd": 2.6726257981642285,
+      "equity": 989.0334996840481,
+      "counts": {
+        "SCAN:TRANSITION": 22712,
+        "SCAN:TREND": 12743,
+        "SCAN:SHOCK": 4634,
+        "CANDIDATE:TREND": 61,
+        "ENTRY:TREND": 33,
+        "TP1": 17,
+        "EXIT:LOCKED_SL": 10,
+        "BLOCK:SESSION_COOLDOWN": 5,
+        "SCAN:COMPRESSION": 7526,
+        "SCAN:RANGE": 1921,
+        "EXIT:SL": 20,
+        "EXIT:TP2": 7,
+        "CANDIDATE:RANGE": 5,
+        "ENTRY:RANGE": 4
+      },
+      "module": {
+        "TREND": {
+          "n": 33,
+          "wins": 16,
+          "net": -5.77692,
+          "pf": 0.882,
+          "avg_r": -0.11343,
+          "fees": 15.69311,
+          "funding": -1.33641,
+          "mae": 0.957,
+          "mfe": 1.395
+        },
+        "RANGE": {
+          "n": 4,
+          "wins": 1,
+          "net": -5.18958,
+          "pf": 0.1499,
+          "avg_r": -0.67852,
+          "fees": 1.91833,
+          "funding": -0.16286,
+          "mae": 1.259,
+          "mfe": 1.144
+        },
+        "COMPRESSION": {
+          "n": 0,
+          "wins": 0,
+          "net": 0,
+          "pf": null,
+          "avg_r": 0.0,
+          "fees": 0,
+          "funding": 0,
+          "mae": 0.0,
+          "mfe": 0.0
+        }
+      },
+      "symbols": {
+        "BTCUSDT": {
+          "n": 5,
+          "wins": 0,
+          "net": -12.43429,
+          "pf": 0.0,
+          "avg_r": -1.0,
+          "fees": 2.39422,
+          "funding": 0.0,
+          "mae": 1.407,
+          "mfe": 0.467
+        },
+        "CLUSDT": {
+          "n": 22,
+          "wins": 13,
+          "net": 10.07772,
+          "pf": 1.3717,
+          "avg_r": 0.0934,
+          "fees": 10.41945,
+          "funding": -1.41923,
+          "mae": 0.78,
+          "mfe": 1.6
+        },
+        "SOLUSDT": {
+          "n": 10,
+          "wins": 4,
+          "net": -8.60993,
+          "pf": 0.4457,
+          "avg_r": -0.3512,
+          "fees": 4.79777,
+          "funding": -0.08004,
+          "mae": 1.243,
+          "mfe": 1.307
+        }
+      },
+      "unverified": 0
+    },
+    "reserve1_stress": {
+      "n": 9,
+      "wins": 5,
+      "net": -0.26576,
+      "pf": 0.9848,
+      "avg_r": -0.04429,
+      "fees": 6.2172,
+      "funding": -0.87651,
+      "mae": 0.804,
+      "mfe": 1.297,
+      "dd": 1.28865962134864,
+      "equity": 999.7342449212342,
+      "counts": {
+        "SCAN:TRANSITION": 22712,
+        "SCAN:TREND": 12743,
+        "SCAN:SHOCK": 4634,
+        "CANDIDATE:TREND": 61,
+        "BLOCK:QUOTE_OR_NET_RR": 36,
+        "SCAN:COMPRESSION": 7526,
+        "SCAN:RANGE": 1921,
+        "ENTRY:TREND": 9,
+        "TP1": 5,
+        "EXIT:LOCKED_SL": 4,
+        "EXIT:TP2": 1,
+        "EXIT:SL": 4,
+        "CANDIDATE:RANGE": 5,
+        "BLOCK:SESSION_COOLDOWN": 3
+      },
+      "module": {
+        "TREND": {
+          "n": 9,
+          "wins": 5,
+          "net": -0.26576,
+          "pf": 0.9848,
+          "avg_r": -0.04429,
+          "fees": 6.2172,
+          "funding": -0.87651,
+          "mae": 0.804,
+          "mfe": 1.297
+        },
+        "RANGE": {
+          "n": 0,
+          "wins": 0,
+          "net": 0,
+          "pf": null,
+          "avg_r": 0.0,
+          "fees": 0,
+          "funding": 0,
+          "mae": 0.0,
+          "mfe": 0.0
+        },
+        "COMPRESSION": {
+          "n": 0,
+          "wins": 0,
+          "net": 0,
+          "pf": null,
+          "avg_r": 0.0,
+          "fees": 0,
+          "funding": 0,
+          "mae": 0.0,
+          "mfe": 0.0
+        }
+      },
+      "symbols": {
+        "CLUSDT": {
+          "n": 7,
+          "wins": 4,
+          "net": 2.3274,
+          "pf": 1.1787,
+          "avg_r": 0.01192,
+          "fees": 4.77799,
+          "funding": -0.83655,
+          "mae": 0.75,
+          "mfe": 1.323
+        },
+        "SOLUSDT": {
+          "n": 2,
+          "wins": 1,
+          "net": -2.59316,
+          "pf": 0.4148,
+          "avg_r": -0.24104,
+          "fees": 1.43921,
+          "funding": -0.03996,
+          "mae": 0.993,
+          "mfe": 1.205
+        }
+      },
+      "unverified": 0
+    },
+    "reserve2": {
+      "n": 39,
+      "wins": 17,
+      "net": -8.82729,
+      "pf": 0.8685,
+      "avg_r": -0.13688,
+      "fees": 18.50295,
+      "funding": -0.68596,
+      "mae": 0.94,
+      "mfe": 1.347,
+      "dd": 2.0966858891959577,
+      "equity": 991.1727090118002,
+      "counts": {
+        "SCAN:RANGE": 1991,
+        "SCAN:TREND": 13995,
+        "SCAN:COMPRESSION": 6035,
+        "SCAN:TRANSITION": 23007,
+        "SCAN:SHOCK": 3356,
+        "CANDIDATE:TREND": 83,
+        "ENTRY:TREND": 34,
+        "TP1": 17,
+        "EXIT:TP2": 10,
+        "CANDIDATE:RANGE": 2,
+        "ENTRY:RANGE": 2,
+        "EXIT:SL": 22,
+        "CANDIDATE:COMPRESSION": 7,
+        "ENTRY:COMPRESSION": 3,
+        "EXIT:LOCKED_SL": 7,
+        "BLOCK:CORRELATION": 13,
+        "BLOCK:SESSION_COOLDOWN": 4
+      },
+      "module": {
+        "TREND": {
+          "n": 34,
+          "wins": 17,
+          "net": 5.91286,
+          "pf": 1.1128,
+          "avg_r": -0.00995,
+          "fees": 16.09754,
+          "funding": -0.68596,
+          "mae": 0.911,
+          "mfe": 1.477
+        },
+        "RANGE": {
+          "n": 2,
+          "wins": 0,
+          "net": -5.22122,
+          "pf": 0.0,
+          "avg_r": -1.0,
+          "fees": 0.96071,
+          "funding": 0.0,
+          "mae": 1.076,
+          "mfe": 0.435
+        },
+        "COMPRESSION": {
+          "n": 3,
+          "wins": 0,
+          "net": -9.51893,
+          "pf": 0.0,
+          "avg_r": -1.0,
+          "fees": 1.4447,
+          "funding": 0.0,
+          "mae": 1.18,
+          "mfe": 0.473
+        }
+      },
+      "symbols": {
+        "BTCUSDT": {
+          "n": 10,
+          "wins": 4,
+          "net": -4.65019,
+          "pf": 0.7046,
+          "avg_r": -0.3228,
+          "fees": 4.72764,
+          "funding": 0.0,
+          "mae": 1.192,
+          "mfe": 1.034
+        },
+        "CLUSDT": {
+          "n": 11,
+          "wins": 6,
+          "net": 1.51324,
+          "pf": 1.1305,
+          "avg_r": -0.01365,
+          "fees": 5.27676,
+          "funding": -0.6465,
+          "mae": 0.764,
+          "mfe": 1.49
+        },
+        "SOLUSDT": {
+          "n": 18,
+          "wins": 7,
+          "net": -5.69034,
+          "pf": 0.8571,
+          "avg_r": -0.10889,
+          "fees": 8.49855,
+          "funding": -0.03946,
+          "mae": 0.909,
+          "mfe": 1.433
+        }
+      },
+      "unverified": 0
+    },
+    "reserve2_stress": {
+      "n": 13,
+      "wins": 6,
+      "net": -2.51404,
+      "pf": 0.9171,
+      "avg_r": -0.05137,
+      "fees": 8.90648,
+      "funding": -0.01966,
+      "mae": 1.015,
+      "mfe": 1.477,
+      "dd": 2.061609382015161,
+      "equity": 997.4859581533789,
+      "counts": {
+        "SCAN:RANGE": 1991,
+        "SCAN:TREND": 13995,
+        "SCAN:COMPRESSION": 6035,
+        "SCAN:TRANSITION": 23007,
+        "SCAN:SHOCK": 3356,
+        "CANDIDATE:TREND": 83,
+        "BLOCK:QUOTE_OR_NET_RR": 46,
+        "CANDIDATE:RANGE": 2,
+        "ENTRY:RANGE": 1,
+        "EXIT:SL": 7,
+        "CANDIDATE:COMPRESSION": 7,
+        "ENTRY:TREND": 12,
+        "BLOCK:CORRELATION": 13,
+        "TP1": 6,
+        "EXIT:TP2": 4,
+        "BLOCK:SESSION_COOLDOWN": 4,
+        "EXIT:LOCKED_SL": 2
+      },
+      "module": {
+        "TREND": {
+          "n": 12,
+          "wins": 6,
+          "net": 0.97369,
+          "pf": 1.0363,
+          "avg_r": 0.02768,
+          "fees": 8.1841,
+          "funding": -0.01966,
+          "mae": 1.006,
+          "mfe": 1.53
+        },
+        "RANGE": {
+          "n": 1,
+          "wins": 0,
+          "net": -3.48773,
+          "pf": 0.0,
+          "avg_r": -1.0,
+          "fees": 0.72238,
+          "funding": 0.0,
+          "mae": 1.123,
+          "mfe": 0.843
+        },
+        "COMPRESSION": {
+          "n": 0,
+          "wins": 0,
+          "net": 0,
+          "pf": null,
+          "avg_r": 0.0,
+          "fees": 0,
+          "funding": 0,
+          "mae": 0.0,
+          "mfe": 0.0
+        }
+      },
+      "symbols": {
+        "BTCUSDT": {
+          "n": 4,
+          "wins": 3,
+          "net": 6.78217,
+          "pf": 3.6325,
+          "avg_r": 0.27745,
+          "fees": 2.73668,
+          "funding": 0.0,
+          "mae": 1.174,
+          "mfe": 1.529
+        },
+        "SOLUSDT": {
+          "n": 9,
+          "wins": 3,
+          "net": -9.29621,
+          "pf": 0.665,
+          "avg_r": -0.19752,
+          "fees": 6.1698,
+          "funding": -0.01966,
+          "mae": 0.944,
+          "mfe": 1.454
+        }
+      },
+      "unverified": 0
+    }
+  },
+  "qualified": false,
+  "funding": {
+    "BTCUSDT": {
+      "n": 270,
+      "first": 1790438400,
+      "last": 1798185600,
+      "modeled_adverse": [
+        0.0001,
+        28800
+      ],
+      "sha256": "3258658b25a34d1851867d90a53e6bb3ef2cabf3c88a93f7c42ae463030f7f8c"
+    },
+    "SOLUSDT": {
+      "n": 270,
+      "first": 1790438400,
+      "last": 1798185600,
+      "modeled_adverse": [
+        0.0001,
+        28800
+      ],
+      "sha256": "2cf05696d92701b83c5c4e80f739dac4d6c8796eb029263c0c59274891a57f0a"
+    },
+    "XAUUSDT": {
+      "n": 540,
+      "first": 1790424000,
+      "last": 1798185600,
+      "modeled_adverse": [
+        0.0001711,
+        14400
+      ],
+      "sha256": "35d0d6491c92600e707e3e4e732455e6327e5bada60eabd147fb2377b15d417b"
+    },
+    "CLUSDT": {
+      "n": 540,
+      "first": 1790424000,
+      "last": 1798185600,
+      "modeled_adverse": [
+        0.000406,
+        14400
+      ],
+      "sha256": "fffbc4e671a8109ee3b425f3e466fc165e057f65607005b12d4fecd4d601853b"
+    }
+  },
+  "deployment_policy": "Selective locked in development, failed qualification; shadow research only. V9.2 remains sole order execution."
+}
