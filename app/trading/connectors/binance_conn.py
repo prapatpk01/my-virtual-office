@@ -65,7 +65,7 @@ class BinanceConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     async def fetch_ohlcv(self, symbol: str, timeframe: str = "1h",
-                          limit: int = 200) -> list[OHLCV]:
+                          limit: int = 200, since: int | None = None) -> list[OHLCV]:
         """Fetch candles with bounded retry/backoff for transient OKX errors.
 
         A temporary RequestTimeout must not abort the symbol scan or flood
@@ -84,7 +84,7 @@ class BinanceConnector(BaseConnector):
 
         for attempt in range(1, max_attempts + 1):
             try:
-                raw = await self._exchange.fetch_ohlcv(symbol, tf, limit=limit)
+                raw = await self._exchange.fetch_ohlcv(symbol, tf, since=since, limit=limit)
                 return [OHLCV(ts, o, h, l, c, v) for ts, o, h, l, c, v in raw]
             except retryable as exc:
                 if attempt >= max_attempts:
