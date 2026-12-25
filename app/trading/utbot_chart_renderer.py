@@ -116,6 +116,7 @@ def render_utbot_entry_chart(
             edgecolor="#374151",
             rc={
                 "font.family": "DejaVu Sans",
+                "figure.titleweight": "bold",
                 "axes.labelcolor": "#e5e7eb",
                 "xtick.color": "#9ca3af",
                 "ytick.color": "#9ca3af",

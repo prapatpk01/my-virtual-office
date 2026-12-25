@@ -447,6 +447,7 @@ def render_entry_chart(
             edgecolor="#374151",
             rc={
                 "font.family": "DejaVu Sans",
+                "figure.titleweight": "bold",
                 "font.weight": "normal",
                 "axes.titleweight": "bold",
                 "axes.labelweight": "normal",

@@ -63,7 +63,7 @@ def render_watch(candles,symbol,q,payload):
             for k in ('TL','POC','VAH','VAL'): line(k,v.get(k),'#38bdf8')
     fd,path=tempfile.mkstemp(prefix='sentinel_watch_',suffix='.png');os.close(fd)
     try:
-        kwargs=dict(type='candle',volume=True,style='nightclouds',figsize=(11,6),title=f'{symbol_short(symbol)} | 15M CLOSED | {payload["status"]}',returnfig=True)
+        kwargs=dict(type='candle',volume=True,style=mpf.make_mpf_style(base_mpf_style='nightclouds',rc={'font.family':'DejaVu Sans','figure.titleweight':'bold'}),figsize=(11,6),title=f'{symbol_short(symbol)} | 15M CLOSED | {payload["status"]}',returnfig=True)
         if levels: kwargs['hlines']=dict(hlines=levels,colors=colors,linestyle='--',linewidths=.8)
         fig,axes=mpf.plot(df,**kwargs)
         if labels: axes[0].text(.01,.98,'  |  '.join(labels),transform=axes[0].transAxes,va='top',fontsize=6,color='white',wrap=True)

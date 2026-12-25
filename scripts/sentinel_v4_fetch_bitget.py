@@ -20,7 +20,9 @@ def fetch(symbol,end,start,out,history=False):
         oldest=min(int(x[0]) for x in page)
         if oldest>=cursor:raise RuntimeError(f'{symbol}: pagination did not advance')
         rows.update({int(x[0]):x for x in page if int(x[0])+STEP<=end and int(x[0])>=start})
-        cursor=oldest-1;time.sleep(.15)
+        # Classic history-candles endTime is exclusive at a candle boundary.
+        # Subtracting 1 ms rounds to the prior interval and drops one candle/page.
+        cursor=oldest if history else oldest-1;time.sleep(.15)
     if not rows:raise RuntimeError(f'No data for {symbol}')
     values=[rows[t] for t in sorted(rows)];encoded=json.dumps(values).encode();path=out/f'v4-{symbol}-5m.json';path.write_bytes(encoded)
     return dict(symbol=symbol,rows=len(rows),start=min(rows),end=max(rows)+STEP,sha256=hashlib.sha256(encoded).hexdigest())

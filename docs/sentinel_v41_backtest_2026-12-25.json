@@ -1,0 +1,3074 @@
+{
+  "status": "RESEARCH_ONLY_NOT_QUALIFIED",
+  "source": "Bitget public 5m OHLCV + historical funding settlements",
+  "data": {
+    "BTCUSDT": {
+      "n": 24480,
+      "first": 1790833500000,
+      "last": 1798177200000,
+      "sha256": "92608b29b6d722c640156b7c46dd393ab3dad4a507017f882da1cdf5bcc907e1",
+      "gaps": 0
+    },
+    "SOLUSDT": {
+      "n": 24480,
+      "first": 1790833500000,
+      "last": 1798177200000,
+      "sha256": "11182f3a72a4884e1f919452cb9aecca5674425c755643d776192775cabfe945",
+      "gaps": 0
+    },
+    "XAUUSDT": {
+      "n": 24480,
+      "first": 1790833500000,
+      "last": 1798177200000,
+      "sha256": "ee0c91e1769e3ac72feb69f6537e2869f9438690778dfee9fccac88ef3637315",
+      "gaps": 0
+    },
+    "CLUSDT": {
+      "n": 24480,
+      "first": 1790833500000,
+      "last": 1798177200000,
+      "sha256": "f4e14288812216f82d75df4c7eadf9a2be5056240d50939e51710ba54596d526",
+      "gaps": 0
+    }
+  },
+  "funding": {
+    "BTCUSDT": {
+      "n": 270,
+      "first": 1790409600000,
+      "last": 1798156800000,
+      "median_interval": 28800000,
+      "sha256": "516930bdd2b7c8c4d58e344cb1f1607580a913819594ed740555e4456e3d29f4"
+    },
+    "SOLUSDT": {
+      "n": 270,
+      "first": 1790409600000,
+      "last": 1798156800000,
+      "median_interval": 28800000,
+      "sha256": "09de560c70b0207e915747c5954b9006eac3060fbff90aba42e295039b2510ce"
+    },
+    "XAUUSDT": {
+      "n": 540,
+      "first": 1790409600000,
+      "last": 1798171200000,
+      "median_interval": 14400000,
+      "sha256": "5428a30839253f872a98c6ce1312324e53e7937ed8a681d3915a128053cac283"
+    },
+    "CLUSDT": {
+      "n": 540,
+      "first": 1790409600000,
+      "last": 1798171200000,
+      "median_interval": 14400000,
+      "sha256": "48abc43cf7146b5ef3c45e10cf38aae7f99e21fb68257728d9f13c5a63ff529f"
+    }
+  },
+  "windows": {
+    "train": [
+      1793923200000,
+      1796083200000
+    ],
+    "validation": [
+      1796083200000,
+      1797292800000
+    ],
+    "observed_recent": [
+      1797292800000,
+      1798177500000
+    ],
+    "fresh_independent": [
+      1791676800000,
+      1793923200000
+    ]
+  },
+  "profiles": {
+    "balanced": {
+      "train": {
+        "n": 90,
+        "wins": 36,
+        "net": -76.6655,
+        "pf": 0.629,
+        "expectancy": -0.8518,
+        "net_r": -16.701,
+        "max_dd_pct": 9.406,
+        "fills": 90,
+        "setups": 156,
+        "counts": {
+          "scans": 7502,
+          "reason:WAIT_SETUP": 4372,
+          "reason:WATCH_15M_CONFIRM": 1873,
+          "reason:LIMIT_ARMED": 251,
+          "setups": 156,
+          "setup:TREND_PULLBACK": 81,
+          "fills": 90,
+          "reason:TARGET_ROOM": 276,
+          "funding_events": 95,
+          "setup:LIQUIDITY_REVERSAL": 43,
+          "closed": 90,
+          "reason:VOLATILITY_SHOCK": 399,
+          "portfolio_block": 163,
+          "duplicate_setup_block": 95,
+          "reason:NET_RR": 113,
+          "reason:SL_DISTANCE": 214,
+          "reason:STRUCTURE_INVALID": 4,
+          "setup:VOLATILITY_BREAKOUT": 32,
+          "session_block": 2,
+          "invalidated": 2,
+          "daily_block": 79
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 49,
+            "wins": 21,
+            "net": -26.9277,
+            "pf": 0.755,
+            "expectancy": -0.5495
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 18,
+            "wins": 5,
+            "net": -31.8354,
+            "pf": 0.32,
+            "expectancy": -1.7686
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 23,
+            "wins": 10,
+            "net": -17.9024,
+            "pf": 0.642,
+            "expectancy": -0.7784
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 24,
+            "wins": 8,
+            "net": -34.1062,
+            "pf": 0.531,
+            "expectancy": -1.4211
+          },
+          "XAUUSDT": {
+            "n": 16,
+            "wins": 10,
+            "net": 7.7306,
+            "pf": 1.435,
+            "expectancy": 0.4832
+          },
+          "CLUSDT": {
+            "n": 18,
+            "wins": 9,
+            "net": -2.8254,
+            "pf": 0.915,
+            "expectancy": -0.157
+          },
+          "BTCUSDT": {
+            "n": 32,
+            "wins": 9,
+            "net": -47.4645,
+            "pf": 0.428,
+            "expectancy": -1.4833
+          }
+        },
+        "funding_net": 0.433526
+      },
+      "validation": {
+        "n": 52,
+        "wins": 26,
+        "net": -0.2453,
+        "pf": 0.998,
+        "expectancy": -0.0047,
+        "net_r": -0.795,
+        "max_dd_pct": 2.507,
+        "fills": 52,
+        "setups": 76,
+        "counts": {
+          "scans": 4430,
+          "reason:WAIT_SETUP": 2613,
+          "reason:WATCH_15M_CONFIRM": 1004,
+          "reason:SL_DISTANCE": 144,
+          "reason:VOLATILITY_SHOCK": 335,
+          "reason:TARGET_ROOM": 115,
+          "reason:LIMIT_ARMED": 117,
+          "setups": 76,
+          "setup:TREND_PULLBACK": 21,
+          "fills": 52,
+          "setup:LIQUIDITY_REVERSAL": 29,
+          "portfolio_block": 81,
+          "funding_events": 41,
+          "closed": 52,
+          "reason:NET_RR": 98,
+          "duplicate_setup_block": 41,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "reason:STRUCTURE_INVALID": 4,
+          "invalidated": 2,
+          "session_block": 3
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 20,
+            "wins": 8,
+            "net": -19.6388,
+            "pf": 0.562,
+            "expectancy": -0.9819
+          },
+          "TREND_PULLBACK": {
+            "n": 12,
+            "wins": 6,
+            "net": 1.7756,
+            "pf": 1.081,
+            "expectancy": 0.148
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 17.618,
+            "pf": 1.483,
+            "expectancy": 0.8809
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 17,
+            "wins": 10,
+            "net": 14.5323,
+            "pf": 1.474,
+            "expectancy": 0.8548
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 5,
+            "net": -14.9709,
+            "pf": 0.442,
+            "expectancy": -1.1516
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 8,
+            "net": 6.193,
+            "pf": 1.207,
+            "expectancy": 0.4424
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 3,
+            "net": -5.9997,
+            "pf": 0.618,
+            "expectancy": -0.75
+          }
+        },
+        "funding_net": -0.050141
+      },
+      "stress_train": {
+        "n": 90,
+        "wins": 35,
+        "net": -103.5831,
+        "pf": 0.523,
+        "expectancy": -1.1509,
+        "net_r": -23.0,
+        "max_dd_pct": 10.945,
+        "fills": 90,
+        "setups": 156,
+        "counts": {
+          "scans": 7502,
+          "reason:WAIT_SETUP": 4372,
+          "reason:WATCH_15M_CONFIRM": 1873,
+          "reason:LIMIT_ARMED": 251,
+          "setups": 156,
+          "setup:TREND_PULLBACK": 81,
+          "fills": 90,
+          "reason:TARGET_ROOM": 276,
+          "funding_events": 95,
+          "setup:LIQUIDITY_REVERSAL": 43,
+          "closed": 90,
+          "reason:VOLATILITY_SHOCK": 399,
+          "portfolio_block": 163,
+          "duplicate_setup_block": 95,
+          "reason:NET_RR": 113,
+          "reason:SL_DISTANCE": 214,
+          "reason:STRUCTURE_INVALID": 4,
+          "setup:VOLATILITY_BREAKOUT": 32,
+          "session_block": 2,
+          "invalidated": 2,
+          "daily_block": 79
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 49,
+            "wins": 21,
+            "net": -40.6777,
+            "pf": 0.644,
+            "expectancy": -0.8302
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 18,
+            "wins": 5,
+            "net": -36.8966,
+            "pf": 0.252,
+            "expectancy": -2.0498
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 23,
+            "wins": 9,
+            "net": -26.0087,
+            "pf": 0.513,
+            "expectancy": -1.1308
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 24,
+            "wins": 8,
+            "net": -40.3044,
+            "pf": 0.456,
+            "expectancy": -1.6794
+          },
+          "XAUUSDT": {
+            "n": 16,
+            "wins": 10,
+            "net": 2.0034,
+            "pf": 1.101,
+            "expectancy": 0.1252
+          },
+          "CLUSDT": {
+            "n": 18,
+            "wins": 8,
+            "net": -8.4563,
+            "pf": 0.76,
+            "expectancy": -0.4698
+          },
+          "BTCUSDT": {
+            "n": 32,
+            "wins": 9,
+            "net": -56.8257,
+            "pf": 0.353,
+            "expectancy": -1.7758
+          }
+        },
+        "funding_net": 0.440008
+      },
+      "stress_validation": {
+        "n": 52,
+        "wins": 26,
+        "net": -17.4684,
+        "pf": 0.839,
+        "expectancy": -0.3359,
+        "net_r": -4.881,
+        "max_dd_pct": 3.152,
+        "fills": 52,
+        "setups": 76,
+        "counts": {
+          "scans": 4430,
+          "reason:WAIT_SETUP": 2613,
+          "reason:WATCH_15M_CONFIRM": 1004,
+          "reason:SL_DISTANCE": 144,
+          "reason:VOLATILITY_SHOCK": 335,
+          "reason:TARGET_ROOM": 115,
+          "reason:LIMIT_ARMED": 117,
+          "setups": 76,
+          "setup:TREND_PULLBACK": 21,
+          "fills": 52,
+          "setup:LIQUIDITY_REVERSAL": 29,
+          "portfolio_block": 81,
+          "funding_events": 41,
+          "closed": 52,
+          "reason:NET_RR": 98,
+          "duplicate_setup_block": 41,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "reason:STRUCTURE_INVALID": 4,
+          "invalidated": 2,
+          "session_block": 3
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 20,
+            "wins": 8,
+            "net": -25.9355,
+            "pf": 0.459,
+            "expectancy": -1.2968
+          },
+          "TREND_PULLBACK": {
+            "n": 12,
+            "wins": 6,
+            "net": -2.369,
+            "pf": 0.898,
+            "expectancy": -0.1974
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 10.8361,
+            "pf": 1.288,
+            "expectancy": 0.5418
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 17,
+            "wins": 10,
+            "net": 8.3128,
+            "pf": 1.255,
+            "expectancy": 0.489
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 5,
+            "net": -19.0437,
+            "pf": 0.346,
+            "expectancy": -1.4649
+          },
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 8,
+            "net": 2.1399,
+            "pf": 1.072,
+            "expectancy": 0.1529
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 3,
+            "net": -8.8774,
+            "pf": 0.493,
+            "expectancy": -1.1097
+          }
+        },
+        "funding_net": -0.051945
+      },
+      "qualified": false
+    },
+    "flexible": {
+      "train": {
+        "n": 101,
+        "wins": 44,
+        "net": -60.0643,
+        "pf": 0.735,
+        "expectancy": -0.5947,
+        "net_r": -10.652,
+        "max_dd_pct": 9.97,
+        "fills": 101,
+        "setups": 146,
+        "counts": {
+          "scans": 7610,
+          "reason:WATCH_15M_CONFIRM": 2022,
+          "reason:WAIT_SETUP": 4252,
+          "reason:LIMIT_ARMED": 254,
+          "setups": 146,
+          "setup:TREND_PULLBACK": 85,
+          "fills": 101,
+          "portfolio_block": 187,
+          "reason:TARGET_ROOM": 313,
+          "funding_events": 82,
+          "invalidated": 4,
+          "duplicate_setup_block": 108,
+          "reason:VOLATILITY_SHOCK": 399,
+          "setup:LIQUIDITY_REVERSAL": 24,
+          "closed": 101,
+          "reason:NET_RR": 150,
+          "reason:SL_DISTANCE": 218,
+          "reason:STRUCTURE_INVALID": 2,
+          "setup:VOLATILITY_BREAKOUT": 37,
+          "session_block": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 55,
+            "wins": 28,
+            "net": -10.9341,
+            "pf": 0.899,
+            "expectancy": -0.1988
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 16,
+            "wins": 2,
+            "net": -44.0024,
+            "pf": 0.188,
+            "expectancy": -2.7501
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 30,
+            "wins": 14,
+            "net": -5.1279,
+            "pf": 0.92,
+            "expectancy": -0.1709
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 35,
+            "wins": 10,
+            "net": -55.44,
+            "pf": 0.415,
+            "expectancy": -1.584
+          },
+          "CLUSDT": {
+            "n": 20,
+            "wins": 11,
+            "net": 0.7986,
+            "pf": 1.024,
+            "expectancy": 0.0399
+          },
+          "SOLUSDT": {
+            "n": 30,
+            "wins": 11,
+            "net": -30.6366,
+            "pf": 0.647,
+            "expectancy": -1.0212
+          },
+          "XAUUSDT": {
+            "n": 16,
+            "wins": 12,
+            "net": 25.2136,
+            "pf": 3.125,
+            "expectancy": 1.5759
+          }
+        },
+        "funding_net": -0.011825
+      },
+      "validation": {
+        "n": 57,
+        "wins": 26,
+        "net": -24.5906,
+        "pf": 0.802,
+        "expectancy": -0.4314,
+        "net_r": -6.614,
+        "max_dd_pct": 3.859,
+        "fills": 57,
+        "setups": 82,
+        "counts": {
+          "scans": 4356,
+          "reason:WAIT_SETUP": 2516,
+          "reason:WATCH_15M_CONFIRM": 1018,
+          "reason:SL_DISTANCE": 149,
+          "reason:VOLATILITY_SHOCK": 334,
+          "reason:TARGET_ROOM": 118,
+          "reason:LIMIT_ARMED": 122,
+          "setups": 82,
+          "setup:TREND_PULLBACK": 27,
+          "fills": 57,
+          "setup:LIQUIDITY_REVERSAL": 26,
+          "portfolio_block": 82,
+          "funding_events": 44,
+          "closed": 57,
+          "reason:NET_RR": 95,
+          "duplicate_setup_block": 40,
+          "setup:VOLATILITY_BREAKOUT": 29,
+          "reason:STRUCTURE_INVALID": 4,
+          "invalidated": 2,
+          "session_block": 3
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 19,
+            "wins": 7,
+            "net": -23.9284,
+            "pf": 0.488,
+            "expectancy": -1.2594
+          },
+          "TREND_PULLBACK": {
+            "n": 15,
+            "wins": 6,
+            "net": -11.7192,
+            "pf": 0.622,
+            "expectancy": -0.7813
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 23,
+            "wins": 13,
+            "net": 11.057,
+            "pf": 1.24,
+            "expectancy": 0.4807
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 20,
+            "wins": 10,
+            "net": 1.6973,
+            "pf": 1.039,
+            "expectancy": 0.0849
+          },
+          "XAUUSDT": {
+            "n": 14,
+            "wins": 5,
+            "net": -18.9665,
+            "pf": 0.374,
+            "expectancy": -1.3548
+          },
+          "SOLUSDT": {
+            "n": 15,
+            "wins": 8,
+            "net": -1.3217,
+            "pf": 0.962,
+            "expectancy": -0.0881
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 3,
+            "net": -5.9997,
+            "pf": 0.618,
+            "expectancy": -0.75
+          }
+        },
+        "funding_net": -0.039297
+      },
+      "stress_train": {
+        "n": 100,
+        "wins": 42,
+        "net": -93.4224,
+        "pf": 0.607,
+        "expectancy": -0.9342,
+        "net_r": -19.62,
+        "max_dd_pct": 11.988,
+        "fills": 100,
+        "setups": 148,
+        "counts": {
+          "scans": 7647,
+          "reason:WATCH_15M_CONFIRM": 2035,
+          "reason:WAIT_SETUP": 4267,
+          "reason:LIMIT_ARMED": 262,
+          "setups": 148,
+          "setup:TREND_PULLBACK": 87,
+          "fills": 100,
+          "portfolio_block": 187,
+          "reason:TARGET_ROOM": 314,
+          "funding_events": 79,
+          "invalidated": 4,
+          "duplicate_setup_block": 114,
+          "reason:VOLATILITY_SHOCK": 399,
+          "setup:LIQUIDITY_REVERSAL": 24,
+          "closed": 100,
+          "reason:NET_RR": 150,
+          "reason:SL_DISTANCE": 218,
+          "reason:STRUCTURE_INVALID": 2,
+          "setup:VOLATILITY_BREAKOUT": 37,
+          "session_block": 2,
+          "daily_block": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 54,
+            "wins": 26,
+            "net": -30.5141,
+            "pf": 0.731,
+            "expectancy": -0.5651
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 16,
+            "wins": 2,
+            "net": -47.135,
+            "pf": 0.16,
+            "expectancy": -2.9459
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 30,
+            "wins": 14,
+            "net": -15.7733,
+            "pf": 0.767,
+            "expectancy": -0.5258
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 35,
+            "wins": 9,
+            "net": -65.5835,
+            "pf": 0.346,
+            "expectancy": -1.8738
+          },
+          "CLUSDT": {
+            "n": 19,
+            "wins": 10,
+            "net": -9.2898,
+            "pf": 0.741,
+            "expectancy": -0.4889
+          },
+          "SOLUSDT": {
+            "n": 30,
+            "wins": 11,
+            "net": -38.0185,
+            "pf": 0.569,
+            "expectancy": -1.2673
+          },
+          "XAUUSDT": {
+            "n": 16,
+            "wins": 12,
+            "net": 19.4694,
+            "pf": 2.464,
+            "expectancy": 1.2168
+          }
+        },
+        "funding_net": -0.008862
+      },
+      "stress_validation": {
+        "n": 57,
+        "wins": 26,
+        "net": -42.242,
+        "pf": 0.675,
+        "expectancy": -0.7411,
+        "net_r": -10.596,
+        "max_dd_pct": 5.191,
+        "fills": 57,
+        "setups": 82,
+        "counts": {
+          "scans": 4356,
+          "reason:WAIT_SETUP": 2516,
+          "reason:WATCH_15M_CONFIRM": 1018,
+          "reason:SL_DISTANCE": 149,
+          "reason:VOLATILITY_SHOCK": 334,
+          "reason:TARGET_ROOM": 118,
+          "reason:LIMIT_ARMED": 122,
+          "setups": 82,
+          "setup:TREND_PULLBACK": 27,
+          "fills": 57,
+          "setup:LIQUIDITY_REVERSAL": 26,
+          "portfolio_block": 82,
+          "funding_events": 44,
+          "closed": 57,
+          "reason:NET_RR": 95,
+          "duplicate_setup_block": 40,
+          "setup:VOLATILITY_BREAKOUT": 29,
+          "reason:STRUCTURE_INVALID": 4,
+          "invalidated": 2,
+          "session_block": 3
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 19,
+            "wins": 7,
+            "net": -29.5994,
+            "pf": 0.403,
+            "expectancy": -1.5579
+          },
+          "TREND_PULLBACK": {
+            "n": 15,
+            "wins": 6,
+            "net": -16.4429,
+            "pf": 0.509,
+            "expectancy": -1.0962
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 23,
+            "wins": 13,
+            "net": 3.8003,
+            "pf": 1.081,
+            "expectancy": 0.1652
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 20,
+            "wins": 10,
+            "net": -4.908,
+            "pf": 0.892,
+            "expectancy": -0.2454
+          },
+          "XAUUSDT": {
+            "n": 14,
+            "wins": 5,
+            "net": -23.3743,
+            "pf": 0.29,
+            "expectancy": -1.6696
+          },
+          "SOLUSDT": {
+            "n": 15,
+            "wins": 8,
+            "net": -5.0823,
+            "pf": 0.851,
+            "expectancy": -0.3388
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 3,
+            "net": -8.8774,
+            "pf": 0.493,
+            "expectancy": -1.1097
+          }
+        },
+        "funding_net": -0.040805
+      },
+      "qualified": false
+    },
+    "quality": {
+      "train": {
+        "n": 73,
+        "wins": 22,
+        "net": -94.3684,
+        "pf": 0.49,
+        "expectancy": -1.2927,
+        "net_r": -23.115,
+        "max_dd_pct": 9.628,
+        "fills": 73,
+        "setups": 113,
+        "counts": {
+          "scans": 7789,
+          "reason:WAIT_SETUP": 4884,
+          "reason:WATCH_15M_CONFIRM": 1924,
+          "reason:LIMIT_ARMED": 172,
+          "setups": 113,
+          "setup:TREND_PULLBACK": 56,
+          "fills": 73,
+          "portfolio_block": 117,
+          "reason:TARGET_ROOM": 176,
+          "funding_events": 80,
+          "setup:LIQUIDITY_REVERSAL": 47,
+          "closed": 73,
+          "reason:VOLATILITY_SHOCK": 401,
+          "duplicate_setup_block": 59,
+          "reason:NET_RR": 56,
+          "reason:SL_DISTANCE": 175,
+          "setup:VOLATILITY_BREAKOUT": 10,
+          "session_block": 3,
+          "invalidated": 3,
+          "daily_block": 44,
+          "reason:STRUCTURE_INVALID": 1
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 37,
+            "wins": 15,
+            "net": -8.0618,
+            "pf": 0.905,
+            "expectancy": -0.2179
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 29,
+            "wins": 6,
+            "net": -65.9169,
+            "pf": 0.163,
+            "expectancy": -2.273
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 7,
+            "wins": 1,
+            "net": -20.3897,
+            "pf": 0.056,
+            "expectancy": -2.9128
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 19,
+            "wins": 4,
+            "net": -52.5414,
+            "pf": 0.238,
+            "expectancy": -2.7653
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 4,
+            "net": -14.9596,
+            "pf": 0.324,
+            "expectancy": -1.1507
+          },
+          "CLUSDT": {
+            "n": 15,
+            "wins": 5,
+            "net": -17.3521,
+            "pf": 0.485,
+            "expectancy": -1.1568
+          },
+          "BTCUSDT": {
+            "n": 26,
+            "wins": 9,
+            "net": -9.5152,
+            "pf": 0.842,
+            "expectancy": -0.366
+          }
+        },
+        "funding_net": -0.22994
+      },
+      "validation": {
+        "n": 51,
+        "wins": 19,
+        "net": -45.5278,
+        "pf": 0.622,
+        "expectancy": -0.8927,
+        "net_r": -12.503,
+        "max_dd_pct": 4.553,
+        "fills": 51,
+        "setups": 65,
+        "counts": {
+          "scans": 4705,
+          "reason:WAIT_SETUP": 3149,
+          "reason:VOLATILITY_SHOCK": 335,
+          "reason:WATCH_15M_CONFIRM": 931,
+          "reason:TARGET_ROOM": 75,
+          "reason:LIMIT_ARMED": 86,
+          "setups": 65,
+          "setup:LIQUIDITY_REVERSAL": 39,
+          "fills": 51,
+          "funding_events": 30,
+          "closed": 51,
+          "setup:TREND_PULLBACK": 13,
+          "reason:SL_DISTANCE": 93,
+          "portfolio_block": 23,
+          "setup:VOLATILITY_BREAKOUT": 13,
+          "duplicate_setup_block": 21,
+          "invalidated": 1,
+          "reason:STRUCTURE_INVALID": 2,
+          "session_block": 3,
+          "reason:NET_RR": 34
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 32,
+            "wins": 12,
+            "net": -36.6983,
+            "pf": 0.52,
+            "expectancy": -1.1468
+          },
+          "TREND_PULLBACK": {
+            "n": 8,
+            "wins": 2,
+            "net": -10.8654,
+            "pf": 0.488,
+            "expectancy": -1.3582
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 11,
+            "wins": 5,
+            "net": 2.0359,
+            "pf": 1.089,
+            "expectancy": 0.1851
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 6,
+            "net": -24.4343,
+            "pf": 0.555,
+            "expectancy": -1.286
+          },
+          "XAUUSDT": {
+            "n": 12,
+            "wins": 6,
+            "net": -4.4277,
+            "pf": 0.734,
+            "expectancy": -0.369
+          },
+          "SOLUSDT": {
+            "n": 12,
+            "wins": 6,
+            "net": 0.4782,
+            "pf": 1.017,
+            "expectancy": 0.0399
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 1,
+            "net": -17.144,
+            "pf": 0.152,
+            "expectancy": -2.143
+          }
+        },
+        "funding_net": -0.063191
+      },
+      "stress_train": {
+        "n": 73,
+        "wins": 22,
+        "net": -114.6154,
+        "pf": 0.413,
+        "expectancy": -1.5701,
+        "net_r": -27.449,
+        "max_dd_pct": 11.611,
+        "fills": 73,
+        "setups": 113,
+        "counts": {
+          "scans": 7789,
+          "reason:WAIT_SETUP": 4884,
+          "reason:WATCH_15M_CONFIRM": 1924,
+          "reason:LIMIT_ARMED": 172,
+          "setups": 113,
+          "setup:TREND_PULLBACK": 56,
+          "fills": 73,
+          "portfolio_block": 117,
+          "reason:TARGET_ROOM": 176,
+          "funding_events": 80,
+          "setup:LIQUIDITY_REVERSAL": 47,
+          "closed": 73,
+          "reason:VOLATILITY_SHOCK": 401,
+          "duplicate_setup_block": 59,
+          "reason:NET_RR": 56,
+          "reason:SL_DISTANCE": 175,
+          "setup:VOLATILITY_BREAKOUT": 10,
+          "session_block": 3,
+          "invalidated": 3,
+          "daily_block": 44,
+          "reason:STRUCTURE_INVALID": 1
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 37,
+            "wins": 15,
+            "net": -18.8615,
+            "pf": 0.786,
+            "expectancy": -0.5098
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 29,
+            "wins": 6,
+            "net": -73.5279,
+            "pf": 0.124,
+            "expectancy": -2.5354
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 7,
+            "wins": 1,
+            "net": -22.2261,
+            "pf": 0.037,
+            "expectancy": -3.1752
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 19,
+            "wins": 4,
+            "net": -55.7964,
+            "pf": 0.205,
+            "expectancy": -2.9367
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 4,
+            "net": -19.4784,
+            "pf": 0.227,
+            "expectancy": -1.4983
+          },
+          "CLUSDT": {
+            "n": 15,
+            "wins": 5,
+            "net": -22.1606,
+            "pf": 0.391,
+            "expectancy": -1.4774
+          },
+          "BTCUSDT": {
+            "n": 26,
+            "wins": 9,
+            "net": -17.18,
+            "pf": 0.73,
+            "expectancy": -0.6608
+          }
+        },
+        "funding_net": -0.211461
+      },
+      "stress_validation": {
+        "n": 51,
+        "wins": 19,
+        "net": -61.7416,
+        "pf": 0.518,
+        "expectancy": -1.2106,
+        "net_r": -15.679,
+        "max_dd_pct": 6.174,
+        "fills": 51,
+        "setups": 65,
+        "counts": {
+          "scans": 4705,
+          "reason:WAIT_SETUP": 3149,
+          "reason:VOLATILITY_SHOCK": 335,
+          "reason:WATCH_15M_CONFIRM": 931,
+          "reason:TARGET_ROOM": 75,
+          "reason:LIMIT_ARMED": 86,
+          "setups": 65,
+          "setup:LIQUIDITY_REVERSAL": 39,
+          "fills": 51,
+          "funding_events": 30,
+          "closed": 51,
+          "setup:TREND_PULLBACK": 13,
+          "reason:SL_DISTANCE": 93,
+          "portfolio_block": 23,
+          "setup:VOLATILITY_BREAKOUT": 13,
+          "duplicate_setup_block": 21,
+          "invalidated": 1,
+          "reason:STRUCTURE_INVALID": 2,
+          "session_block": 3,
+          "reason:NET_RR": 34
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 32,
+            "wins": 12,
+            "net": -46.9546,
+            "pf": 0.422,
+            "expectancy": -1.4673
+          },
+          "TREND_PULLBACK": {
+            "n": 8,
+            "wins": 2,
+            "net": -13.3481,
+            "pf": 0.415,
+            "expectancy": -1.6685
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 11,
+            "wins": 5,
+            "net": -1.4389,
+            "pf": 0.94,
+            "expectancy": -0.1308
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 6,
+            "net": -30.2679,
+            "pf": 0.477,
+            "expectancy": -1.593
+          },
+          "XAUUSDT": {
+            "n": 12,
+            "wins": 6,
+            "net": -8.4407,
+            "pf": 0.544,
+            "expectancy": -0.7034
+          },
+          "SOLUSDT": {
+            "n": 12,
+            "wins": 6,
+            "net": -3.2098,
+            "pf": 0.89,
+            "expectancy": -0.2675
+          },
+          "CLUSDT": {
+            "n": 8,
+            "wins": 1,
+            "net": -19.8232,
+            "pf": 0.12,
+            "expectancy": -2.4779
+          }
+        },
+        "funding_net": -0.064029
+      },
+      "qualified": false
+    },
+    "room_runner": {
+      "train": {
+        "n": 99,
+        "wins": 41,
+        "net": -74.3767,
+        "pf": 0.663,
+        "expectancy": -0.7513,
+        "net_r": -17.25,
+        "max_dd_pct": 8.984,
+        "fills": 99,
+        "setups": 154,
+        "counts": {
+          "scans": 7317,
+          "reason:WAIT_SETUP": 4278,
+          "reason:WATCH_15M_CONFIRM": 1823,
+          "reason:LIMIT_ARMED": 249,
+          "setups": 154,
+          "setup:TREND_PULLBACK": 90,
+          "fills": 99,
+          "reason:TARGET_ROOM": 271,
+          "funding_events": 102,
+          "setup:LIQUIDITY_REVERSAL": 34,
+          "closed": 99,
+          "reason:VOLATILITY_SHOCK": 394,
+          "portfolio_block": 187,
+          "duplicate_setup_block": 95,
+          "reason:NET_RR": 86,
+          "reason:SL_DISTANCE": 212,
+          "reason:STRUCTURE_INVALID": 4,
+          "setup:VOLATILITY_BREAKOUT": 30,
+          "session_block": 3,
+          "invalidated": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 53,
+            "wins": 23,
+            "net": -34.905,
+            "pf": 0.707,
+            "expectancy": -0.6586
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 20,
+            "wins": 5,
+            "net": -35.5778,
+            "pf": 0.331,
+            "expectancy": -1.7789
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 26,
+            "wins": 13,
+            "net": -3.8939,
+            "pf": 0.92,
+            "expectancy": -0.1498
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 27,
+            "wins": 11,
+            "net": -26.478,
+            "pf": 0.635,
+            "expectancy": -0.9807
+          },
+          "XAUUSDT": {
+            "n": 21,
+            "wins": 13,
+            "net": 8.2643,
+            "pf": 1.376,
+            "expectancy": 0.3935
+          },
+          "CLUSDT": {
+            "n": 18,
+            "wins": 8,
+            "net": -0.4523,
+            "pf": 0.987,
+            "expectancy": -0.0251
+          },
+          "BTCUSDT": {
+            "n": 33,
+            "wins": 9,
+            "net": -55.7108,
+            "pf": 0.388,
+            "expectancy": -1.6882
+          }
+        },
+        "funding_net": 0.504636
+      },
+      "validation": {
+        "n": 55,
+        "wins": 26,
+        "net": -14.3401,
+        "pf": 0.872,
+        "expectancy": -0.2607,
+        "net_r": -4.579,
+        "max_dd_pct": 3.39,
+        "fills": 55,
+        "setups": 81,
+        "counts": {
+          "scans": 4404,
+          "reason:WAIT_SETUP": 2655,
+          "reason:WATCH_15M_CONFIRM": 962,
+          "reason:SL_DISTANCE": 138,
+          "reason:VOLATILITY_SHOCK": 333,
+          "reason:TARGET_ROOM": 116,
+          "reason:LIMIT_ARMED": 128,
+          "setups": 81,
+          "setup:TREND_PULLBACK": 22,
+          "fills": 55,
+          "setup:LIQUIDITY_REVERSAL": 33,
+          "portfolio_block": 79,
+          "funding_events": 39,
+          "closed": 55,
+          "duplicate_setup_block": 47,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "reason:STRUCTURE_INVALID": 4,
+          "invalidated": 2,
+          "session_block": 3,
+          "reason:NET_RR": 68
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 22,
+            "wins": 8,
+            "net": -35.0876,
+            "pf": 0.349,
+            "expectancy": -1.5949
+          },
+          "TREND_PULLBACK": {
+            "n": 13,
+            "wins": 6,
+            "net": 1.6211,
+            "pf": 1.074,
+            "expectancy": 0.1247
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 19.1264,
+            "pf": 1.528,
+            "expectancy": 0.9563
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 10,
+            "net": 2.5519,
+            "pf": 1.063,
+            "expectancy": 0.1343
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 6,
+            "net": -10.6155,
+            "pf": 0.524,
+            "expectancy": -0.8166
+          },
+          "SOLUSDT": {
+            "n": 13,
+            "wins": 7,
+            "net": 3.896,
+            "pf": 1.13,
+            "expectancy": 0.2997
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 3,
+            "net": -10.1725,
+            "pf": 0.473,
+            "expectancy": -1.0172
+          }
+        },
+        "funding_net": -0.233918
+      },
+      "stress_train": {
+        "n": 99,
+        "wins": 41,
+        "net": -104.9201,
+        "pf": 0.549,
+        "expectancy": -1.0598,
+        "net_r": -24.451,
+        "max_dd_pct": 10.851,
+        "fills": 99,
+        "setups": 154,
+        "counts": {
+          "scans": 7317,
+          "reason:WAIT_SETUP": 4278,
+          "reason:WATCH_15M_CONFIRM": 1823,
+          "reason:LIMIT_ARMED": 249,
+          "setups": 154,
+          "setup:TREND_PULLBACK": 90,
+          "fills": 99,
+          "reason:TARGET_ROOM": 271,
+          "funding_events": 102,
+          "setup:LIQUIDITY_REVERSAL": 34,
+          "closed": 99,
+          "reason:VOLATILITY_SHOCK": 394,
+          "portfolio_block": 187,
+          "duplicate_setup_block": 95,
+          "reason:NET_RR": 86,
+          "reason:SL_DISTANCE": 212,
+          "reason:STRUCTURE_INVALID": 4,
+          "setup:VOLATILITY_BREAKOUT": 30,
+          "session_block": 3,
+          "invalidated": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 53,
+            "wins": 23,
+            "net": -50.0548,
+            "pf": 0.597,
+            "expectancy": -0.9444
+          },
+          "LIQUIDITY_REVERSAL": {
+            "n": 20,
+            "wins": 5,
+            "net": -41.293,
+            "pf": 0.267,
+            "expectancy": -2.0647
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 26,
+            "wins": 13,
+            "net": -13.5723,
+            "pf": 0.739,
+            "expectancy": -0.522
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 27,
+            "wins": 11,
+            "net": -33.8341,
+            "pf": 0.543,
+            "expectancy": -1.2531
+          },
+          "XAUUSDT": {
+            "n": 21,
+            "wins": 13,
+            "net": 0.745,
+            "pf": 1.03,
+            "expectancy": 0.0355
+          },
+          "CLUSDT": {
+            "n": 18,
+            "wins": 8,
+            "net": -6.222,
+            "pf": 0.834,
+            "expectancy": -0.3457
+          },
+          "BTCUSDT": {
+            "n": 33,
+            "wins": 9,
+            "net": -65.609,
+            "pf": 0.319,
+            "expectancy": -1.9882
+          }
+        },
+        "funding_net": 0.507623
+      },
+      "stress_validation": {
+        "n": 55,
+        "wins": 26,
+        "net": -31.9916,
+        "pf": 0.729,
+        "expectancy": -0.5817,
+        "net_r": -8.697,
+        "max_dd_pct": 4.485,
+        "fills": 55,
+        "setups": 81,
+        "counts": {
+          "scans": 4404,
+          "reason:WAIT_SETUP": 2655,
+          "reason:WATCH_15M_CONFIRM": 962,
+          "reason:SL_DISTANCE": 138,
+          "reason:VOLATILITY_SHOCK": 333,
+          "reason:TARGET_ROOM": 116,
+          "reason:LIMIT_ARMED": 128,
+          "setups": 81,
+          "setup:TREND_PULLBACK": 22,
+          "fills": 55,
+          "setup:LIQUIDITY_REVERSAL": 33,
+          "portfolio_block": 79,
+          "funding_events": 39,
+          "closed": 55,
+          "duplicate_setup_block": 47,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "reason:STRUCTURE_INVALID": 4,
+          "invalidated": 2,
+          "session_block": 3,
+          "reason:NET_RR": 68
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 22,
+            "wins": 8,
+            "net": -41.0765,
+            "pf": 0.278,
+            "expectancy": -1.8671
+          },
+          "TREND_PULLBACK": {
+            "n": 13,
+            "wins": 6,
+            "net": -3.2333,
+            "pf": 0.865,
+            "expectancy": -0.2487
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 12.3182,
+            "pf": 1.33,
+            "expectancy": 0.6159
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 10,
+            "net": -3.2742,
+            "pf": 0.922,
+            "expectancy": -0.1723
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 6,
+            "net": -15.0392,
+            "pf": 0.388,
+            "expectancy": -1.1569
+          },
+          "SOLUSDT": {
+            "n": 13,
+            "wins": 7,
+            "net": 0.0905,
+            "pf": 1.003,
+            "expectancy": 0.007
+          },
+          "CLUSDT": {
+            "n": 10,
+            "wins": 3,
+            "net": -13.7687,
+            "pf": 0.369,
+            "expectancy": -1.3769
+          }
+        },
+        "funding_net": -0.236665
+      },
+      "qualified": false
+    },
+    "trend_only": {
+      "train": {
+        "n": 55,
+        "wins": 24,
+        "net": -23.7391,
+        "pf": 0.807,
+        "expectancy": -0.4316,
+        "net_r": -3.351,
+        "max_dd_pct": 5.901,
+        "fills": 55,
+        "setups": 79,
+        "counts": {
+          "scans": 8304,
+          "reason:WAIT_SETUP": 2008,
+          "reason:WATCH_15M_CONFIRM": 1397,
+          "reason:LIMIT_ARMED": 154,
+          "setups": 79,
+          "setup:TREND_PULLBACK": 79,
+          "fills": 55,
+          "reason:TARGET_ROOM": 194,
+          "funding_events": 56,
+          "reason:MODULE_DISABLED": 3868,
+          "closed": 55,
+          "reason:VOLATILITY_SHOCK": 404,
+          "portfolio_block": 81,
+          "duplicate_setup_block": 75,
+          "reason:NET_RR": 79,
+          "reason:SL_DISTANCE": 200,
+          "session_block": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 55,
+            "wins": 24,
+            "net": -23.7391,
+            "pf": 0.807,
+            "expectancy": -0.4316
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 3,
+            "net": -30.4911,
+            "pf": 0.401,
+            "expectancy": -2.1779
+          },
+          "CLUSDT": {
+            "n": 15,
+            "wins": 8,
+            "net": 2.8017,
+            "pf": 1.106,
+            "expectancy": 0.1868
+          },
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 7,
+            "net": -9.5096,
+            "pf": 0.777,
+            "expectancy": -0.5005
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 6,
+            "net": 13.4599,
+            "pf": 5.104,
+            "expectancy": 1.9228
+          }
+        },
+        "funding_net": -0.187917
+      },
+      "validation": {
+        "n": 14,
+        "wins": 7,
+        "net": 3.0044,
+        "pf": 1.114,
+        "expectancy": 0.2146,
+        "net_r": -0.195,
+        "max_dd_pct": 1.115,
+        "fills": 14,
+        "setups": 21,
+        "counts": {
+          "scans": 5087,
+          "reason:WAIT_SETUP": 972,
+          "reason:MODULE_DISABLED": 2732,
+          "reason:SL_DISTANCE": 131,
+          "reason:VOLATILITY_SHOCK": 336,
+          "reason:WATCH_15M_CONFIRM": 716,
+          "reason:TARGET_ROOM": 82,
+          "reason:LIMIT_ARMED": 49,
+          "setups": 21,
+          "setup:TREND_PULLBACK": 21,
+          "fills": 14,
+          "funding_events": 14,
+          "closed": 14,
+          "duplicate_setup_block": 28,
+          "reason:NET_RR": 68,
+          "session_block": 3,
+          "reason:STRUCTURE_INVALID": 1,
+          "portfolio_block": 8
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 14,
+            "wins": 7,
+            "net": 3.0044,
+            "pf": 1.114,
+            "expectancy": 0.2146
+          }
+        },
+        "symbols": {
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 0,
+            "net": -13.5257,
+            "pf": 0.0,
+            "expectancy": -3.3814
+          },
+          "SOLUSDT": {
+            "n": 4,
+            "wins": 3,
+            "net": 5.7311,
+            "pf": 2.139,
+            "expectancy": 1.4328
+          },
+          "BTCUSDT": {
+            "n": 5,
+            "wins": 4,
+            "net": 14.0726,
+            "pf": 4.056,
+            "expectancy": 2.8145
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -3.2736,
+            "pf": 0.0,
+            "expectancy": -3.2736
+          }
+        },
+        "funding_net": -0.121516
+      },
+      "stress_train": {
+        "n": 55,
+        "wins": 24,
+        "net": -40.8132,
+        "pf": 0.684,
+        "expectancy": -0.7421,
+        "net_r": -7.958,
+        "max_dd_pct": 6.558,
+        "fills": 55,
+        "setups": 79,
+        "counts": {
+          "scans": 8304,
+          "reason:WAIT_SETUP": 2008,
+          "reason:WATCH_15M_CONFIRM": 1397,
+          "reason:LIMIT_ARMED": 154,
+          "setups": 79,
+          "setup:TREND_PULLBACK": 79,
+          "fills": 55,
+          "reason:TARGET_ROOM": 194,
+          "funding_events": 56,
+          "reason:MODULE_DISABLED": 3868,
+          "closed": 55,
+          "reason:VOLATILITY_SHOCK": 404,
+          "portfolio_block": 81,
+          "duplicate_setup_block": 75,
+          "reason:NET_RR": 79,
+          "reason:SL_DISTANCE": 200,
+          "session_block": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 55,
+            "wins": 24,
+            "net": -40.8132,
+            "pf": 0.684,
+            "expectancy": -0.7421
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 14,
+            "wins": 3,
+            "net": -33.3004,
+            "pf": 0.36,
+            "expectancy": -2.3786
+          },
+          "CLUSDT": {
+            "n": 15,
+            "wins": 8,
+            "net": -2.2471,
+            "pf": 0.92,
+            "expectancy": -0.1498
+          },
+          "BTCUSDT": {
+            "n": 19,
+            "wins": 7,
+            "net": -16.2067,
+            "pf": 0.643,
+            "expectancy": -0.853
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 6,
+            "net": 10.941,
+            "pf": 4.006,
+            "expectancy": 1.563
+          }
+        },
+        "funding_net": -0.185264
+      },
+      "stress_validation": {
+        "n": 14,
+        "wins": 7,
+        "net": -1.8411,
+        "pf": 0.935,
+        "expectancy": -0.1315,
+        "net_r": -1.126,
+        "max_dd_pct": 1.201,
+        "fills": 14,
+        "setups": 21,
+        "counts": {
+          "scans": 5087,
+          "reason:WAIT_SETUP": 972,
+          "reason:MODULE_DISABLED": 2732,
+          "reason:SL_DISTANCE": 131,
+          "reason:VOLATILITY_SHOCK": 336,
+          "reason:WATCH_15M_CONFIRM": 716,
+          "reason:TARGET_ROOM": 82,
+          "reason:LIMIT_ARMED": 49,
+          "setups": 21,
+          "setup:TREND_PULLBACK": 21,
+          "fills": 14,
+          "funding_events": 14,
+          "closed": 14,
+          "duplicate_setup_block": 28,
+          "reason:NET_RR": 68,
+          "session_block": 3,
+          "reason:STRUCTURE_INVALID": 1,
+          "portfolio_block": 8
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 14,
+            "wins": 7,
+            "net": -1.8411,
+            "pf": 0.935,
+            "expectancy": -0.1315
+          }
+        },
+        "symbols": {
+          "XAUUSDT": {
+            "n": 4,
+            "wins": 0,
+            "net": -14.6554,
+            "pf": 0.0,
+            "expectancy": -3.6639
+          },
+          "SOLUSDT": {
+            "n": 4,
+            "wins": 3,
+            "net": 4.216,
+            "pf": 1.84,
+            "expectancy": 1.054
+          },
+          "BTCUSDT": {
+            "n": 5,
+            "wins": 4,
+            "net": 12.2326,
+            "pf": 3.463,
+            "expectancy": 2.4465
+          },
+          "CLUSDT": {
+            "n": 1,
+            "wins": 0,
+            "net": -3.6343,
+            "pf": 0.0,
+            "expectancy": -3.6343
+          }
+        },
+        "funding_net": -0.120266
+      },
+      "qualified": false
+    },
+    "breakout_only": {
+      "train": {
+        "n": 28,
+        "wins": 14,
+        "net": -8.2105,
+        "pf": 0.848,
+        "expectancy": -0.2932,
+        "net_r": -2.714,
+        "max_dd_pct": 1.625,
+        "fills": 28,
+        "setups": 30,
+        "counts": {
+          "scans": 9017,
+          "reason:MODULE_DISABLED": 8320,
+          "reason:VOLATILITY_SHOCK": 408,
+          "reason:TARGET_ROOM": 34,
+          "reason:WATCH_15M_CONFIRM": 181,
+          "reason:NET_RR": 29,
+          "reason:STRUCTURE_INVALID": 3,
+          "reason:LIMIT_ARMED": 31,
+          "setups": 30,
+          "setup:VOLATILITY_BREAKOUT": 30,
+          "fills": 28,
+          "closed": 28,
+          "funding_events": 28,
+          "portfolio_block": 24,
+          "reason:SL_DISTANCE": 11,
+          "duplicate_setup_block": 1
+        },
+        "modules": {
+          "VOLATILITY_BREAKOUT": {
+            "n": 28,
+            "wins": 14,
+            "net": -8.2105,
+            "pf": 0.848,
+            "expectancy": -0.2932
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 8,
+            "wins": 5,
+            "net": 6.9718,
+            "pf": 1.532,
+            "expectancy": 0.8715
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 4,
+            "net": 3.8055,
+            "pf": 1.638,
+            "expectancy": 0.6342
+          },
+          "BTCUSDT": {
+            "n": 8,
+            "wins": 2,
+            "net": -16.525,
+            "pf": 0.332,
+            "expectancy": -2.0656
+          },
+          "CLUSDT": {
+            "n": 6,
+            "wins": 3,
+            "net": -2.4628,
+            "pf": 0.761,
+            "expectancy": -0.4105
+          }
+        },
+        "funding_net": 0.591093
+      },
+      "validation": {
+        "n": 20,
+        "wins": 12,
+        "net": 19.2098,
+        "pf": 1.547,
+        "expectancy": 0.9605,
+        "net_r": 5.597,
+        "max_dd_pct": 1.654,
+        "fills": 20,
+        "setups": 26,
+        "counts": {
+          "scans": 4970,
+          "reason:MODULE_DISABLED": 4437,
+          "reason:WATCH_15M_CONFIRM": 113,
+          "reason:VOLATILITY_SHOCK": 338,
+          "reason:LIMIT_ARMED": 33,
+          "setups": 26,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "fills": 20,
+          "funding_events": 15,
+          "reason:STRUCTURE_INVALID": 2,
+          "closed": 20,
+          "reason:TARGET_ROOM": 13,
+          "portfolio_block": 17,
+          "invalidated": 2,
+          "reason:SL_DISTANCE": 17,
+          "duplicate_setup_block": 7,
+          "reason:NET_RR": 17
+        },
+        "modules": {
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 19.2098,
+            "pf": 1.547,
+            "expectancy": 0.9605
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": 9.6048,
+            "pf": 1.705,
+            "expectancy": 1.3721
+          },
+          "XAUUSDT": {
+            "n": 3,
+            "wins": 2,
+            "net": -0.5403,
+            "pf": 0.89,
+            "expectancy": -0.1801
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "net": 4.0241,
+            "pf": 2.542,
+            "expectancy": 1.3414
+          },
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": 6.1212,
+            "pf": 1.439,
+            "expectancy": 0.8745
+          }
+        },
+        "funding_net": 0.04168
+      },
+      "stress_train": {
+        "n": 28,
+        "wins": 13,
+        "net": -18.6184,
+        "pf": 0.68,
+        "expectancy": -0.6649,
+        "net_r": -4.647,
+        "max_dd_pct": 2.145,
+        "fills": 28,
+        "setups": 30,
+        "counts": {
+          "scans": 9017,
+          "reason:MODULE_DISABLED": 8320,
+          "reason:VOLATILITY_SHOCK": 408,
+          "reason:TARGET_ROOM": 34,
+          "reason:WATCH_15M_CONFIRM": 181,
+          "reason:NET_RR": 29,
+          "reason:STRUCTURE_INVALID": 3,
+          "reason:LIMIT_ARMED": 31,
+          "setups": 30,
+          "setup:VOLATILITY_BREAKOUT": 30,
+          "fills": 28,
+          "closed": 28,
+          "funding_events": 28,
+          "portfolio_block": 24,
+          "reason:SL_DISTANCE": 11,
+          "duplicate_setup_block": 1
+        },
+        "modules": {
+          "VOLATILITY_BREAKOUT": {
+            "n": 28,
+            "wins": 13,
+            "net": -18.6184,
+            "pf": 0.68,
+            "expectancy": -0.6649
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 8,
+            "wins": 5,
+            "net": 3.7873,
+            "pf": 1.274,
+            "expectancy": 0.4734
+          },
+          "XAUUSDT": {
+            "n": 6,
+            "wins": 4,
+            "net": 1.6491,
+            "pf": 1.247,
+            "expectancy": 0.2748
+          },
+          "BTCUSDT": {
+            "n": 8,
+            "wins": 2,
+            "net": -19.315,
+            "pf": 0.272,
+            "expectancy": -2.4144
+          },
+          "CLUSDT": {
+            "n": 6,
+            "wins": 2,
+            "net": -4.7398,
+            "pf": 0.575,
+            "expectancy": -0.79
+          }
+        },
+        "funding_net": 0.592121
+      },
+      "stress_validation": {
+        "n": 20,
+        "wins": 12,
+        "net": 12.1273,
+        "pf": 1.33,
+        "expectancy": 0.6064,
+        "net_r": 3.502,
+        "max_dd_pct": 1.764,
+        "fills": 20,
+        "setups": 26,
+        "counts": {
+          "scans": 4970,
+          "reason:MODULE_DISABLED": 4437,
+          "reason:WATCH_15M_CONFIRM": 113,
+          "reason:VOLATILITY_SHOCK": 338,
+          "reason:LIMIT_ARMED": 33,
+          "setups": 26,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "fills": 20,
+          "funding_events": 15,
+          "reason:STRUCTURE_INVALID": 2,
+          "closed": 20,
+          "reason:TARGET_ROOM": 13,
+          "portfolio_block": 17,
+          "invalidated": 2,
+          "reason:SL_DISTANCE": 17,
+          "duplicate_setup_block": 7,
+          "reason:NET_RR": 17
+        },
+        "modules": {
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 12.1273,
+            "pf": 1.33,
+            "expectancy": 0.6064
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": 7.2678,
+            "pf": 1.533,
+            "expectancy": 1.0383
+          },
+          "XAUUSDT": {
+            "n": 3,
+            "wins": 2,
+            "net": -1.4303,
+            "pf": 0.718,
+            "expectancy": -0.4768
+          },
+          "CLUSDT": {
+            "n": 3,
+            "wins": 2,
+            "net": 2.9459,
+            "pf": 1.992,
+            "expectancy": 0.982
+          },
+          "BTCUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": 3.344,
+            "pf": 1.222,
+            "expectancy": 0.4777
+          }
+        },
+        "funding_net": 0.038756
+      },
+      "qualified": false
+    },
+    "reversal_only": {
+      "train": {
+        "n": 28,
+        "wins": 6,
+        "net": -64.8291,
+        "pf": 0.2,
+        "expectancy": -2.3153,
+        "net_r": -16.33,
+        "max_dd_pct": 6.628,
+        "fills": 28,
+        "setups": 37,
+        "counts": {
+          "scans": 8853,
+          "reason:MODULE_DISABLED": 5635,
+          "reason:LIMIT_ARMED": 39,
+          "setups": 37,
+          "setup:LIQUIDITY_REVERSAL": 37,
+          "fills": 28,
+          "funding_events": 35,
+          "closed": 28,
+          "reason:VOLATILITY_SHOCK": 407,
+          "reason:WATCH_15M_CONFIRM": 264,
+          "reason:NET_RR": 16,
+          "reason:WAIT_SETUP": 2442,
+          "reason:TARGET_ROOM": 38,
+          "reason:SL_DISTANCE": 11,
+          "portfolio_block": 10,
+          "duplicate_setup_block": 2,
+          "daily_block": 24,
+          "reason:STRUCTURE_INVALID": 1
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 28,
+            "wins": 6,
+            "net": -64.8291,
+            "pf": 0.2,
+            "expectancy": -2.3153
+          }
+        },
+        "symbols": {
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 2,
+            "net": -12.3618,
+            "pf": 0.113,
+            "expectancy": -1.766
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "net": -8.1419,
+            "pf": 0.165,
+            "expectancy": -2.0355
+          },
+          "BTCUSDT": {
+            "n": 6,
+            "wins": 1,
+            "net": -13.8545,
+            "pf": 0.147,
+            "expectancy": -2.3091
+          },
+          "SOLUSDT": {
+            "n": 11,
+            "wins": 2,
+            "net": -30.471,
+            "pf": 0.258,
+            "expectancy": -2.7701
+          }
+        },
+        "funding_net": -0.095889
+      },
+      "validation": {
+        "n": 30,
+        "wins": 10,
+        "net": -42.0751,
+        "pf": 0.446,
+        "expectancy": -1.4025,
+        "net_r": -11.392,
+        "max_dd_pct": 4.214,
+        "fills": 30,
+        "setups": 36,
+        "counts": {
+          "scans": 5017,
+          "reason:MODULE_DISABLED": 2536,
+          "reason:WAIT_SETUP": 1830,
+          "reason:VOLATILITY_SHOCK": 334,
+          "reason:WATCH_15M_CONFIRM": 231,
+          "reason:LIMIT_ARMED": 40,
+          "setups": 36,
+          "setup:LIQUIDITY_REVERSAL": 36,
+          "fills": 30,
+          "funding_events": 16,
+          "closed": 30,
+          "reason:NET_RR": 13,
+          "reason:SL_DISTANCE": 7,
+          "portfolio_block": 17,
+          "reason:TARGET_ROOM": 25,
+          "duplicate_setup_block": 4,
+          "reason:STRUCTURE_INVALID": 1,
+          "invalidated": 1
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 30,
+            "wins": 10,
+            "net": -42.0751,
+            "pf": 0.446,
+            "expectancy": -1.4025
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 17,
+            "wins": 4,
+            "net": -33.0514,
+            "pf": 0.374,
+            "expectancy": -1.9442
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": 0.3394,
+            "pf": 1.04,
+            "expectancy": 0.0485
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "net": -6.7502,
+            "pf": 0.313,
+            "expectancy": -1.6875
+          },
+          "SOLUSDT": {
+            "n": 2,
+            "wins": 1,
+            "net": -2.613,
+            "pf": 0.468,
+            "expectancy": -1.3065
+          }
+        },
+        "funding_net": 0.020797
+      },
+      "stress_train": {
+        "n": 28,
+        "wins": 6,
+        "net": -73.0412,
+        "pf": 0.155,
+        "expectancy": -2.6086,
+        "net_r": -17.236,
+        "max_dd_pct": 7.415,
+        "fills": 28,
+        "setups": 37,
+        "counts": {
+          "scans": 8853,
+          "reason:MODULE_DISABLED": 5635,
+          "reason:LIMIT_ARMED": 39,
+          "setups": 37,
+          "setup:LIQUIDITY_REVERSAL": 37,
+          "fills": 28,
+          "funding_events": 35,
+          "closed": 28,
+          "reason:VOLATILITY_SHOCK": 407,
+          "reason:WATCH_15M_CONFIRM": 264,
+          "reason:NET_RR": 16,
+          "reason:WAIT_SETUP": 2442,
+          "reason:TARGET_ROOM": 38,
+          "reason:SL_DISTANCE": 11,
+          "portfolio_block": 10,
+          "duplicate_setup_block": 2,
+          "daily_block": 24,
+          "reason:STRUCTURE_INVALID": 1
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 28,
+            "wins": 6,
+            "net": -73.0412,
+            "pf": 0.155,
+            "expectancy": -2.6086
+          }
+        },
+        "symbols": {
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 2,
+            "net": -14.8786,
+            "pf": 0.055,
+            "expectancy": -2.1255
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "net": -9.5619,
+            "pf": 0.115,
+            "expectancy": -2.3905
+          },
+          "BTCUSDT": {
+            "n": 6,
+            "wins": 1,
+            "net": -15.037,
+            "pf": 0.119,
+            "expectancy": -2.5062
+          },
+          "SOLUSDT": {
+            "n": 11,
+            "wins": 2,
+            "net": -33.5637,
+            "pf": 0.215,
+            "expectancy": -3.0512
+          }
+        },
+        "funding_net": -0.094924
+      },
+      "stress_validation": {
+        "n": 30,
+        "wins": 10,
+        "net": -51.9395,
+        "pf": 0.362,
+        "expectancy": -1.7313,
+        "net_r": -13.02,
+        "max_dd_pct": 5.194,
+        "fills": 30,
+        "setups": 36,
+        "counts": {
+          "scans": 5017,
+          "reason:MODULE_DISABLED": 2536,
+          "reason:WAIT_SETUP": 1830,
+          "reason:VOLATILITY_SHOCK": 334,
+          "reason:WATCH_15M_CONFIRM": 231,
+          "reason:LIMIT_ARMED": 40,
+          "setups": 36,
+          "setup:LIQUIDITY_REVERSAL": 36,
+          "fills": 30,
+          "funding_events": 16,
+          "closed": 30,
+          "reason:NET_RR": 13,
+          "reason:SL_DISTANCE": 7,
+          "portfolio_block": 17,
+          "reason:TARGET_ROOM": 25,
+          "duplicate_setup_block": 4,
+          "reason:STRUCTURE_INVALID": 1,
+          "invalidated": 1
+        },
+        "modules": {
+          "LIQUIDITY_REVERSAL": {
+            "n": 30,
+            "wins": 10,
+            "net": -51.9395,
+            "pf": 0.362,
+            "expectancy": -1.7313
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "n": 17,
+            "wins": 4,
+            "net": -38.6244,
+            "pf": 0.312,
+            "expectancy": -2.272
+          },
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 4,
+            "net": -2.1788,
+            "pf": 0.771,
+            "expectancy": -0.3113
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 1,
+            "net": -8.189,
+            "pf": 0.249,
+            "expectancy": -2.0473
+          },
+          "SOLUSDT": {
+            "n": 2,
+            "wins": 1,
+            "net": -2.9474,
+            "pf": 0.396,
+            "expectancy": -1.4737
+          }
+        },
+        "funding_net": 0.020797
+      },
+      "qualified": false
+    },
+    "trend_breakout": {
+      "train": {
+        "n": 76,
+        "wins": 34,
+        "net": -39.5219,
+        "pf": 0.759,
+        "expectancy": -0.52,
+        "net_r": -7.988,
+        "max_dd_pct": 6.37,
+        "fills": 76,
+        "setups": 107,
+        "counts": {
+          "scans": 7831,
+          "reason:WAIT_SETUP": 1941,
+          "reason:WATCH_15M_CONFIRM": 1577,
+          "reason:LIMIT_ARMED": 191,
+          "setups": 107,
+          "setup:TREND_PULLBACK": 78,
+          "fills": 76,
+          "reason:TARGET_ROOM": 229,
+          "funding_events": 79,
+          "reason:MODULE_DISABLED": 3184,
+          "closed": 76,
+          "reason:VOLATILITY_SHOCK": 400,
+          "portfolio_block": 131,
+          "duplicate_setup_block": 84,
+          "reason:NET_RR": 108,
+          "reason:SL_DISTANCE": 198,
+          "reason:STRUCTURE_INVALID": 3,
+          "setup:VOLATILITY_BREAKOUT": 29,
+          "session_block": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 49,
+            "wins": 21,
+            "net": -29.4961,
+            "pf": 0.732,
+            "expectancy": -0.602
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 27,
+            "wins": 13,
+            "net": -10.0258,
+            "pf": 0.814,
+            "expectancy": -0.3713
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 19,
+            "wins": 7,
+            "net": -22.116,
+            "pf": 0.598,
+            "expectancy": -1.164
+          },
+          "CLUSDT": {
+            "n": 18,
+            "wins": 9,
+            "net": -0.815,
+            "pf": 0.975,
+            "expectancy": -0.0453
+          },
+          "BTCUSDT": {
+            "n": 26,
+            "wins": 8,
+            "net": -33.8563,
+            "pf": 0.495,
+            "expectancy": -1.3022
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 10,
+            "net": 17.2654,
+            "pf": 2.868,
+            "expectancy": 1.3281
+          }
+        },
+        "funding_net": 0.399897
+      },
+      "validation": {
+        "n": 32,
+        "wins": 18,
+        "net": 19.3602,
+        "pf": 1.33,
+        "expectancy": 0.605,
+        "net_r": 4.626,
+        "max_dd_pct": 1.979,
+        "fills": 32,
+        "setups": 47,
+        "counts": {
+          "scans": 4711,
+          "reason:WAIT_SETUP": 972,
+          "reason:WATCH_15M_CONFIRM": 804,
+          "reason:SL_DISTANCE": 136,
+          "reason:MODULE_DISABLED": 2205,
+          "reason:VOLATILITY_SHOCK": 337,
+          "reason:TARGET_ROOM": 85,
+          "reason:LIMIT_ARMED": 84,
+          "setups": 47,
+          "setup:TREND_PULLBACK": 21,
+          "fills": 32,
+          "funding_events": 28,
+          "closed": 32,
+          "duplicate_setup_block": 37,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "reason:STRUCTURE_INVALID": 3,
+          "reason:NET_RR": 85,
+          "portfolio_block": 36,
+          "invalidated": 2,
+          "session_block": 3
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 12,
+            "wins": 6,
+            "net": 1.7795,
+            "pf": 1.081,
+            "expectancy": 0.1483
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 17.5807,
+            "pf": 1.479,
+            "expectancy": 0.879
+          }
+        },
+        "symbols": {
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 2,
+            "net": -14.119,
+            "pf": 0.236,
+            "expectancy": -2.017
+          },
+          "SOLUSDT": {
+            "n": 11,
+            "wins": 7,
+            "net": 13.6409,
+            "pf": 1.67,
+            "expectancy": 1.2401
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 2,
+            "net": 0.7505,
+            "pf": 1.128,
+            "expectancy": 0.1876
+          },
+          "BTCUSDT": {
+            "n": 10,
+            "wins": 7,
+            "net": 19.0878,
+            "pf": 2.368,
+            "expectancy": 1.9088
+          }
+        },
+        "funding_net": -0.080846
+      },
+      "stress_train": {
+        "n": 76,
+        "wins": 33,
+        "net": -63.5506,
+        "pf": 0.631,
+        "expectancy": -0.8362,
+        "net_r": -13.75,
+        "max_dd_pct": 7.436,
+        "fills": 76,
+        "setups": 107,
+        "counts": {
+          "scans": 7831,
+          "reason:WAIT_SETUP": 1941,
+          "reason:WATCH_15M_CONFIRM": 1577,
+          "reason:LIMIT_ARMED": 191,
+          "setups": 107,
+          "setup:TREND_PULLBACK": 78,
+          "fills": 76,
+          "reason:TARGET_ROOM": 229,
+          "funding_events": 79,
+          "reason:MODULE_DISABLED": 3184,
+          "closed": 76,
+          "reason:VOLATILITY_SHOCK": 400,
+          "portfolio_block": 131,
+          "duplicate_setup_block": 84,
+          "reason:NET_RR": 108,
+          "reason:SL_DISTANCE": 198,
+          "reason:STRUCTURE_INVALID": 3,
+          "setup:VOLATILITY_BREAKOUT": 29,
+          "session_block": 2
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 49,
+            "wins": 21,
+            "net": -43.3066,
+            "pf": 0.623,
+            "expectancy": -0.8838
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 27,
+            "wins": 12,
+            "net": -20.244,
+            "pf": 0.649,
+            "expectancy": -0.7498
+          }
+        },
+        "symbols": {
+          "SOLUSDT": {
+            "n": 19,
+            "wins": 7,
+            "net": -27.0186,
+            "pf": 0.517,
+            "expectancy": -1.422
+          },
+          "CLUSDT": {
+            "n": 18,
+            "wins": 8,
+            "net": -6.8819,
+            "pf": 0.802,
+            "expectancy": -0.3823
+          },
+          "BTCUSDT": {
+            "n": 26,
+            "wins": 8,
+            "net": -42.2402,
+            "pf": 0.408,
+            "expectancy": -1.6246
+          },
+          "XAUUSDT": {
+            "n": 13,
+            "wins": 10,
+            "net": 12.59,
+            "pf": 2.22,
+            "expectancy": 0.9685
+          }
+        },
+        "funding_net": 0.404715
+      },
+      "stress_validation": {
+        "n": 32,
+        "wins": 18,
+        "net": 8.2581,
+        "pf": 1.134,
+        "expectancy": 0.2581,
+        "net_r": 1.816,
+        "max_dd_pct": 2.155,
+        "fills": 32,
+        "setups": 47,
+        "counts": {
+          "scans": 4711,
+          "reason:WAIT_SETUP": 972,
+          "reason:WATCH_15M_CONFIRM": 804,
+          "reason:SL_DISTANCE": 136,
+          "reason:MODULE_DISABLED": 2205,
+          "reason:VOLATILITY_SHOCK": 337,
+          "reason:TARGET_ROOM": 85,
+          "reason:LIMIT_ARMED": 84,
+          "setups": 47,
+          "setup:TREND_PULLBACK": 21,
+          "fills": 32,
+          "funding_events": 28,
+          "closed": 32,
+          "duplicate_setup_block": 37,
+          "setup:VOLATILITY_BREAKOUT": 26,
+          "reason:STRUCTURE_INVALID": 3,
+          "reason:NET_RR": 85,
+          "portfolio_block": 36,
+          "invalidated": 2,
+          "session_block": 3
+        },
+        "modules": {
+          "TREND_PULLBACK": {
+            "n": 12,
+            "wins": 6,
+            "net": -2.3285,
+            "pf": 0.9,
+            "expectancy": -0.194
+          },
+          "VOLATILITY_BREAKOUT": {
+            "n": 20,
+            "wins": 12,
+            "net": 10.5866,
+            "pf": 1.277,
+            "expectancy": 0.5293
+          }
+        },
+        "symbols": {
+          "XAUUSDT": {
+            "n": 7,
+            "wins": 2,
+            "net": -16.1027,
+            "pf": 0.184,
+            "expectancy": -2.3004
+          },
+          "SOLUSDT": {
+            "n": 11,
+            "wins": 7,
+            "net": 9.917,
+            "pf": 1.491,
+            "expectancy": 0.9015
+          },
+          "CLUSDT": {
+            "n": 4,
+            "wins": 2,
+            "net": -0.6884,
+            "pf": 0.896,
+            "expectancy": -0.1721
+          },
+          "BTCUSDT": {
+            "n": 10,
+            "wins": 7,
+            "net": 15.1322,
+            "pf": 2.006,
+            "expectancy": 1.5132
+          }
+        },
+        "funding_net": -0.08256
+      },
+      "qualified": false
+    }
+  },
+  "limitations": "5m limit touch proxy, conservative adverse-first ordering, fees+reserve, funding uses settlement bar open not mark; crypto 24/7; commodities weekly FX approximation, no holiday calendar; no historical L2 or exact order latency.",
+  "selected": "breakout_only",
+  "selected_profile": {
+    "name": "breakout_only",
+    "slope": 0.2,
+    "rvol": 1.2,
+    "compression": 0.5,
+    "fib_low": 0.3,
+    "fib_high": 0.786,
+    "trigger": "balanced",
+    "target": 2.5,
+    "stop_floor": 0.7,
+    "horizon": 64,
+    "modules": [
+      "VOLATILITY_BREAKOUT"
+    ]
+  },
+  "calibration_qualified": false,
+  "observed_recent": {
+    "n": 6,
+    "wins": 1,
+    "net": -10.0082,
+    "pf": 0.389,
+    "expectancy": -1.668,
+    "net_r": -2.481,
+    "max_dd_pct": 2.109,
+    "fills": 6,
+    "setups": 9,
+    "counts": {
+      "scans": 3735,
+      "reason:MODULE_DISABLED": 3430,
+      "reason:VOLATILITY_SHOCK": 213,
+      "reason:WATCH_15M_CONFIRM": 54,
+      "reason:SL_DISTANCE": 5,
+      "reason:TARGET_ROOM": 12,
+      "reason:LIMIT_ARMED": 12,
+      "setups": 9,
+      "setup:VOLATILITY_BREAKOUT": 9,
+      "fills": 6,
+      "portfolio_block": 14,
+      "duplicate_setup_block": 3,
+      "closed": 6,
+      "reason:NET_RR": 8,
+      "funding_events": 7,
+      "reason:STRUCTURE_INVALID": 1
+    },
+    "modules": {
+      "VOLATILITY_BREAKOUT": {
+        "n": 6,
+        "wins": 1,
+        "net": -10.0082,
+        "pf": 0.389,
+        "expectancy": -1.668
+      }
+    },
+    "symbols": {
+      "SOLUSDT": {
+        "n": 3,
+        "wins": 0,
+        "net": -10.8008,
+        "pf": 0.0,
+        "expectancy": -3.6003
+      },
+      "XAUUSDT": {
+        "n": 1,
+        "wins": 0,
+        "net": -1.7497,
+        "pf": 0.0,
+        "expectancy": -1.7497
+      },
+      "BTCUSDT": {
+        "n": 2,
+        "wins": 1,
+        "net": 2.5422,
+        "pf": 1.662,
+        "expectancy": 1.2711
+      }
+    },
+    "funding_net": 0.001009
+  },
+  "observed_recent_stress": {
+    "n": 6,
+    "wins": 1,
+    "net": -11.4003,
+    "pf": 0.339,
+    "expectancy": -1.9,
+    "net_r": -2.718,
+    "max_dd_pct": 2.186,
+    "fills": 6,
+    "setups": 9,
+    "counts": {
+      "scans": 3735,
+      "reason:MODULE_DISABLED": 3430,
+      "reason:VOLATILITY_SHOCK": 213,
+      "reason:WATCH_15M_CONFIRM": 54,
+      "reason:SL_DISTANCE": 5,
+      "reason:TARGET_ROOM": 12,
+      "reason:LIMIT_ARMED": 12,
+      "setups": 9,
+      "setup:VOLATILITY_BREAKOUT": 9,
+      "fills": 6,
+      "portfolio_block": 14,
+      "duplicate_setup_block": 3,
+      "closed": 6,
+      "reason:NET_RR": 8,
+      "funding_events": 7,
+      "reason:STRUCTURE_INVALID": 1
+    },
+    "modules": {
+      "VOLATILITY_BREAKOUT": {
+        "n": 6,
+        "wins": 1,
+        "net": -11.4003,
+        "pf": 0.339,
+        "expectancy": -1.9
+      }
+    },
+    "symbols": {
+      "SOLUSDT": {
+        "n": 3,
+        "wins": 0,
+        "net": -10.937,
+        "pf": 0.0,
+        "expectancy": -3.6457
+      },
+      "XAUUSDT": {
+        "n": 1,
+        "wins": 0,
+        "net": -2.11,
+        "pf": 0.0,
+        "expectancy": -2.11
+      },
+      "BTCUSDT": {
+        "n": 2,
+        "wins": 1,
+        "net": 1.6467,
+        "pf": 1.392,
+        "expectancy": 0.8234
+      }
+    },
+    "funding_net": 0.002801
+  },
+  "fresh_independent": {
+    "n": 16,
+    "wins": 6,
+    "net": -11.0776,
+    "pf": 0.677,
+    "expectancy": -0.6923,
+    "net_r": -4.093,
+    "max_dd_pct": 3.033,
+    "fills": 16,
+    "setups": 19,
+    "counts": {
+      "scans": 9649,
+      "reason:MODULE_DISABLED": 8750,
+      "reason:WATCH_15M_CONFIRM": 187,
+      "reason:SL_DISTANCE": 10,
+      "reason:VOLATILITY_SHOCK": 584,
+      "reason:NET_RR": 38,
+      "reason:LIMIT_ARMED": 20,
+      "setups": 19,
+      "setup:VOLATILITY_BREAKOUT": 19,
+      "fills": 16,
+      "closed": 16,
+      "reason:TARGET_ROOM": 57,
+      "portfolio_block": 9,
+      "funding_events": 19,
+      "invalidated": 1,
+      "reason:STRUCTURE_INVALID": 3,
+      "duplicate_setup_block": 1
+    },
+    "modules": {
+      "VOLATILITY_BREAKOUT": {
+        "n": 16,
+        "wins": 6,
+        "net": -11.0776,
+        "pf": 0.677,
+        "expectancy": -0.6923
+      }
+    },
+    "symbols": {
+      "SOLUSDT": {
+        "n": 6,
+        "wins": 1,
+        "net": -14.2958,
+        "pf": 0.186,
+        "expectancy": -2.3826
+      },
+      "CLUSDT": {
+        "n": 8,
+        "wins": 3,
+        "net": -3.9358,
+        "pf": 0.765,
+        "expectancy": -0.492
+      },
+      "BTCUSDT": {
+        "n": 1,
+        "wins": 1,
+        "net": 2.4173,
+        "pf": null,
+        "expectancy": 2.4173
+      },
+      "XAUUSDT": {
+        "n": 1,
+        "wins": 1,
+        "net": 4.7367,
+        "pf": null,
+        "expectancy": 4.7367
+      }
+    },
+    "funding_net": 0.22443
+  },
+  "fresh_independent_stress": {
+    "n": 16,
+    "wins": 6,
+    "net": -16.9663,
+    "pf": 0.549,
+    "expectancy": -1.0604,
+    "net_r": -5.052,
+    "max_dd_pct": 3.489,
+    "fills": 16,
+    "setups": 19,
+    "counts": {
+      "scans": 9649,
+      "reason:MODULE_DISABLED": 8750,
+      "reason:WATCH_15M_CONFIRM": 187,
+      "reason:SL_DISTANCE": 10,
+      "reason:VOLATILITY_SHOCK": 584,
+      "reason:NET_RR": 38,
+      "reason:LIMIT_ARMED": 20,
+      "setups": 19,
+      "setup:VOLATILITY_BREAKOUT": 19,
+      "fills": 16,
+      "closed": 16,
+      "reason:TARGET_ROOM": 57,
+      "portfolio_block": 9,
+      "funding_events": 19,
+      "invalidated": 1,
+      "reason:STRUCTURE_INVALID": 3,
+      "duplicate_setup_block": 1
+    },
+    "modules": {
+      "VOLATILITY_BREAKOUT": {
+        "n": 16,
+        "wins": 6,
+        "net": -16.9663,
+        "pf": 0.549,
+        "expectancy": -1.0604
+      }
+    },
+    "symbols": {
+      "SOLUSDT": {
+        "n": 6,
+        "wins": 1,
+        "net": -16.3297,
+        "pf": 0.143,
+        "expectancy": -2.7216
+      },
+      "CLUSDT": {
+        "n": 8,
+        "wins": 3,
+        "net": -7.0699,
+        "pf": 0.619,
+        "expectancy": -0.8837
+      },
+      "BTCUSDT": {
+        "n": 1,
+        "wins": 1,
+        "net": 2.0583,
+        "pf": null,
+        "expectancy": 2.0583
+      },
+      "XAUUSDT": {
+        "n": 1,
+        "wins": 1,
+        "net": 4.3751,
+        "pf": null,
+        "expectancy": 4.3751
+      }
+    },
+    "funding_net": 0.224087
+  },
+  "promotion_qualified": false,
+  "production_activation": false,
+  "decision": "No profile qualified on calibration/validation and stressed costs. Locked fresh independent negative. Preserve V3.2 PAPER; only chart/log hygiene deployed.",
+  "data_integrity": "85d 24,480 continuous 5m rows per symbol; original history-candles pagination dropped one interval/page, repaired using exact API candles and recent overlapping data, no interpolation. Original recent V4 four hashes matched; older V4 had 24 missing rows per symbol, independently re-tested on filled exact rows.",
+  "v40_older_gap_recheck": {
+    "window": [
+      1794182400000,
+      1795500000000
+    ],
+    "normal": {
+      "n": 14,
+      "wins": 5,
+      "net": -13.8304,
+      "pf": 0.528,
+      "expectancy": -0.9879,
+      "net_r": -3.423,
+      "max_dd_pct": 2.328,
+      "fills": 14,
+      "setups": 24,
+      "counts": {
+        "scans": 5696,
+        "reason:VOLATILITY_SHOCK": 160,
+        "reason:MODULE_DISABLED": 2790,
+        "reason:WAIT_SETUP": 2645,
+        "reason:LIMIT_ARMED": 24,
+        "setups": 24,
+        "setup:LIQUIDITY_REVERSAL": 24,
+        "fills": 14,
+        "closed": 14,
+        "reason:TARGET_ROOM": 62,
+        "reason:NET_RR": 15,
+        "session_block": 10
+      },
+      "modules": {
+        "LIQUIDITY_REVERSAL": {
+          "n": 14,
+          "wins": 5,
+          "net": -13.8304,
+          "pf": 0.528,
+          "expectancy": -0.9879
+        }
+      },
+      "symbols": {
+        "CLUSDT": {
+          "n": 5,
+          "wins": 2,
+          "net": 1.6715,
+          "pf": 1.212,
+          "expectancy": 0.3343
+        },
+        "SOLUSDT": {
+          "n": 5,
+          "wins": 2,
+          "net": -7.2724,
+          "pf": 0.426,
+          "expectancy": -1.4545
+        },
+        "BTCUSDT": {
+          "n": 4,
+          "wins": 1,
+          "net": -8.2296,
+          "pf": 0.061,
+          "expectancy": -2.0574
+        }
+      }
+    },
+    "stress": {
+      "n": 14,
+      "wins": 5,
+      "net": -18.9212,
+      "pf": 0.415,
+      "expectancy": -1.3515,
+      "net_r": -4.355,
+      "max_dd_pct": 2.595,
+      "fills": 14,
+      "setups": 24,
+      "counts": {
+        "scans": 5696,
+        "reason:VOLATILITY_SHOCK": 160,
+        "reason:MODULE_DISABLED": 2790,
+        "reason:WAIT_SETUP": 2645,
+        "reason:LIMIT_ARMED": 24,
+        "setups": 24,
+        "setup:LIQUIDITY_REVERSAL": 24,
+        "fills": 14,
+        "closed": 14,
+        "reason:TARGET_ROOM": 62,
+        "reason:NET_RR": 15,
+        "session_block": 10
+      },
+      "modules": {
+        "LIQUIDITY_REVERSAL": {
+          "n": 14,
+          "wins": 5,
+          "net": -18.9212,
+          "pf": 0.415,
+          "expectancy": -1.3515
+        }
+      },
+      "symbols": {
+        "CLUSDT": {
+          "n": 5,
+          "wins": 2,
+          "net": -0.1255,
+          "pf": 0.986,
+          "expectancy": -0.0251
+        },
+        "SOLUSDT": {
+          "n": 5,
+          "wins": 2,
+          "net": -9.1249,
+          "pf": 0.325,
+          "expectancy": -1.825
+        },
+        "BTCUSDT": {
+          "n": 4,
+          "wins": 1,
+          "net": -9.6708,
+          "pf": 0.018,
+          "expectancy": -2.4177
+        }
+      }
+    },
+    "limitation": "Old V4 fee/session model; no funding, not directly comparable to V4.1."
+  }
+}

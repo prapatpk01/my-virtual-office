@@ -24,7 +24,9 @@ First ten profiles evaluated on calibration/validation; no two-window positive p
 
 The latest V4 recheck PF 1.638, DD 0.661%, 3/6 wins and +$2.85 with 1.5x costs do not establish an edge. Older independent PF 0.40 and negative net, and calibration slightly negative. **No profile qualified.** The reversal-patience profile is a research lead only, not a recommendation or guarantee. Trend and breakout remain implemented but were not selected. Keep V3.2 PAPER active; do not activate V4 in its current state or switch LIVE. Require profitable calibration/validation, at least two separate independent samples with sufficient trades and positive expectancy under cost stress, then a forward PAPER trial before promotion.
 
-Exact results and candle hashes: `docs/sentinel_v4_backtest_2026-12-25.json`.
+Exact original results and candle hashes: `docs/sentinel_v4_backtest_2026-12-25.json`.
+
+**Replay correction (V4.1 research):** re-tested identical 55,700 candle rows, all eight original file hashes matched. Corrected intrabar TP1/new-lock ordering and same-bar portfolio capacity. Locked V4 results unchanged, all 15 profiles remain unqualified. V3.2 corrected baseline: calibration 99 closes / -$92.51 / PF 0.466; validation 47 / -$23.34 / PF 0.667; latest 62 / -$69.11 / PF 0.376. Original JSON and table are retained for audit, not current corrected estimates. See [V4.1 research](sentinel_v41_research.md). No production logic changed. Subsequent pagination audit also found 24 missing rows per symbol in the original older window; the locked V4 profile with repaired exact OHLCV remains negative: 14 closes, -$13.83, PF 0.528. No tuning after independent evaluation.
 
 ## Reproduce
 

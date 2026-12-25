@@ -52,6 +52,8 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
     stream=sys.stdout,
 )
+# Font cache creation is normal at first render. Keep all warnings/errors.
+logging.getLogger("matplotlib.font_manager").setLevel(logging.WARNING)
 logger = logging.getLogger("run_bot")
 
 

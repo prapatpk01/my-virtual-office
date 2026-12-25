@@ -53,11 +53,37 @@ def smoke_baseline(data,prep_data):
     # Baseline's pending veto is reapplied to the precomputed same-bar plan in simulate().
     return prep_data
 
-def simulate(data,pre,start,end,profile=None,fee_multiplier=1.,only_modules=None):
+def position_bar_events(tr, x, ts):
+    """Return ordered exit events without using the opening price after TP1.
+
+    Adverse-first for the pre-existing stop; if TP1 and its new lock can
+    both be touched, conservatively assume TP1 then lock at the lock price.
+    A gap through an already active stop is filled at the opening price.
+    """
+    p=tr['p'];sg=1 if p['side']=='long' else -1
+    adv=x.low if sg==1 else x.high;fav=x.high if sg==1 else x.low
+    stop=tr['stop']
+    if sg*(x.open-stop)<=0:return [('GAP_SL',x.open)]
+    if not tr['trim'] and ts-tr['ts']>=p.get('time_bars',8)*TF and sg*(x.open-p['entry'])<.5*abs(p['entry']-p['sl']):
+        return [('TIME',x.open)]
+    if sg*(adv-stop)<=0:return [('SL',stop)]
+    if not tr['trim'] and sg*(fav-p['tp1'])>=0:
+        lock=p['entry']+sg*.15*abs(p['entry']-p['sl'])
+        if sg*(adv-lock)<=0:return [('TP1',p['tp1']),('TP1_THEN_LOCK',lock)]
+        if sg*(fav-p['tp'])>=0:return [('TP1',p['tp1']),('TP2',p['tp'])]
+        return [('TP1',p['tp1'])]
+    if tr['trim'] and sg*(fav-p['tp'])>=0:return [('TP2',p['tp'])]
+    return []
+
+def portfolio_slot_blocked(sym, side, reserved):
+    """Capacity remains reserved throughout the bar, including same-bar exits."""
+    return len(reserved)>=2 or (sym in ('BTCUSDT','SOLUSDT') and any(y in ('BTCUSDT','SOLUSDT') and d==side for y,d in reserved.items()))
+
+def simulate(data,pre,start,end,profile=None,fee_multiplier=1.,only_modules=None, *, decision_fn=None, funding=None, market_sessions=False, swing=False):
     balances=1000.;peak=balances;maxdd=0.;pending={};positions={};cool={};count=collections.Counter();by_module=collections.defaultdict(list);by_sym=collections.defaultdict(list);trades=[];daily=0.;daybase=1000.;day=None;fee=FEE*fee_multiplier;reserve=EXEC_RESERVE*fee_multiplier
     events={sym:{x.timestamp:x for x in b if start<=x.timestamp<end} for sym,(b,m,h) in data.items()}
     times=sorted(set().union(*(set(v) for v in events.values())))
-    marks={}
+    marks={};used={sym:set() for sym in SYMS};armed={sym:set() for sym in SYMS};funding_net=0.
     def sign(p):return 1 if p['side']=='long' else -1
     def leg(trade,px,frac):
         p=trade['p'];qty=trade['qty']*frac
@@ -70,6 +96,15 @@ def simulate(data,pre,start,end,profile=None,fee_multiplier=1.,only_modules=None
         return balances+sum((sign(tr['p'])*(marks.get(sym,tr['p']['entry'])-tr['p']['entry'])-fee*(tr['p']['entry']+marks.get(sym,tr['p']['entry']))-reserve*tr['p']['entry'])*tr['qty']*(1-tr['trim']) for sym,tr in positions.items())
     for ts in times:
         if day!=ts//DAY:day=ts//DAY;daily=0.;daybase=balances
+        # Actual reported settlement times; bar-open price approximates mark price.
+        # Only positions carried into settlement are charged; new entries later in bar are not.
+        if funding is not None:
+            for sym,tr in positions.items():
+                row=events[sym].get(ts);rates=funding.get(sym,{})
+                if ts in rates:
+                    price=row.open if row else marks.get(sym,tr['p']['entry'])
+                    cost=-sign(tr['p'])*tr['qty']*(1-tr['trim'])*price*rates[ts]
+                    balances+=cost;daily+=cost;tr['pnl']+=cost;funding_net+=cost;count['funding_events']+=1
         # Evaluate on bar open using only completed M15/H1. Close price for trail is prior M15 close.
         if ts%TF==0:
             for sym in SYMS:
@@ -84,58 +119,62 @@ def simulate(data,pre,start,end,profile=None,fee_multiplier=1.,only_modules=None
                 old=pending.get(sym)
                 if old and (ts-(old['ts']+TF)>=3*TF or ts-old.get('last_seen',ts)>TF):old=None
                 if profile is not None:
-                    f=fd.get(ts,{'reason':'STALE_OR_MISSING'});d,p=v4.decide(f,profile)
+                    f=fd.get(ts,{'reason':'STALE_OR_MISSING'});d,p=(decision_fn or v4.decide)(f,profile)
                 else:
                     d,p=bd.get(ts,({'reason':'STALE_OR_MISSING','regime':'WARMUP'},None))
                 count['scans']+=1;count['reason:'+d['reason']]+=1
+                if swing and p and (p.get('setup_key') in used[sym] or (p.get('setup_key') in armed[sym] and (not old or old.get('setup_key')!=p.get('setup_key')))):
+                    pending.pop(sym,None);count['duplicate_setup_block']+=1;continue
                 if p and (only_modules is None or p['module'] in only_modules):
                     count['setups']+=1;count['setup:'+p['module']]+=1
                     # V3.2 baseline retains veto semantics on opposite unfilled plans.
                     if profile is None and old and p['side']!=old['side']:
                         selected,veto=v3.arbitrate([p,dict(old,veto_watch=True)],d.get('regime','').lower())
                         if selected is None or selected.get('veto_watch'):pending.pop(sym,None);count['veto']+=1;continue
-                    pending[sym]=dict(p,last_seen=ts)
-                elif old and d.get('regime') not in ('SHOCK','WARMUP','WAIT_DATA') and (profile is None or d.get('active_module')==old['module'] and d.get('regime') in (old['side'].upper(),'NEUTRAL')):
+                    if swing and old and old.get('setup_key')==p.get('setup_key'):
+                        pending[sym]=dict(old,last_seen=ts)  # do not chase or extend same plan
+                    else:
+                        pending[sym]=dict(p,last_seen=ts)
+                        if swing and p.get('setup_key') is not None:armed[sym].add(p['setup_key'])
+                elif old and (not swing or d.get('setup_key')==old.get('setup_key')) and d.get('regime') not in ('SHOCK','WARMUP','WAIT_DATA') and (profile is None or d.get('active_module')==old['module'] and d.get('regime') in (old['side'].upper(),'NEUTRAL')):
                     pending[sym]=dict(old,last_seen=ts)
                 else:pending.pop(sym,None)
-        # Existing positions evaluated first. On an ambiguous bar, stop is adverse-first.
+        # All bar-open marks and capacity are captured before looking at any
+        # symbol's future highs/lows. Intrabar exits cannot free slots or margin
+        # for an entry in another symbol with unknown event ordering.
+        for sym in SYMS:
+            if ts in events[sym]:marks[sym]=events[sym][ts].open
+        reserved={sym:tr['p']['side'] for sym,tr in positions.items()}
+        equity_cap=open_equity()
+        available_cap=balances-sum(tr['qty']*tr['p']['entry']*(1-tr['trim'])/20 for tr in positions.values())
+        daily_at_open=daily
         for sym in SYMS:
             x=events[sym].get(ts)
-            if x is None:continue
-            marks[sym]=x.open
-            if sym not in positions:continue
-            tr=positions[sym];p=tr['p'];sg=sign(p);adv=x.low if sg==1 else x.high;fav=x.high if sg==1 else x.low
-            # Opening gap hits hard stop first; otherwise evaluate the time exit at
-            # the opening quote before looking at that bar's future extremes.
-            if sg*(x.open-tr['stop'])<=0:settle(sym,x.open,'GAP_SL',ts);continue
-            if not tr['trim'] and ts-tr['ts']>=p.get('time_bars',8)*TF and sg*(x.open-p['entry'])<.5*abs(p['entry']-p['sl']):settle(sym,x.open,'TIME',ts);continue
-            if sg*(adv-tr['stop'])<=0:
-                px=min(x.open,tr['stop']) if sg==1 else max(x.open,tr['stop']);settle(sym,px,'SL',ts);continue
-            if not tr['trim'] and sg*(fav-p['tp1'])>=0:
-                net=leg(tr,p['tp1'],.5);balances+=net;daily+=net;tr['pnl']+=net;tr['trim']=.5;tr['stop']=p['entry']+sg*.15*abs(p['entry']-p['sl'])
-                # The new BE stop might have hit after TP1: conservative if both in same bar.
-                # Opening gap hits hard stop first; otherwise evaluate the time exit at
-            # the opening quote before looking at that bar's future extremes.
-            if sg*(x.open-tr['stop'])<=0:settle(sym,x.open,'GAP_SL',ts);continue
-            if not tr['trim'] and ts-tr['ts']>=p.get('time_bars',8)*TF and sg*(x.open-p['entry'])<.5*abs(p['entry']-p['sl']):settle(sym,x.open,'TIME',ts);continue
-            if sg*(adv-tr['stop'])<=0:settle(sym,tr['stop'],'TP1_THEN_LOCK',ts);continue
-            if tr['trim'] and sg*(fav-p['tp'])>=0:settle(sym,p['tp'],'TP2',ts);continue
+            if x is None or sym not in positions:continue
+            tr=positions[sym];p=tr['p'];sg=sign(p)
+            for why,px in position_bar_events(tr,x,ts):
+                if why=='TP1':
+                    net=leg(tr,px,.5);balances+=net;daily+=net;tr['pnl']+=net;tr['trim']=.5
+                    tr['stop']=p['entry']+sg*.15*abs(p['entry']-p['sl'])
+                else:settle(sym,px,why,ts)
         # Limit entry proxy: next 5m candle can touch, with half reserve as minimum side quote offset.
         for sym in SYMS:
             x=events[sym].get(ts);p=pending.get(sym)
             if not x or not p or sym in positions:continue
-            if not fx_entry_allowed(ts):pending.pop(sym,None);count["session_block"]+=1;continue
+            if (not market_sessions or sym in ('XAUUSDT','CLUSDT')) and not fx_entry_allowed(ts):pending.pop(sym,None);count["session_block"]+=1;continue
             sg=sign(p);adv=x.low if sg==1 else x.high;fav=x.high if sg==1 else x.low
             if ts>=p['ts']+4*TF or sg*(x.open-p.get('stop',p['sl']))<=0 or sg*(p['tp1']-x.open)<=0:
                 pending.pop(sym,None);count['invalidated']+=1;continue
             if sg*(adv-p['entry'])>-.0003*p['entry']:continue
-            if ts<cool.get(sym,0) or len(positions)>=2 or (sym in ('BTCUSDT','SOLUSDT') and any(y in ('BTCUSDT','SOLUSDT') and tr['p']['side']==p['side'] for y,tr in positions.items())):count['portfolio_block']+=1;continue
-            equity=open_equity();available=balances-sum(tr['qty']*tr['p']['entry']*(1-tr['trim'])/20 for tr in positions.values())
-            if daybase<=0 or daily<=-.02*daybase or equity<=.98*daybase:count['daily_block']+=1;continue
+            if ts<cool.get(sym,0) or portfolio_slot_blocked(sym,p['side'],reserved):count['portfolio_block']+=1;continue
+            equity=min(equity_cap,open_equity());available=min(available_cap,balances-sum(tr['qty']*tr['p']['entry']*(1-tr['trim'])/20 for tr in positions.values()))
+            if daybase<=0 or min(daily_at_open,daily)<=-.02*daybase or equity<=.98*daybase:count['daily_block']+=1;continue
             risk_per=abs(p['entry']-p['sl'])+fee*(p['entry']+p['sl'])+reserve*p['entry']
             qty=min(equity*.005/risk_per,min(20.,available*.95)*20/p['entry'])
             if qty<=0:continue
             positions[sym]=dict(p=p,qty=qty,risk_dollars=risk_per*qty,ts=ts,trim=0.,pnl=0.,stop=p['sl']);pending.pop(sym,None);count['fills']+=1
+            reserved[sym]=p['side'];available_cap-=qty*p['entry']/20
+            if swing and p.get('setup_key') is not None:used[sym].add(p['setup_key'])
             # No favorable exits on entry bar; adverse stop always possible.
             if sg*(adv-p['sl'])<=0:settle(sym,p['sl'],'ENTRY_BAR_SL',ts)
         for sym in SYMS:
@@ -147,6 +186,7 @@ def simulate(data,pre,start,end,profile=None,fee_multiplier=1.,only_modules=None
         win=sum(x for x in vals if x>0);loss=-sum(x for x in vals if x<0)
         return dict(n=len(vals),wins=sum(x>0 for x in vals),net=round(sum(vals),4),pf=round(win/loss,3) if loss else None,expectancy=round(sum(vals)/len(vals),4) if vals else 0.)
     res=metrics([t['pnl'] for t in trades]);res.update(net_r=round(sum(t['r'] for t in trades),3),max_dd_pct=round(maxdd*100,3),fills=count['fills'],setups=count['setups'],counts=dict(count),modules={k:metrics(v) for k,v in by_module.items()},symbols={k:metrics(v) for k,v in by_sym.items()})
+    if funding is not None:res['funding_net']=round(funding_net,6)
     return res
 
 def main():
