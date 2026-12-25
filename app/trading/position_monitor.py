@@ -61,7 +61,7 @@ class PositionMonitor:
         health = payload.get("health") or payload.get("last_health") or {}
         version = saved.get("version") or str(health.get("model") or "")
         if module in MODULE_SHORT or version.startswith("STRUCTURE"):
-            banner = label(version if version.startswith("STRUCTURE") else "STRUCTURE3.1")
+            banner = label(version if version.startswith("STRUCTURE") else "STRUCTURE3.2")
             header = f"[{banner} | POSITION {event}]"
             if event == "MONITOR":
                 status=health.get("label","UNKNOWN")

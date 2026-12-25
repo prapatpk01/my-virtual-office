@@ -37,7 +37,7 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
     parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
            f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
            f"Context={q.get('regime','N/A')}",
-           " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items()),
+           module_summary(q) if str(version)=="STRUCTURE3.2" else " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items()),
            f"Veto={q.get('veto','N/A')}"]
     if q.get("shock_ratios"):
         ratios=q["shock_ratios"]
@@ -54,7 +54,7 @@ def replay(version, symbol, checked, setups, vetoes, reasons):
     modules=" ".join(f"{short}={setups.get(raw,0)}" for raw,short in MODULE_SHORT.items())
     return (f"[{label(version)} | REPLAY] {symbol_short(symbol)} | {checked} closed 15M bars | "
             f"Setups={sum(setups.values())} ({modules}) | Veto P/S/H={vetoes.get('PASS',0)}/{vetoes.get('SOFT_VETO',0)}/{vetoes.get('HARD_VETO',0)}"
-            f" | Wait: {_counts(reasons)} | Historical same-bar setups only; no pending-watch or fills/PnL")
+            f" | Wait: {_counts(reasons)} | " + ("Historical direct/staged setups; no pending-watch or fills/PnL" if version=="STRUCTURE3.2" else "Historical same-bar setups only; no pending-watch or fills/PnL"))
 
 
 def heartbeat(version, paper, elapsed, delay, interval, positions, status):
@@ -107,3 +107,27 @@ def module_details(version, symbol, closed_at, q):
                    f" NetRR={_value(risk['net_rr'])} (min 1.15) Q={_value(risk.get('score'))} Entry={_value(risk['entry'],'.6g')}")
         result.append(line)
     return result
+
+
+def module_summary(q):
+    """Three short parts in the same symbol scan event, not three log records."""
+    chunks=[]; details=q.get('details') or {}; watches=q.get('watches') or {}; statuses=q.get('modules') or {}
+    fields={'BB_TRENDLINE':('GapATR','TLgapATR','BBgapATR'),
+            'OB_STRUCTURE_VWAP':('BOSage','OBgapATR','VWAPgapATR'),
+            'FIB_TRENDLINE_PROFILE':('FibPct','TLgapATR','VPgapATR')}
+    global_block=q.get('reason') if q.get('regime') in ('SHOCK','WARMUP','WAIT_DATA') else None
+    for raw,short in MODULE_SHORT.items():
+        d=details.get(raw) or {}; w=watches.get(raw); state=statuses.get(raw,'WAIT')
+        if global_block: chunks.append(f'{short}=BLOCK:{global_block}'); continue
+        if not d: chunks.append(f'{short}={state}'); continue
+        vals=(w or d).get('values') or {}; missing=(w or d).get('missing') or []
+        metrics=' '.join(f'{key}={_value(vals[key])}{"%" if key=="FibPct" else ""}' for key in fields[raw] if vals.get(key) is not None)
+        side=str((w or d).get('side','?')).upper(); checks=f'{d.get("passed",0)}/{d.get("total",0)}' if not w else 'staged'
+        line=f'{short}={state} {side} {checks}'
+        if missing: line+=' wait:'+','.join(missing)
+        if w and w.get("preview_risk") not in (None,"PASS"): line+=f' risk:{w["preview_risk"]}'
+        if metrics: line+=' '+metrics
+        r=d.get('risk')
+        if r: line+=f' risk:{r["reason"]} SL={_value(r["sl_pct"])}% RR={_value(r["net_rr"])}'
+        chunks.append(line)
+    return ' | '.join(chunks)

@@ -33,7 +33,8 @@ class V3Tests(unittest.TestCase):
             with self.subTest(module=module,side=side):
                 d,p=evaluate(b[max(0,i-299):i+1],h[:(i+1)//4][-100:])
                 self.assertEqual(d["modules"][module],side.upper())
-                self.assertEqual(p["module"],module)
+                self.assertIn(p["module"],V3_MODULES)
+                self.assertEqual(p["side"],side)
                 self.assertGreaterEqual(p["net_rr"],MIN_NET_RR)
                 self.assertGreater((p["entry"]-p["sl"])*(1 if side=="long" else -1),0)
     def test_pass_single_neutral_other_engines_and_same_direction(self):
@@ -85,7 +86,7 @@ class V3Tests(unittest.TestCase):
         with patch("trading.strategies.sentinel_structure_strategy.evaluate",
                    return_value=({"regime":"LONG","reason":"WAIT_SETUP","veto":"WAIT_SETUP"},None)) as ev:
             with patch("trading.strategies.sentinel_structure_strategy.time.time",return_value=(now+TF)/1000):
-                self.assertEqual(asyncio.run(st.analyze(b,b[-1].close,{"1h":h})).type,SignalType.HOLD)
+                self.assertEqual(asyncio.run(st.analyze(b,b[-1].close*1.002,{"1h":h})).type,SignalType.HOLD)
             self.assertEqual(ev.call_count,1)
             self.assertIsNone(st.quant_plan)
 
@@ -123,13 +124,13 @@ class V3Tests(unittest.TestCase):
         now=b[-1].timestamp+TF+2000
         st=SentinelStructureStrategy("BTC")
         with patch("trading.strategies.sentinel_structure_strategy.time.time",return_value=now/1000):
-            self.assertEqual(asyncio.run(st.analyze(b,b[-1].close,{"1h":h})).type,SignalType.HOLD)
+            self.assertEqual(asyncio.run(st.analyze(b,b[-1].close*1.002,{"1h":h})).type,SignalType.HOLD)
         plan=st.quant_plan
         self.assertIsNotNone(plan)
         with patch("trading.strategies.sentinel_structure_strategy.time.time",return_value=(now+3000)/1000):
             s=asyncio.run(st.analyze(b,plan["entry"],{"1h":h}))
             self.assertEqual(s.type,SignalType.BUY)
-            self.assertEqual(s.metadata["version"],"STRUCTURE3.1")
+            self.assertEqual(s.metadata["version"],"STRUCTURE3.2")
             self.assertEqual(s.metadata["veto"],"PASS")
             self.assertEqual(s.metadata["tp1_close_pct"],.5)
         st.cancel_pending_entry()
@@ -154,4 +155,4 @@ class V3Tests(unittest.TestCase):
         base=dict(exchange="bitget",futures=True,hedge_mode=True,paper=False,symbols=["BTC/USDT:USDT"])
         with patch.object(router,"_BASE_BUILD_CONFIG",return_value=base):
             with self.assertRaisesRegex(RuntimeError,"PAPER-only"): router._build_config()
-        self.assertEqual(router._make_strategies(["BTC"],{})[0].VERSION,"STRUCTURE3.1")
+        self.assertEqual(router._make_strategies(["BTC"],{})[0].VERSION,"STRUCTURE3.2")

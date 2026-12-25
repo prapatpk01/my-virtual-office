@@ -12,8 +12,8 @@ from .sentinel_quant_strategy import (
 
 V3_MODULES = ("BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
 ALL_PILOT_MODULES = QUANT_MODULES + V3_MODULES
-VERSION = "STRUCTURE3.1"
-STRUCTURE_VERSIONS = ("STRUCTURE3.0", VERSION)
+VERSION = "STRUCTURE3.2"
+STRUCTURE_VERSIONS = ("STRUCTURE3.0", "STRUCTURE3.1", VERSION)
 MIN_NET_RR = 1.15
 
 
@@ -127,23 +127,32 @@ def fib_engine(b, atr, htf, profile):
     return None
 
 
-def make_plan(candidate,module,b,atr):
+def plan_risk(candidate, b, atr, hourly_atr=None):
+    """Stop behind structure with volatility-scaled bounds, not a fixed % floor.
+    Keep costs and minimum net RR intact. A quiet market can still be uneconomic.
+    """
     sign=1 if candidate["side"]=="long" else -1
-    px=b[-1].close
-    # Capped executable PAPER limit, never chase beyond the closed signal.
-    entry=px+sign*min(.0005*px,.10*atr)
-    stop=candidate["stop"]-sign*.20*atr
-    distance=sign*(entry-stop)
-    risk=max(distance,.0035*entry,.70*atr)
-    if distance<=0 or risk>min(.025*entry,4*atr): return None
+    px=b[-1].close; entry=px+sign*min(.0005*px,.10*atr)
+    distance=sign*(entry-(candidate["stop"]-sign*.20*atr))
+    ha=hourly_atr if hourly_atr and math.isfinite(hourly_atr) and hourly_atr>0 else atr
+    # H1 volatility allows structural stops wider than 4 M15 ATR when warranted.
+    # Do not expand risk merely to pass the fee hurdle.
+    risk=max(distance,.70*atr,min(.0035*entry,ha))
+    cap=min(.025*entry,max(4*atr,2*ha))
     stop=entry-sign*risk
     tier,target_r=("STRONG",2.2) if candidate["score"]>=.80 else ("STANDARD",2.0)
     tp1=entry+sign*1.5*risk; tp=entry+sign*target_r*risk
-    if min(entry,stop,tp,tp1)<=0: return None
     rr=net_rr(entry,stop,tp,candidate["side"],tp1,trim=.5)
-    if rr<MIN_NET_RR: return None
-    return dict(candidate,module=module,entry=entry,sl=stop,tp=tp,tp1=tp1,atr=atr,kind="limit",
-                ts=b[-1].timestamp,target_r=target_r,target_tier=tier,net_rr=rr)
+    reason=("SL_DISTANCE" if distance<=0 or risk>cap else "INVALID_PRICE" if min(entry,stop,tp,tp1)<=0 else "NET_RR" if rr<MIN_NET_RR else "PASS")
+    return dict(entry=entry,sl=stop,tp=tp,tp1=tp1,net_rr=rr,sl_pct=100*risk/entry,sl_atr=risk/atr,
+                cap_atr=cap/atr,score=candidate["score"],reason=reason,target_r=target_r,target_tier=tier)
+
+
+def make_plan(candidate,module,b,atr,hourly_atr=None):
+    r=plan_risk(candidate,b,atr,hourly_atr)
+    if r["reason"]!="PASS": return None
+    return dict(candidate,module=module,entry=r["entry"],sl=r["sl"],tp=r["tp"],tp1=r["tp1"],atr=atr,kind="limit",
+                ts=b[-1].timestamp,target_r=r["target_r"],target_tier=r["target_tier"],net_rr=r["net_rr"])
 
 
 def best_by_side(plans):
@@ -198,6 +207,17 @@ def active_prior_watch(prior, bar):
     return dict(prior,veto_watch=True)
 
 
+def pending_valid(prior,bar):
+    if not prior or prior.get("kind")!="limit" or not 1<= (bar.timestamp-prior.get("ts",bar.timestamp))//TF <=2:
+        return False
+    if (bar.timestamp-prior["ts"])%TF: return False
+    sign=1 if prior["side"]=="long" else -1
+    extreme=bar.low if sign==1 else bar.high
+    far=bar.high if sign==1 else bar.low
+    return (sign*(extreme-prior["sl"])>0 and sign*(prior.get("tp1",prior["tp"])-far)>0
+            and sign*(bar.close-prior.get("stop",prior["sl"]))>0)
+
+
 def evaluate(b,h,symbol="",prior_plan=None,diagnostics=False):
     d=dict(regime="WARMUP",reason="INSUFFICIENT_DATA",modules={})
     if len(b)<100 or len(h)<25: return d,None
@@ -210,7 +230,8 @@ def evaluate(b,h,symbol="",prior_plan=None,diagnostics=False):
     htf="long" if trend>.5*atr else "short" if trend<-.5*atr else "neutral"
     # Context is a confidence bonus, never a mandatory indicator stack.
     fair=vwap(b[-48:-1]);profile=volume_profile(b[-96:-1])
-    d.update(regime=htf.upper(),mean=fair,atr=atr,profile=profile)
+    ha=float(np.mean(true_ranges(h)[-15:-1]))
+    d.update(regime=htf.upper(),mean=fair,atr=atr,hourly_atr=ha,profile=profile)
     shock=tr[-1]>3.5*atr or true_ranges(h)[-1]>3.5*np.mean(true_ranges(h)[-15:-1])
     if shock and not diagnostics:
         d.update(regime="SHOCK",reason="VOLATILITY_SHOCK");return d,None
@@ -225,30 +246,44 @@ def evaluate(b,h,symbol="",prior_plan=None,diagnostics=False):
             candidates=(bb_engine(b,atr,htf),ob_engine(b,atr,htf,fair),fib_engine(b,atr,htf,profile)) if shock else None
             # Preserve the existing candidate calculation on normal candles.
             if candidates is not None:
-                d["details"]=explain(b,atr,fair,profile,candidates)
+                d["details"]=explain(b,atr,fair,profile,candidates,ha)
         except Exception:
             d["diagnostic_error"]="UNAVAILABLE"
     if shock:
         d.update(regime="SHOCK",reason="VOLATILITY_SHOCK");return d,None
     plans=[]
-    candidates=(bb_engine(b,atr,htf),ob_engine(b,atr,htf,fair),fib_engine(b,atr,htf,profile))
+    direct=(bb_engine(b,atr,htf),ob_engine(b,atr,htf,fair),fib_engine(b,atr,htf,profile))
+    from ..sentinel_staged_setup import stage_confirm
+    staged,watches=stage_confirm(b,htf,atr,fair,profile)
+    for m,w in watches.items():
+        # Indicative risk only. A stage can be observed in logs without implying
+        # it is economic enough to merit an interrupting Telegram alert.
+        base_score={V3_MODULES[0]:.72 if w["setup"]=="BREAKOUT" else .73,V3_MODULES[1]:.76,V3_MODULES[2]:.75}[m]
+        indicative=dict(side=w["side"],stop=w["stop"],score=base_score+.06*(htf==w["side"])-.03)
+        risk_preview=plan_risk(indicative,b,atr,ha)
+        w["alertable"]=risk_preview["reason"]=="PASS" and len(w["missing"])<=2 and htf in (w["side"],"neutral")
+        w["preview_risk"]=risk_preview["reason"]
+    d["watches"]=watches
+    candidates=tuple(c or staged.get(m) for m,c in zip(V3_MODULES,direct))
     for module,candidate in zip(V3_MODULES,candidates):
-        if candidate is None: d["modules"][module]="WAIT";continue
-        plan=make_plan(candidate,module,b,atr)
+        if candidate is None: d["modules"][module]="WATCH" if module in watches else "WAIT";continue
+        d["watches"].pop(module,None)
+        plan=make_plan(candidate,module,b,atr,ha)
         d["modules"][module]=candidate["side"].upper() if plan else "RISK_BLOCK"
         if plan: plans.append(plan)
     if diagnostics:
         try:
             from ..sentinel_setup_diagnostics import explain
-            d["details"]=explain(b,atr,fair,profile,candidates)
+            d["details"]=explain(b,atr,fair,profile,candidates,ha)
         except Exception:
             d["diagnostic_error"]="UNAVAILABLE"
-    # All three engines require a directional rejection/confirmation candle.
-    # A still-unfilled, uninvalidated opposite plan from the immediately prior
-    # candle can challenge a fresh setup as veto context, never as an entry.
-    watch=active_prior_watch(prior_plan,b[-1])
-    if plans and watch and all(p["side"]!=watch["side"] for p in plans):
-        plans.append(watch)
+    # A valid pending plan may survive two more closed bars; if opposed by a
+    # new setup it is veto context only, never resurrected as an entry.
+    pending=pending_valid(prior_plan,b[-1])
+    if pending and not plans:
+        plans.append(dict(prior_plan))
+    elif plans and pending and all(p["side"]!=prior_plan["side"] for p in plans):
+        plans.append(dict(prior_plan,veto_watch=True))
     selected,veto=arbitrate(plans,htf)
     if selected and selected.get("veto_watch"):
         selected=None
@@ -260,8 +295,13 @@ def evaluate(b,h,symbol="",prior_plan=None,diagnostics=False):
     }
     d["reason"] = {"PASS":"LIMIT_ARMED", "SOFT_VETO":"LIMIT_ARMED_SOFT_VETO",
                    "HARD_VETO":"HARD_VETO_WAIT_NEXT_BAR"}.get(veto,veto)
+    if not selected and veto=="WAIT_SETUP":
+        if "RISK_BLOCK" in d["modules"].values(): d["reason"]="RISK_BLOCK"
+        elif "WATCH" in d["modules"].values(): d["reason"]="WATCH_SETUP"
     if selected:
         selected=dict(selected,veto=veto)
+        d["selected_plan"]={k:selected[k] for k in ("module","side","entry","sl","tp1","tp","score","net_rr","ts") if k in selected}
+        if selected["ts"]<b[-1].timestamp: d["reason"]="LIMIT_RETAINED"
     return d,selected
 
 
@@ -291,18 +331,18 @@ class SentinelStructureStrategy(SentinelQuantStrategy):
             self.quant_bar=bar
             self.quant_diag,p=evaluate(b,h,self.symbol,prior_plan=self.quant_plan,diagnostics=True)
             self.quant_plan=None if self._open_position else p
-            if self.quant_plan: self.quant_plan["armed_ms"]=now
+            if self.quant_plan: self.quant_plan.setdefault("armed_ms",now)
         if self._open_position: return self._quant_hold(current_price,"MANAGING_STRUCTURE_POSITION")
         if self.quant_exit_bar is not None and bar<=self.quant_exit_bar+TF:
             self.quant_plan=None;return self._quant_hold(current_price,"POST_EXIT_COOLDOWN")
         p=self.quant_plan
         if not p: return self._quant_hold(current_price,self.quant_diag.get("reason","WAIT_SETUP"))
         sign=1 if p["side"]=="long" else -1
-        if sign*(current_price-p["sl"])<=0 or sign*(p["tp"]-current_price)<=0:
+        if sign*(current_price-p["sl"])<=0 or sign*(p["tp1"]-current_price)<=0 or sign*(current_price-p.get("stop",p["sl"]))<=0:
             self.quant_plan=None;return self._quant_hold(current_price,"SETUP_INVALIDATED")
-        if now-p["armed_ms"]<1000 or not limit_price_valid(current_price,p["entry"],p["side"],"CONFIRMED_RETEST"):
+        if not limit_price_valid(current_price,p["entry"],p["side"],"CONFIRMED_RETEST"):
             return self._quant_hold(current_price,"WAIT_LIMIT_TOUCH")
-        self._open_position=p["side"];self._pending_entry=True;self.quant_plan=None
+        self._open_position=p["side"];self._pending_entry=True;self._sentinel_submitted_plan=p;self.quant_plan=None
         meta=dict(engine="SENTINEL_QUANT",strategy="SENTINEL_V9",version=self.VERSION,
                   selected_strategy=p["module"],setup_family=p["module"],entry_trigger="CONFIRMED_RETEST",
                   structure_trigger=p["trigger"],market_regime=self.quant_diag["regime"],setup_score=p["score"],veto=p.get("veto","PASS"),
@@ -310,6 +350,15 @@ class SentinelStructureStrategy(SentinelQuantStrategy):
                   rr_ratio=p["target_r"],net_rr=p["net_rr"],tp1_close_pct=.5,tp1_lock_r=.15,
                   target_tier=p["target_tier"],tp2_source="STRUCTURE_R_MULTIPLE",quant=dict(self.quant_diag))
         return Signal(SignalType.BUY if sign==1 else SignalType.SELL,self.symbol,p["entry"],0,p["trigger"],p["score"],meta)
+
+    def cancel_pending_entry(self,reason=""):
+        plan=getattr(self,"_sentinel_submitted_plan",None) if self._pending_entry else None
+        self._sentinel_submitted_plan=None
+        super().cancel_pending_entry(reason)
+        # Only retry paths where execution definitively did not submit an order.
+        if plan and reason in ("post-restart warmup suppressed entry","LIMIT_NOT_MARKETABLE_OR_INVALIDATED",
+                               "LIMIT_TOUCH_NO_LONGER_VALID","FRESH_SIDE_QUOTE_UNAVAILABLE","FRESH_QUOTE_UNAVAILABLE","SPREAD_TOO_WIDE"):
+            self.quant_plan=plan
 
     def adaptive_position_update(self,position,*,paper,now_ms=None):
         result=super().adaptive_position_update(position,paper=paper,now_ms=now_ms)
@@ -325,7 +374,7 @@ class SentinelStructureStrategy(SentinelQuantStrategy):
 
 
 def replay_setup_counts(candles,hourly,symbol,now_ms):
-    """Bounded read-only V3 setups; entry/fills/PnL are deliberately not simulated."""
+    """Bounded read-only V3.2 setups including staged confirmation; fills/PnL not simulated."""
     from collections import Counter
     b=closed(candles,TF,now_ms);h=closed(hourly,4*TF,now_ms)
     counts=Counter();reasons=Counter();vetoes=Counter();checked=0

@@ -1,7 +1,7 @@
-"""Read-only, closed-bar explanations for Sentinel V3.1.
+"""Closed-bar gate observations shared by V3.2 staged setup and telemetry.
 
-Never feeds the signal, veto, sizing, or execution paths. Gate counts are a
-checklist of the closest *observable* setup, not a trade probability.
+The rendering/presentation path never changes trading decisions. Gate counts
+are a checklist of observable setup conditions, not trade probabilities.
 """
 from math import isfinite
 import numpy as np
@@ -118,22 +118,12 @@ def fib_rows(b, atr, profile):
     return rows
 
 
-def risk_detail(candidate, b, atr):
-    from .strategies.sentinel_structure_strategy import MIN_NET_RR,net_rr
-    if not candidate: return None
-    sign=1 if candidate["side"]=="long" else -1
-    px=b[-1].close; entry=px+sign*min(.0005*px,.10*atr)
-    stop=candidate["stop"]-sign*.20*atr;distance=sign*(entry-stop)
-    risk=max(distance,.0035*entry,.70*atr)
-    stop=entry-sign*risk;target_r=2.2 if candidate["score"]>=.80 else 2.0
-    tp1=entry+sign*1.5*risk;tp=entry+sign*target_r*risk
-    rr=net_rr(entry,stop,tp,candidate["side"],tp1,trim=.5)
-    reason="PASS" if distance>0 and risk<=min(.025*entry,4*atr) and min(entry,stop,tp,tp1)>0 and rr>=MIN_NET_RR else (
-        "SL_DISTANCE" if distance<=0 or risk>min(.025*entry,4*atr) else "NET_RR_OR_PRICE")
-    return dict(entry=entry,sl=stop,net_rr=rr,sl_pct=100*risk/entry,sl_atr=risk/atr,score=candidate["score"],reason=reason)
+def risk_detail(candidate, b, atr, hourly_atr=None):
+    from .strategies.sentinel_structure_strategy import plan_risk
+    return plan_risk(candidate,b,atr,hourly_atr) if candidate else None
 
 
-def explain(b,atr,fair,profile,candidates):
+def explain(b,atr,fair,profile,candidates,hourly_atr=None):
     rows=(bb_rows(b,atr),ob_rows(b,atr,fair),fib_rows(b,atr,profile))
     out={}
     for name,options,candidate in zip(("BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE"),rows,candidates):
@@ -141,6 +131,8 @@ def explain(b,atr,fair,profile,candidates):
         if best:
             best=dict(best)
             best.pop("priority",None)
-            best["risk"]=risk_detail(candidate,b,atr)
+            best["risk"]=risk_detail(candidate,b,atr,hourly_atr)
+            if candidate and candidate.get("stage_age"):
+                best.update(side=candidate["side"].upper(),setup="STAGED_CONFIRM",passed=best["total"],missing=[],stage_age=candidate["stage_age"])
             out[name]=best
     return out

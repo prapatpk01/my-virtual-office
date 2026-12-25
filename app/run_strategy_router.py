@@ -61,7 +61,7 @@ def _build_config() -> dict:
     banner = label(SentinelStructureStrategy.VERSION)
     logger.info("[%s | CONFIG] PAPER | Symbols=%s | Entry=15M closed | Context=1H",
                 banner, ", ".join(symbol_short(sym) for sym in config["symbols"]))
-    logger.info("[%s | ENGINES] BB/TL + OB/Structure/VWAP + FIB/TL/VP | Adaptive Veto P/S/H", banner)
+    logger.info("[%s | ENGINES] BB/TL + OB/Structure/VWAP + FIB/TL/VP | Adaptive Veto P/S/H | staged confirmation 2 bars | pending 3 bars", banner)
     logger.info("[%s | RISK] TP1=1.5R/50%% | TP2=2.0-2.2R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
                 banner, config["max_positions"], config["leverage"])
     logger.info("[%s | CADENCE] Scan=15M | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
@@ -203,14 +203,10 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
         if meta.get("version") == SentinelStructureStrategy.VERSION:
-            from trading.sentinel_log_format import scan, module_details
+            from trading.sentinel_log_format import scan
             logging.getLogger("trading_bot").info("%s", scan(
                 SentinelStructureStrategy.VERSION, symbol, price, closed_at, kind,
                 signal.type.value.upper(), reason, q, module))
-            if kind == "15M SCAN":
-                # Same 15M cadence as the overview; no extra market data calls.
-                for detail in module_details(SentinelStructureStrategy.VERSION, symbol, closed_at, q):
-                    logging.getLogger("trading_bot").info("%s", detail)
         else:
             logging.getLogger("trading_bot").info("[SENTINEL LEGACY] %s %s | %s | %s", symbol, module, kind, reason)
         return

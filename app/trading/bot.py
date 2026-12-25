@@ -149,11 +149,11 @@ class TradingBot:
         # [SCAN] lines during the same candle when the bot loop ticks faster.
         self._last_scan_log_bar_ts: dict[str, int] = {}
         self._quant_log_cadence = QuantLogCadence() if strategies and all(
-            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2", "STRUCTURE3.0", "STRUCTURE3.1") for st in strategies
+            getattr(st, "VERSION", None) in ("QUANT2.0", "QUANT2.1", "QUANT2.2", "STRUCTURE3.0", "STRUCTURE3.1", "STRUCTURE3.2") for st in strategies
         ) else None
 
         self._structure_log_version = next((st.VERSION for st in strategies
-                                            if getattr(st,"VERSION","") in ("STRUCTURE3.0","STRUCTURE3.1")),None)
+                                            if getattr(st,"VERSION","") in ("STRUCTURE3.0","STRUCTURE3.1","STRUCTURE3.2")),None)
         self._quant_replay_done = set()
 
         # Warm-up: skip opening new positions for the first N ticks after
@@ -867,7 +867,7 @@ class TradingBot:
                         and candles and mtf_candles.get("1h")):
                     self._quant_replay_done.add(strategy.symbol)
                     try:
-                        if getattr(strategy,"VERSION","") in ("STRUCTURE3.0", "STRUCTURE3.1"):
+                        if getattr(strategy,"VERSION","") in ("STRUCTURE3.0", "STRUCTURE3.1", "STRUCTURE3.2"):
                             from .strategies.sentinel_structure_strategy import replay_setup_counts
                             report = await asyncio.to_thread(replay_setup_counts, candles, mtf_candles["1h"],
                                                              strategy.symbol, int(time.time()*1000))
@@ -941,6 +941,13 @@ class TradingBot:
                 }
                 new_signals.append(sig_dict)
 
+                if signal.type == SignalType.HOLD and getattr(strategy,"VERSION",None)=="STRUCTURE3.2" and self._warmup_ticks_remaining==0:
+                    # Notification-only, never allowed to interrupt execution.
+                    try:
+                        from .sentinel_watch import notify_watch
+                        await asyncio.to_thread(notify_watch,self,strategy,signal,current_price)
+                    except Exception as watch_error:
+                        logger.warning("[SENTINEL V3.2 | WATCH] unavailable %s: %s",strategy.symbol,watch_error)
                 if signal.type != SignalType.HOLD:
                     if self._warmup_ticks_remaining > 0:
                         logger.info(
@@ -1712,7 +1719,7 @@ class TradingBot:
                 reject("PAPER_ONLY"); return
             limit = float(meta.get("limit_price") or 0)
             sign = 1 if direction=="long" else -1
-            if not limit or not sl_p or not tp_p or not limit_price_valid(price,limit,direction,meta.get("entry_trigger")) or sign*(price-sl_p)<=0 or sign*(tp_p-price)<=0:
+            if not limit or not sl_p or not tp_p or not limit_price_valid(price,limit,direction,meta.get("entry_trigger")) or sign*(price-sl_p)<=0 or sign*(tp_p-price)<=0 or (meta.get("tp1_price") and sign*(float(meta["tp1_price"])-price)<=0):
                 reject("LIMIT_NOT_MARKETABLE_OR_INVALIDATED"); return
             fee = max(FEE, PAPER_TAKER_FEE)
             module = meta.get("selected_strategy")
@@ -1946,7 +1953,7 @@ class TradingBot:
                 if meta.get("entry_trigger")=="CONFIRMED_RETEST" and not quote:
                     reject("FRESH_SIDE_QUOTE_UNAVAILABLE"); return
                 touch = float(quote or last)
-                if sign*(touch-limit)>0 or not limit_price_valid(last,limit,direction,meta.get("entry_trigger")) or sign*(last-sl_p)<=0 or sign*(tp_p-last)<=0:
+                if sign*(touch-limit)>0 or not limit_price_valid(last,limit,direction,meta.get("entry_trigger")) or sign*(last-sl_p)<=0 or sign*(tp_p-last)<=0 or (meta.get("tp1_price") and sign*(float(meta["tp1_price"])-last)<=0):
                     reject("LIMIT_TOUCH_NO_LONGER_VALID"); return
                 bid, ask = fresh.get("bid"), fresh.get("ask")
                 if bid and ask and (float(ask)-float(bid))/limit>.0006:

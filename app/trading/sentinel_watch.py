@@ -1,0 +1,98 @@
+"""PAPER WATCH notifications, distinct from orders and trade signals."""
+from __future__ import annotations
+import logging
+import math
+import os
+import tempfile
+from .sentinel_log_format import MODULE_SHORT, symbol_short
+
+logger=logging.getLogger('trading_bot')
+
+
+def watch_payload(q,reason):
+    if q.get('regime') in ('SHOCK','WARMUP','WAIT_DATA') or reason not in ('WAIT_SETUP','WATCH_SETUP','RISK_BLOCK','WAIT_LIMIT_TOUCH','HARD_VETO_WAIT_NEXT_BAR','LIMIT_RETAINED'):
+        return None
+    if reason=='HARD_VETO_WAIT_NEXT_BAR':
+        rows=[]
+        for side,p in sorted((q.get('veto_candidates') or {}).items()):
+            rows.append(dict(module=p['module'],side=side,missing=['VETO_NEXT_CLOSED_BAR'],score=p['score'],net_rr=p['net_rr']))
+        return dict(status='CANDIDATE VETO WAIT',rows=rows,plan=None) if rows else None
+    if reason in ('WAIT_LIMIT_TOUCH','LIMIT_RETAINED') and q.get('selected_plan'):
+        p=q['selected_plan']
+        return dict(status='CANDIDATE WATCH',rows=[dict(module=p['module'],side=p['side'],missing=['LIMIT_TOUCH'],score=p['score'],net_rr=p['net_rr'])],plan=p)
+    rows=[]
+    for module,w in sorted((q.get('watches') or {}).items()):
+        if (q.get('modules') or {}).get(module)=='WATCH' and w.get('alertable'): rows.append(dict(w,module=module))
+    return dict(status='MODULE WATCH',rows=rows,plan=None) if rows else None
+
+
+def caption(symbol,price,q,payload):
+    status=payload['status']; rows=payload['rows']; plan=payload.get('plan')
+    lines=[f'👀 SENTINEL V3.2 — PAPER {status}',f'{symbol_short(symbol)} | Price {price:.6g} | 15M + 1H {q.get("regime","N/A")}']
+    for r in rows:
+        label=MODULE_SHORT.get(r['module'],r['module']).replace('_',' ')
+        lines.append(f'{label} {r["side"].upper()} {str(r.get("setup","")).replace(chr(95)," ")} | Wait: '+', '.join(r['missing']).replace('_',' '))
+        if r.get('score') is not None: lines.append(f'Quality {100*r["score"]:.0f}% | Net RR {r["net_rr"]:.2f}')
+        if r.get('level') is not None: lines.append(f'Zone {r["level"]:.6g} | Structure {r["stop"]:.6g}')
+    if plan: lines.append(f'Indicative limit {plan["entry"]:.6g} | SL {plan["sl"]:.6g}\nTP1 {plan["tp1"]:.6g} | TP2 {plan["tp"]:.6g}')
+    lines.append(f'Veto: {str(q.get("veto","WAIT SETUP")).replace("_"," ")}')
+    lines.append('No order placed. Waiting for confirmation / execution.')
+    return '\n'.join(lines)[:1000]
+
+
+def render_watch(candles,symbol,q,payload):
+    """Actual closed OHLCV with module-specific levels. No invented entry."""
+    from .chart_renderer import _to_dataframe, charts_available
+    if not charts_available() or len(candles)<20: return None
+    import mplfinance as mpf
+    import matplotlib.pyplot as plt
+    df=_to_dataframe(candles[-80:]); labels=[]; levels=[]; colors=[]
+    def line(key,val,color):
+        if val is not None and math.isfinite(float(val)) and val>0:
+            labels.append(f'{key} {val:.6g}');levels.append(val);colors.append(color)
+    plan=payload.get('plan')
+    if plan:
+        for k,c in (('entry','#eab308'),('sl','#ef4444'),('tp1','#22c55e'),('tp','#16a34a')): line(k.upper(),plan[k],c)
+    for r in payload['rows']:
+        v=r.get('values') or (q.get('details') or {}).get(r['module'],{}).get('values',{})
+        if r['module']=='BB_TRENDLINE':
+            for k in ('BBmid','BBupper','BBlower','TL'): line(k,v.get(k),'#60a5fa')
+        elif r['module']=='OB_STRUCTURE_VWAP':
+            for k in ('OBnear','OBfar','VWAP'): line(k,v.get(k),'#c084fc')
+        else:
+            for k in ('TL','POC','VAH','VAL'): line(k,v.get(k),'#38bdf8')
+    fd,path=tempfile.mkstemp(prefix='sentinel_watch_',suffix='.png');os.close(fd)
+    try:
+        kwargs=dict(type='candle',volume=True,style='nightclouds',figsize=(11,6),title=f'{symbol_short(symbol)} | 15M CLOSED | {payload["status"]}',returnfig=True)
+        if levels: kwargs['hlines']=dict(hlines=levels,colors=colors,linestyle='--',linewidths=.8)
+        fig,axes=mpf.plot(df,**kwargs)
+        if labels: axes[0].text(.01,.98,'  |  '.join(labels),transform=axes[0].transAxes,va='top',fontsize=6,color='white',wrap=True)
+        fig.savefig(path,dpi=120,bbox_inches='tight');plt.close(fig)
+        return path
+    except Exception:
+        try: os.remove(path)
+        except OSError: pass
+        raise
+
+
+def notify_watch(bot,strategy,signal,price):
+    if not getattr(bot.connector,'paper',False) or not bot.telegram or not getattr(bot.telegram,'_enabled',False): return
+    if getattr(strategy,'VERSION','')!='STRUCTURE3.2' or getattr(strategy,'_open_position',None): return
+    q=(signal.metadata or {}).get('quant') or {}; reason=(signal.metadata or {}).get('hold_reason')
+    p=watch_payload(q,reason)
+    if not p: return
+    bar=getattr(strategy,'quant_bar',None)
+    if bar is None: return
+    sig=(p['status'],tuple((r['module'],r['side'],tuple(r['missing'])) for r in p['rows']))
+    last=getattr(strategy,'_sentinel_last_watch',None)
+    # One consolidated alert per symbol/bar, unchanged conditions no more than
+    # once every 3 bars. A confirmed entry does not wait for a WATCH alert.
+    if last and (bar==last[0] or (p['status']=='MODULE WATCH' and bar-last[0]<3*900000) or (last[1]==sig and bar-last[0]<3*900000)): return
+    strategy._sentinel_last_watch=(bar,sig)
+    text=caption(strategy.symbol,price,q,p)
+    try: chart=render_watch(getattr(strategy,'_latest_15m',[]),strategy.symbol,q,p)
+    except Exception as exc:
+        logger.warning('[SENTINEL V3.2 | WATCH] chart fallback %s: %s',strategy.symbol,exc);chart=None
+    if chart: bot.telegram.notify_photo(chart,text)
+    else: bot.telegram.notify(text)
+    logger.info('[SENTINEL V3.2 | WATCH] %s | %s | %s',symbol_short(strategy.symbol),p['status'],', '.join(MODULE_SHORT.get(r['module'],r['module'])+' '+r['side'].upper() for r in p['rows']))
