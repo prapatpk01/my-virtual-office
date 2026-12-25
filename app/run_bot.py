@@ -1,4 +1,4 @@
-"""Adaptive SMC MTF V9.2 runner.
+"""Adaptive V9.3 Simple Pullback runner.
 
 Closed-candle decision pipeline:
   1H  Trend direction
@@ -31,16 +31,17 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 from trading import aegis, adaptive_v92 as v92, adaptive_v93 as v93
-from trading.adaptive_v93_shadow import Book as RegimeShadowBook, modeled_funding
+from trading.adaptive_simple_v93 import diagnose as simple_diagnose
+from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
-BUILD_ID = "adaptive-smc-v9.2-aegis"
+BUILD_ID = "adaptive-simple-v9.3"
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     stream=sys.stdout,
     force=True,
 )
-logger = logging.getLogger("adaptive_smc_v9_2")
+logger = logging.getLogger("adaptive_v9_3")
 
 
 def env_bool(key: str, default: bool = False) -> bool:
@@ -129,6 +130,8 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     symbol = str(payload.get("symbol", ""))
     style = str(payload.get("style", "LEGACY"))
 
+    if order_type.startswith("OPEN_") and style==SIMPLE_STYLE:
+        return ("🟢" if direction=="LONG" else "🔴")+f" ADAPTIVE V9.3 · {mode} {symbol} {direction}\n4H {payload.get('tss_bias')} | M15 EMA9/21 pullback + BOS\nRVOL {payload.get('rvol',0):.2f} | ATR1H {payload.get('atr_1h',0):.4f}\nEntry {payload['entry']:.6g} | SL {payload['sl']:.6g}\nTP {payload['tp']:.6g} (1.8R gross · 100%)\nNet RR {payload['net_rr']:.2f} | Risk ${payload['risk_usdt']:.2f}\nSimulated PAPER fill; no exchange order."
     if order_type.startswith("OPEN_"):
         profile = v92.by_name(payload.get("v92_profile"))
         tp1_r, tp2_r = (profile.tp1_r, profile.tp2_r) if profile else (TP1_R, TP2_R)
@@ -170,6 +173,13 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
 def position_health(position, indicators: dict) -> dict:
     """Read-only health score for an open Adaptive SMC position."""
     direction = position.direction.upper()
+    if position.style==SIMPLE_STYLE:
+        sg=1 if direction=="LONG" else -1;bias=indicators.get("bias_4h",0)
+        ema9=indicators.get("ema9") or 0;ema21=indicators.get("ema21") or 0
+        aligned=sg*(ema9-ema21)>0
+        score=(50 if bias==sg else 20 if bias==0 else 0)+(30 if aligned else 0)+(20 if (indicators.get("shock") or 999)<=3.5 else 0)
+        return dict(score=score,label="HEALTHY" if score>=80 else "CAUTION" if score>=60 else "WEAK",reasons=["4H bias "+str(bias),"M15 EMA alignment "+str(aligned)],trend_bias={1:"LONG",-1:"SHORT"}.get(bias,"NEUTRAL"),structure="EMA_PULLBACK",quality=score,adx_state=str(indicators.get("adx_1h","N/A")),opposing_choch=False)
+
     structure = indicators.get("m15") or {}
     quality = indicators.get("quality_long" if direction == "LONG" else "quality_short") or {}
     context = indicators.get("m15_context") or {}
@@ -230,6 +240,9 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
 
     unrealized = (mark - position.entry) * position.size if long_side else (position.entry - mark) * position.size
     total_open_pnl = float(position.realized_pnl) + unrealized
+    if position.style==SIMPLE_STYLE:
+        health=position_health(position,indicators)
+        return f"{position_health_badge(health)} [{symbol}] V9.3 {position.direction} | Entry={position.entry:.6g} Mark={mark:.6g} SL={position.sl:.6g} TP={position.tp:.6g} | Gross floating ${unrealized:+.2f} | Held={duration(time.time()-position.opened_at)} | {', '.join(health['reasons'])}"
     tp1_state = "HIT · 50% BANKED" if position.tp1_hit else "WAITING"
     tp2_state = "HIT" if position.tp2_hit else ("WAITING TP1" if not position.tp1_hit else "WAITING")
     health = position_health(position, indicators or {})
@@ -495,6 +508,42 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     return "\n".join(lines)
 
 
+def simple_stats_text(trades,bots,prices,account):
+    rows=sorted(_trade_analytics(trades),key=lambda r:float(r["close"].get("timestamp",0)))
+    current=[r for r in rows if r["close"].get("style")==SIMPLE_STYLE]
+    legacy=[r for r in rows if r["close"].get("style")!=SIMPLE_STYLE]
+    lines=["📊 ADAPTIVE V9.3 — PAPER","Simple Pullback | 4H context → M15 signal","One TP 1.8R | Cooldown 30m","","📌 OPEN POSITIONS"]
+    floating=used=0.
+    for symbol,bot in bots.items():
+        p=bot.position
+        if not p:continue
+        mark=float(prices.get(symbol,p.entry));sg=1 if p.direction=="LONG" else -1
+        est=sg*(mark-(p.actual_entry_price or p.entry))*p.size-p.entry_fee_remaining_usdt-mark*p.size*(p.paper_fee_rate+p.paper_slippage)
+        if bot.is_simple:est+=p.funding_total
+        floating+=est;used+=p.entry*p.size/max(1,bot.leverage)
+        levels=f"TP {p.tp:.6g}" if bot.is_simple else f"TP1 {p.tp1:.6g} | TP2 {p.tp2:.6g}"
+        lines.extend([f"{'🟢' if sg==1 else '🔴'} {symbol} {p.direction} {'V9.3' if bot.is_simple else 'LEGACY'}",
+                      f"Entry {p.entry:.6g} | Now {mark:.6g} | Net est. ${est:+.2f}",f"SL {p.sl:.6g} | {levels} | Held {duration(time.time()-p.opened_at)}"])
+    if not any(b.position for b in bots.values()):lines.append("None")
+    start=float(account.get("starting_balance",1000.));realized=float(account.get("realized_pnl",0.));eq=start+realized+floating
+    wins=sum(r["pnl"]>0 for r in current);losses=sum(r["pnl"]<0 for r in current)
+    win_cash=sum(max(0.,r["pnl"]) for r in current);loss_cash=-sum(min(0.,r["pnl"]) for r in current)
+    pf=f"{win_cash/loss_cash:.2f}" if loss_cash else "∞" if wins else "N/A"
+    wr=f"{100*wins/len(current):.1f}%" if current else "N/A"
+    lines.extend(["","💰 ACCOUNT — PAPER (all versions)",f"Starting balance: ${start:.2f}",f"Equity: ${eq:.2f} | Available: ${eq-used:.2f}",f"Realized: ${realized:+.2f} | Floating est.: ${floating:+.2f}","",
+                  "📈 V9.3 CLOSED ROUND TRIPS",f"Trades: {len(current)} ({wins}W / {losses}L / {len(current)-wins-losses}BE)",f"WR {wr} | Net PF {pf} | Net PnL ${sum(r['pnl'] for r in current):+.2f}",
+                  f"Total R {sum(r['r'] for r in current):+.2f} | TP {sum(r['close'].get('reason')=='TP' for r in current)} | SL {sum(r['close'].get('reason')=='SL' for r in current)}",
+                  "","🌐 BY SYMBOL"])
+    for symbol in bots:
+        rs=[r for r in current if r["symbol"]==symbol]
+        lines.append(f"{symbol.split('/')[0]}: {len(rs)} closes | ${sum(r['pnl'] for r in rs):+.2f}")
+    lines.extend(["",f"Legacy retained: {len(legacy)} closes | ${sum(r['pnl'] for r in legacy):+.2f}","","📝 LAST 5 V9.3 CLOSES"])
+    lines.extend(f"{r['symbol']} {r['direction']} ${r['pnl']:+.2f} | {r['close'].get('reason')}" for r in current[-5:])
+    if not current:lines.append("None")
+    lines.append("Paper fees/slippage/funding estimated. Other symbols experimental.")
+    return "\n".join(lines)
+
+
 def chart(candles, payload: dict, path: str) -> bool:
     """M5 entry chart for Telegram. EMA20 is visual context only."""
     try:
@@ -535,6 +584,7 @@ def chart(candles, payload: dict, path: str) -> bool:
         ("ifvg_low", "ENTRY ZONE LOW"), ("ifvg_high", "ENTRY ZONE HIGH"),
         ("manipulation_low", "M5 MANIP LOW"), ("manipulation_high", "M5 MANIP HIGH"),
     )
+    if payload.get("style")==SIMPLE_STYLE:levels=(("entry","ENTRY"),("sl","SL"),("tp","TP"))
     for key, label in levels:
         value = float(payload.get(key, 0) or 0)
         if value:
@@ -553,6 +603,7 @@ def chart(candles, payload: dict, path: str) -> bool:
         f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V9.2')} | "
         f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
+    if payload.get("style")==SIMPLE_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Adaptive V9.3 Simple Pullback PAPER")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -970,7 +1021,7 @@ def bitget_readonly_account_diagnostic() -> None:
 
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
-    if not paper:raise RuntimeError("Adaptive V9.2 is PAPER-only; LIVE disabled")
+    if not paper:raise RuntimeError("Adaptive V9.3 is PAPER-only; LIVE disabled")
     profile=v92.active_profile()
     bitget_readonly_account_diagnostic()
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
@@ -1213,7 +1264,7 @@ async def main() -> None:
         queue.put_nowait({"kind": "text", "text": trade_text(order_type, event, paper)})
 
     bots = {
-        symbol: TradingBot(
+        symbol: SimpleV93Bot(
             symbol, margin, leverage, paper,
             os.path.join(state_dir, symbol.replace("/", "_").replace(":", "_") + ".json"),
             execute, risk_usdt,
@@ -1227,21 +1278,15 @@ async def main() -> None:
         pid=event.get("position_id")
         event_id=f"{pid}:{event.get('event')}:{event.get('reason','')}" if pid else uuid.uuid4().hex
         if any(item.get("event_id")==event_id for item in trades): return
-        trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":time.time(),"version":BUILD_ID if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"})
+        trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":event.get("paper_event_ts",time.time()),"version":BUILD_ID if event.get("style")==SIMPLE_STYLE else "adaptive-smc-v9.2-aegis" if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"})
         save_json(ledger_path, trades[-2000:])
         if paper and event.get("event") in {"PARTIAL", "CLOSE"}:
             paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
             paper_account["updated_at"] = time.time()
             save_json(paper_account_path, paper_account)
  
-    # Separate research ledger: no exchange client and no V9.2 state references.
-    shadow93 = None
-    if paper and env_bool("V93_SHADOW_ENABLED", True):
-        try:
-            shadow93 = RegimeShadowBook(path=os.path.join(state_dir, "adaptive_v93_shadow_v1.json"))
-            logger.info("[V9.3 SHADOW] EMA9/21/55 | profile=%s | separate PAPER research ledger | no orders", shadow93.profile.name)
-        except Exception:
-            logger.exception("[V9.3 SHADOW] isolated ledger unavailable; V9.2 continues unchanged")
+    # Old Regime Shadow ledger retained on disk, not executed.
+    logger.info("[V9.3] Simple Pullback primary PAPER | configured symbols=%s | prior positions drain without changing their original exit rules", ",".join(symbols))
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
     health_history = load_json(health_ledger_path, [])
     if not isinstance(health_history, list):
@@ -1335,7 +1380,7 @@ async def main() -> None:
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
                 if command == "/stats93":
-                    queue.put_nowait({"kind":"text","text":shadow93.report() if shadow93 else "V9.3 shadow unavailable/disabled; V9.2 remains active."})
+                    queue.put_nowait({"kind":"text","text":simple_stats_text(trades, bots, prices, paper_account)})
                     continue
                 if command == "/help":
                     help_text = "\n".join([
@@ -1345,7 +1390,7 @@ async def main() -> None:
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
-                        "/stats93 — V9.3 Regime Shadow (บัญชีจำลองแยก ไม่ส่งออร์เดอร์)",
+                        "/stats93 — สถิติ V9.3 Simple Pullback PAPER",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
@@ -1402,7 +1447,7 @@ async def main() -> None:
                 elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
-                        "text": stats_text(trades, bots, prices, paper, margin, stats_started_at, paper_account),
+                        "text": simple_stats_text(trades, bots, prices, paper_account),
                     })
                 elif command == "/healthstats":
                     completed = [item for item in health_history if item.get("stage") == "EXIT"]
@@ -1474,7 +1519,7 @@ async def main() -> None:
                     save_json(stats_meta_path, {"started_at": stats_started_at})
                     queue.put_nowait({
                         "kind": "text",
-                        "text": "♻️ Adaptive SMC V9.2 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
+                        "text": "♻️ Adaptive V9.3 stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
                     })
         except Exception as error:
             logger.warning("Telegram polling: %s", error)
@@ -1582,28 +1627,9 @@ async def main() -> None:
             pass
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
-    logger.info(
-        "Adaptive SMC V9.2 AEGIS | build=%s | mode=%s | pipeline=1H>M15>M5 | poll=%ss | telegram=%s",
-        BUILD_ID, "PAPER" if paper else "LIVE", interval,
-        "CONFIGURED" if telegram_enabled else "DISABLED",
-    )
-
-    logger.info("[V9.2 PROFILE] %s | NetRR>=%.2f | chase=%.2fATR | AMD=%s fresh=%s | TP1=%.2fR TP2=%.2fR | AEGIS exit=%s | pre-TP exit=%s/%s | cooldown=%dm | max positions=%d",
-                profile.name,profile.min_net_rr,profile.chase_atr,profile.amd_guard,profile.fresh_trigger,
-                profile.tp1_r,profile.tp2_r,profile.aegis_exit,profile.early_exit,profile.time_stop,profile.cooldown_min,max_positions)
+    logger.info("Adaptive V9.3 Simple Pullback | build=%s | mode=PAPER | symbols=%s | 4H EMA20/50 > M15 EMA9/21 pullback+BOS > M5 paper fill | max=%s", BUILD_ID, ",".join(symbols), max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind": "text", "text": (
-            f"🤖 Adaptive SMC MTF V9.2 — AEGIS started\nMode: {'PAPER' if paper else 'LIVE'}\n"
-            f"Profile: {profile.name} | 1H trend / M15 structure / M5 sweep-MSS + zone rejection\n"
-            "Signals use CLOSED candles only; entries are evaluated once per closed M5 candle.\n"
-            f"AEGIS: entry active; new-position shock exit {profile.aegis_exit} | CLOSED M5\n"
-            f"Net RR ≥{profile.min_net_rr:g} | Chase max {profile.chase_atr or 'N/A'} ATR | Cooldown {profile.cooldown_min}m\n"
-            f"TP1 {profile.tp1_r:g}R close 50% → cost-aware lock | TP2 {profile.tp2_r:g}R\n"
-            "After TP1, M15 CHOCH / opposite M5 distribution can exit the remainder early.\n"
-            f"Margin cap: ${margin:.2f} | Risk target: ${risk_usdt:.2f}/trade | Max positions: {max_positions}\n"
-            "R:R: Gross validates SL/TP structure; Net R includes actual exchange fees when fill data is complete.\n"
-            "Commands: /help · /balance · /rebalance · /stats · /stats93 · /perf · /symbolstats · /exitstats · /excursion · /healthstats · /restats"
-        )})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive V9.3 — SIMPLE PULLBACK · PAPER\nSymbols: {', '.join(symbols)}\n4H EMA20/50 trend → M15 EMA9/21 pullback + BOS\nClosed candles only · next M5 open simulated · one TP 1.8R · SL ATR1H · cooldown 30m\nMax positions: {max_positions} · risk ≤ ${risk_usdt:.2f} · margin ≤ ${margin:.2f}\nBTC tested; other symbols experimental (XAU negative backtest). Legacy positions retain their original exits.\n/stats · /stats93 · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1663,11 +1689,15 @@ async def main() -> None:
                     continue
                 try:
                     # M5 is the only execution/entry timeframe. No 1M candles are fetched.
-                    raw_5m = await connector.fetch_ohlcv(symbol, "5m", 180)
+                    try:
+                        raw_5m = await connector.fetch_ohlcv(symbol, "5m", 421)
+                    except (ccxt.NetworkError, ccxt.BadRequest, asyncio.TimeoutError):
+                        raw_5m = await connector.fetch_ohlcv(symbol, "5m", 180)
                     if len(raw_5m) < 80:
                         logger.debug("[%s] M5 warmup %d/80", symbol, len(raw_5m))
                         continue
-                    closed_5m = list(raw_5m[:-1])
+                    all5 = list(raw_5m[:-1])
+                    closed_5m = all5[-179:]
                     if not closed_5m:
                         continue
                     latest_candles[symbol] = closed_5m
@@ -1723,7 +1753,7 @@ async def main() -> None:
                         events = aegis.active_events(all_aegis_events(), symbol, aegis_now)
                         aegis_block = aegis.entry_block(shock,events)
                         if shock.critical: aegis_counts["critical"] += 1
-                        should_exit = not managed_event and aegis.should_exit(shock, bot.position, live_price)
+                        should_exit = not bot.is_simple and not managed_event and aegis.should_exit(shock, bot.position, live_price)
                         if should_exit:
                             aegis_counts["would_exit"] += 1
                         if should_exit or (aegis_block and not bot.position_open):
@@ -1750,39 +1780,80 @@ async def main() -> None:
                                 aegis_alerts[symbol] = key
                                 queue.put_nowait({"kind":"text","text":f"🟠 AEGIS SHADOW | {symbol} | WOULD EXIT (no order)\n{shock.status()}"})
 
-                    closed_15m = await get_closed_cached(symbol, "15m", 140, 15 * 60)
-                    closed_1h = await get_closed_cached(symbol, "1h", 90, 60 * 60)
-                    # Freshness: compare completed MTF candles to same M5 boundary.
+                    # Primary V9.3: all Railway SYMBOLS; legacy positions use original logic below.
+                    base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
+                    fresh5=0<=time.time()-base_close<300
+                    if not bot.position_open or bot.is_simple:
+                        f93=v93.normalized(all5)
+                        diag93=None
+                        if fresh5 and (int(base_close)%900==0 or bot.simple_last is None):
+                            try:
+                                all15=await get_closed_cached(symbol,"15m",421,900)
+                                all1=await get_closed_cached(symbol,"1h",421,3600)
+                                all4=await get_closed_cached(symbol,"4h",421,14400)
+                                ref=aegis.epoch(timestamp(all15[-1]))+900
+                                diag93=simple_diagnose(symbol,all5,all15,all1,all4,ref)
+                                if ref!=base_close and diag93.get("status")=="CANDIDATE":
+                                    diag93=dict(diag93,status="WAIT",reason="WAIT_NEXT_FRESH_15M")
+                            except Exception:
+                                logger.exception("[V9.3] %s MTF unavailable; risk management continues",symbol)
+                                diag93={"status":"WAIT","reason":"MTF_UNAVAILABLE","bar_id":base_close}
+                            if aegis_block and diag93.get("status")=="CANDIDATE":
+                                diag93=dict(diag93,status="WAIT",reason="AEGIS_ENTRY_BLOCK")
+                            logger.info("[ADAPTIVE V9.3 | M15 SCAN] %s | %s %s | 4H=%s | EMA9/21=%s/%s | RVOL=%s | ADX1H=%s | ATR1H=%s | shock=%s | %s",
+                                symbol,diag93.get("status"),diag93.get("side","-"),diag93.get("bias_4h","-"),
+                                diag93.get("ema9","-"),diag93.get("ema21","-"),diag93.get("rvol","-"),
+                                diag93.get("adx_1h","-"),diag93.get("atr_1h","-"),diag93.get("shock","-"),diag93.get("reason"))
+                        last=bot.simple_last
+                        todo=f93[-1:] if last is None else [r for r in f93 if r[0]>last]
+                        for row in todo:
+                            current=row==f93[-1] and fresh5
+                            cash=float(paper_account.get("starting_balance",1000.))+float(paper_account.get("realized_pnl",0.))
+                            equity=cash;used=0.
+                            for ss,bb in bots.items():
+                                pp=bb.position
+                                if not pp:continue
+                                mark=float(prices.get(ss,pp.entry));sg=1 if pp.direction=="LONG" else -1
+                                equity+=sg*(mark-(pp.actual_entry_price or pp.entry))*pp.size-pp.entry_fee_remaining_usdt-mark*pp.size*(pp.paper_fee_rate+pp.paper_slippage)
+                                if bb.is_simple:equity+=pp.funding_total
+                                used+=pp.entry*pp.size/max(1,leverage)
+                            peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
+                            if peak>float(paper_account.get("v92_peak_equity",0.)):
+                                paper_account["v92_peak_equity"]=peak;save_json(paper_account_path,paper_account)
+                            day=int(time.time()//86400)*86400
+                            daily=sum(float(r["pnl"]) for r in _trade_analytics(trades) if float(r["close"].get("timestamp",0))>=day)
+                            daybase=cash-daily
+                            side=(bot.simple_pending or diag93 or {}).get("side")
+                            base=simple_asset(symbol)
+                            correlated=base in {"BTC","SOL"} and side and any(bb.position and simple_asset(ss) in {"BTC","SOL"} and ss!=symbol and bb.position.direction==side for ss,bb in bots.items())
+                            fx_ok=base not in {"XAU","XAG","CL","WTI","BRENT"} or fx_open(now_utc)
+                            allowed=current and fx_ok and not aegis_block and symbol not in blocked_external and not correlated and sum(int(bb.position_open) for bb in bots.values())<max_positions and daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak
+                            before=bot.position
+                            evs=bot.simple_bar(row,diag93 if current else None,equity=equity,cash=cash,margin=min(margin,.95*max(0,min(cash,equity)-used)),allowed=allowed)
+                            latest_indicators[symbol]=bot.simple_context
+                            for ev in evs:
+                                record_event(ev);notify_close_event(ev)
+                                logger.info("[ADAPTIVE V9.3 | %s] %s %s %s",ev["event"],symbol,ev.get("reason",""),display_payload(ev))
+                                if ev["event"]=="OPEN" and bot.position_open:
+                                    record_position_health(symbol,bot.position,live_price,bot.simple_context,"ENTRY",ev)
+                                elif ev["event"]=="CLOSE" and before:
+                                    record_position_health(symbol,before,live_price,bot.simple_context,"EXIT",ev)
+                        if bot.simple_gap:
+                            log_status(symbol,"[V9.3] %s PAUSED DATA_GAP; position retained",symbol)
+                        elif not fresh5:
+                            log_status(symbol,"[V9.3] %s WAIT STALE_M5 / MARKET_CLOSED",symbol)
+                        continue
+                    # Legacy V9.2 position management only; no new legacy orders.
+                    closed_15m = (await get_closed_cached(symbol,"15m",140,900))[-139:]
+                    closed_1h = (await get_closed_cached(symbol,"1h",90,3600))[-89:]
                     try:
-                        base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
-                        current=time.time()
                         end15=aegis.epoch(timestamp(closed_15m[-1]))+900
                         end1h=aegis.epoch(timestamp(closed_1h[-1]))+3600
-                        fresh=(0<=current-base_close<300 and 0<=base_close-end15<900 and 0<=base_close-end1h<3600)
+                        fresh=fresh5 and 0<=base_close-end15<900 and 0<=base_close-end1h<3600
                     except (ValueError,TypeError,IndexError):fresh=False
                     if not fresh:
-                        log_status(symbol,"[%s] WAIT V92 STALE_MTF",symbol)
+                        log_status(symbol,"[%s] LEGACY WAIT STALE_MTF",symbol)
                         continue
-                    # V9.3 shadow uses the same closed bars as replay. It processes
-                    # pending entries on the following bar open; no signal can access
-                    # future candles or trigger the real V9.2 execution path.
-                    if shadow93:
-                        try:
-                            f93=v93.normalized(closed_5m);m93=v93.normalized(closed_15m);h93=v93.normalized(closed_1h)
-                            ctx93=v93.context(m93,h93)
-                            diag93=v93.diagnose(f93[-60:],ctx93,shadow93.profile,shock or aegis.inspect_m5(closed_5m,time.time()))
-                            if aegis_block and diag93.get("status")=="CANDIDATE":
-                                diag93=dict(diag93,status="WAIT",reason="AEGIS_EVENT_BLOCK")
-                            last93=shadow93.s["last"].get(symbol)
-                            todo93=[row for row in f93 if last93 is not None and row[0]>last93] if last93 is not None else f93[-1:]
-                            for row93 in todo93:
-                                shadow93.step(symbol,row93,diag93 if row93==f93[-1] else None,modeled_funding(symbol,int(row93[0])))
-                            shadow93.save()
-                            logger.info("[V9.3 SHADOW] %s | %s %s | %s %s | ADX=%.1f CHOP=%.1f ATRrel=%.2f RVOL=%.2f | EMA9/21/55 %.6g/%.6g/%.6g",
-                                symbol,diag93.get("regime"),diag93.get("side","-"),diag93.get("status"),diag93.get("reason"),diag93.get("adx",0.),diag93.get("chop",0.),diag93.get("atr_ratio",0.),diag93.get("rvol",0.),
-                                diag93.get("ema9",0.),diag93.get("ema21",0.),diag93.get("ema55",0.))
-                        except Exception:
-                            logger.exception("[V9.3 SHADOW] isolated diagnostic failure; V9.2 continues")
                     indicators = compute(closed_5m, closed_15m, closed_1h)
                     if indicators:
                         latest_indicators[symbol] = indicators
@@ -1792,127 +1863,6 @@ async def main() -> None:
                             symbol, len(closed_5m), len(closed_15m), len(closed_1h),
                         )
                         continue
-
-                    # Informational chart alerts; these never place or modify orders.
-                    if telegram_enabled and not bot.position_open:
-                        bias = str(indicators.get("trend_bias", "NEUTRAL"))
-                        if bias in {"LONG", "SHORT"}:
-                            ifvg = indicators.get("ifvg_long" if bias == "LONG" else "ifvg_short") or {}
-                            zone = indicators.get("zone_long" if bias == "LONG" else "zone_short") or {}
-                            sweep = indicators.get("sweep_long" if bias == "LONG" else "sweep_short") or {}
-                            mss = indicators.get("mss_long" if bias == "LONG" else "mss_short") or {}
-                            micro = indicators.get("micro_long" if bias == "LONG" else "micro_short") or {}
-                            quality = indicators.get("quality_long" if bias == "LONG" else "quality_short") or {}
-                            amd_phase = str(indicators.get("amd_phase", "WAIT"))
-                            meaningful = (
-                                amd_phase == ("DISTRIBUTION_LONG" if bias == "LONG" else "DISTRIBUTION_SHORT")
-                                or bool(zone.get("valid")) or bool(sweep.get("valid"))
-                                or bool(mss.get("valid")) or bool(micro.get("confirmed"))
-                            )
-                            if meaningful:
-                                signature = "|".join([
-                                    bias, str(indicators.get("structure", "")), amd_phase,
-                                    str(bool(zone.get("valid"))), str(zone.get("type", "")),
-                                    str(bool(sweep.get("valid"))), str(bool(mss.get("displacement"))),
-                                    str(micro.get("reason", "")), str(bool(micro.get("confirmed"))),
-                                    str(bool(quality.get("pass"))),
-                                ])
-                                now_mono = time.monotonic()
-                                if (signature != last_signal_signature.get(symbol)
-                                        and now_mono - last_signal_sent.get(symbol, 0.0) >= signal_alert_cooldown):
-                                    blockers = list(indicators.get("blockers_long" if bias == "LONG" else "blockers_short") or [])
-                                    trend = indicators.get("trend") or {}
-                                    # Match the alert's quality gate to the bot's adaptive entry gate.
-                                    quality_score = float(quality.get("score", 0) or 0)
-                                    quality_required = max(float(bot._required_quality()),profile.quality_min)
-                                    if quality_score < quality_required:
-                                        blockers = [b for b in blockers if not str(b).startswith("QUALITY_")]
-                                        blockers.append(f"QUALITY_{quality_score:.0f}<{quality_required:.0f}")
-                                    if indicators.get("long_signal") or indicators.get("short_signal"):
-                                        _,why=v92.entry_plan(indicators,live_price,profile,quality_required,
-                                            fee=float(os.getenv("PAPER_FEE_RATE","0.0006")),slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001")))
-                                        if why!="PASS" and why not in blockers:blockers.append("V92_"+why)
-                                    signal_payload = {
-                                        "symbol": symbol, "direction": bias,
-                                        "signal_label": f"{symbol.split('/')[0]} {bias} SETUP WATCH (PAPER)",
-                                        "tss_bias": bias, "structure": indicators.get("structure", "UNKNOWN"),
-                                        "amd_phase": amd_phase,
-                                        "ifvg_low": float(zone.get("zone_low", 0) or 0) if zone.get("valid") else 0,
-                                        "ifvg_high": float(zone.get("zone_high", 0) or 0) if zone.get("valid") else 0,
-                                        "manipulation_low": float(indicators.get("manipulation_low", 0) or 0),
-                                        "manipulation_high": float(indicators.get("manipulation_high", 0) or 0),
-                                    }
-                                    qparts = quality.get("parts") or {}
-                                    caption = (
-                                        f"📡 PAPER SETUP WATCH — {symbol} {bias}\n"
-                                        f"1H WMA10/20: {float(trend.get('wma10',0)):.5g}/{float(trend.get('wma20',0)):.5g} · "
-                                        f"RSI {float(trend.get('rsi14',0)):.1f} vs SMA {float(trend.get('smarsi14',0)):.1f}\n"
-                                        f"M15: {indicators.get('structure')} ({indicators.get('structure_bias')})\n"
-                                        f"M5 AMD: {amd_phase} · Sweep: {'YES' if sweep.get('valid') else 'WAIT'}\n"
-                                        f"MSS: {mss.get('kind','WAIT')} · Displacement {int(bool(mss.get('displacement')))} · "
-                                        f"Zone: {zone.get('type','WAIT')} · Retest {int(bool(zone.get('retest')))}\n"
-                                        f"Momentum: {quality_score:.0f}/100 · Quality min {quality_required:.0f}\n"
-                                        f"M5 RSI {float(quality.get('rsi5', 0)):.1f} vs SMA {float(quality.get('rsi5_sma', 0)):.1f} · "
-                                        f"RSI score {float(qparts.get('rsi_sma', 0)):.0f}/35\n"
-                                        f"MACD {float(qparts.get('macd_hist', 0)):.0f}/25 · "
-                                        f"ADX {float(qparts.get('adx', 0)):.0f}/20 · BB {float(qparts.get('bollinger', 0)):.0f}/20\n"
-                                        f"Blockers: {', '.join(str(x) for x in blockers[:4]) or 'NONE'}\n"
-                                        "No order placed. Waiting for full entry confirmation."
-                                    )
-                                    image_path = f"/tmp/adaptive_smc_watch_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
-                                    if chart(closed_5m, signal_payload, image_path):
-                                        queue.put_nowait({"kind": "photo", "path": image_path, "caption": caption})
-                                        logger.info("[%s] Telegram setup chart queued bias=%s blockers=%s", symbol, bias, blockers[:4])
-                                    else:
-                                        queue.put_nowait({"kind": "text", "text": caption})
-                                        logger.warning("[%s] Setup chart unavailable; text alert queued", symbol)
-                                    last_signal_signature[symbol] = signature
-                                    last_signal_sent[symbol] = now_mono
-
-                    if not bot.position_open:
-                        base = symbol.split("/")[0].upper()
-                        if base in {"XAU", "XAG","CL","WTI","BRENT"} and not fx_open(now_utc):
-                            log_status(symbol, "[%s] SLEEP_MODE FX closed", symbol)
-                            continue
-                        if symbol in blocked_external:
-                            logger.warning("[%s] WAIT external live position not safely adopted", symbol)
-                            continue
-                        if sum(int(item.position_open) for item in bots.values()) >= max_positions:
-                            log_status(symbol, "[%s] WAIT max positions", symbol)
-                            continue
-                        # PAPER portfolio includes existing/legacy positions.
-                        cash=float(paper_account.get("starting_balance",1000.))+float(paper_account.get("realized_pnl",0.))
-                        equity=cash;used_margin=0.
-                        for ss,bb in bots.items():
-                            pp=bb.position
-                            if not pp:continue
-                            mark=float(prices.get(ss,pp.entry));sg=1 if pp.direction=="LONG" else -1
-                            equity+=sg*(mark-(pp.actual_entry_price or pp.entry))*pp.size-pp.entry_fee_remaining_usdt-mark*pp.size*pp.paper_fee_rate
-                            used_margin+=pp.entry*pp.size/max(1,leverage)
-                        peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
-                        if peak>float(paper_account.get("v92_peak_equity",0.)):
-                            paper_account["v92_peak_equity"]=peak;save_json(paper_account_path,paper_account)
-                        day=int(time.time()//86400)*86400
-                        daily=sum(float(row["pnl"]) for row in _trade_analytics(trades) if float(row["close"].get("timestamp",0))>=day)
-                        daybase=cash-daily
-                        if daybase<=0 or daily<=-.02*daybase or equity<=.98*daybase or equity<=.85*peak:
-                            log_status(symbol,"[%s] WAIT V92 PORTFOLIO_LOSS_GUARD",symbol);continue
-                        direction="LONG" if indicators.get("long_signal") else "SHORT" if indicators.get("short_signal") else None
-                        if profile.correlated and direction and base in {"BTC","SOL"} and any(
-                            b.position and ss.split("/")[0] in {"BTC","SOL"} and b.position.direction==direction
-                            for ss,b in bots.items()):
-                            log_status(symbol,"[%s] WAIT V92 CORRELATED_CRYPTO",symbol);continue
-                        bot.v92_risk_budget=min(risk_usdt,max(0.,min(cash,equity))*.005)
-                        bot.v92_margin_budget=min(margin,max(0.,min(cash,equity)-used_margin)*.95)
-                        if bot.v92_risk_budget<=0 or bot.v92_margin_budget<=0:
-                            log_status(symbol,"[%s] WAIT V92 NO_AVAILABLE_EQUITY",symbol);continue
-
-                    if not bot.position_open and aegis_block and (indicators.get("long_signal") or indicators.get("short_signal")):
-                        aegis_counts["would_block"] += 1
-                        if aegis_mode == "paper_active" and paper:
-                            aegis_counts["paper_block"] += 1
-                            log_status(symbol, "[%s] AEGIS ENTRY BLOCK | %s",symbol,shock.status())
-                            continue
 
                     position_before_bar = bot.position
                     event = bot.on_bar(indicators, price=live_price)
@@ -1943,7 +1893,7 @@ async def main() -> None:
                     if telegram_enabled:
                         queue.put_nowait({
                             "kind": "text",
-                            "text": f"❌ Adaptive SMC V9.2 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
+                            "text": f"❌ Adaptive V9.3 error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
                         })
 
             try:
@@ -1963,7 +1913,7 @@ async def main() -> None:
         except asyncio.CancelledError:
             pass
         if telegram_enabled:
-            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive SMC MTF V9.2 stopped"})
+            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive V9.3 stopped"})
             try:
                 await asyncio.wait_for(queue.join(), timeout=5)
             except asyncio.TimeoutError:
