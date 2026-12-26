@@ -121,6 +121,8 @@ def stats(version, snapshot):
         prior=snapshot["prior_strategy_view"]
         report+=(f" | Legacy/prior (incl. unattributed) Closed={prior['trades']} Net={prior['net_pnl']:+.2f} USDT"
                  f" | AllRoundTrips={snapshot['trades']} Net={snapshot['net_pnl']:+.2f} USDT")
+    if snapshot.get("starting_balance") is not None and snapshot.get("balance") is not None:
+        report+=f" | Start=${snapshot['starting_balance']:.2f} Cash=${snapshot['balance']:.2f}"
     return report
 
 

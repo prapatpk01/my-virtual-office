@@ -117,6 +117,21 @@ class TradingBot:
         ):
             self._sig.reset_paper_stats_once("sentinel_quant_v2_fresh_20261222")
 
+        self._sentinel_paper = bool(connector.paper and strategies and all(
+            getattr(st, "VERSION", None) in v51cfg.MOMENTUM_VERSIONS for st in strategies))
+        if self._sentinel_paper:
+            reset_id = os.getenv("SENTINEL_PAPER_RESET_ID", "").strip()
+            if reset_id and all(getattr(st, "VERSION", None) == v51cfg.ACTIVE_VERSION for st in strategies):
+                from .signal_state import PAPER_START_BALANCE
+                status = self._sig.reset_paper_account_once(reset_id, PAPER_START_BALANCE)
+                logger.info("[SENTINEL PAPER ACCOUNT] reset=%s id=%s start=%.2f cash=%.2f positions=%d closes=%d signals=%d pending=%d max_positions=%d per_symbol=%d max_drawdown=%.1f%%",
+                            status, reset_id, self._sig.stats_start_balance, self._sig.paper_balance,
+                            len(self._sig._paper_positions), len(self._sig._outcomes), len(self._sig._fired),
+                            len(self._sig._pending), self.risk.max_open_positions,
+                            self.risk.max_positions_per_symbol, self.risk.max_drawdown_pct * 100)
+            self.risk.update_peak(float(self._sig._stats_epoch.get("peak_cash", self._sig.stats_start_balance)))
+            self._sync_sentinel_paper_connector()
+
         self.wt_verify: bool = os.getenv("WTV", "false").lower() == "true"
         if self.wt_verify:
             logger.info("[WTV] WaveTrend verify ENABLED (WT1 gate ±10 active)")
@@ -238,11 +253,18 @@ class TradingBot:
             "net_pnl": round(net, 6) if net is not None else None,
         }
 
+    def _sync_sentinel_paper_connector(self):
+        if self._sentinel_paper:
+            restore = getattr(self.connector, "restore_paper_account", None)
+            if callable(restore):
+                restore(self._sig.paper_balance, self._sig._paper_positions)
+
     async def _create_order(
         self, symbol: str, side: str, amount: float,
         order_type: str = "market", price=None, pos_side=None,
         strategy_name: Optional[str] = None,
     ):
+        self._sync_sentinel_paper_connector()
         if getattr(self.connector, "strict_exchange_protection", False):
             return await self.connector.create_order(
                 symbol, side, amount, order_type=order_type, price=price,
@@ -694,6 +716,9 @@ class TradingBot:
                                 _ledger=[dict(r) for r in self._sig._outcomes],
                                 _fired=[dict(r) for r in self._sig._fired],
                                 stats_epoch=dict(self._sig._stats_epoch),
+                                active_version=self._structure_log_version,
+                                starting_balance=self._sig.stats_start_balance,
+                                balance=self._sig.paper_balance,
                                 open_positions=len(self.risk.get_positions())))
                             logger.info("%s", stats(self._structure_log_version, summary))
                         except Exception as exc:
@@ -710,15 +735,20 @@ class TradingBot:
         self._tick_count += 1
         await self._refresh_balance()
 
+        was_halted = self.risk.is_halted
         if not self.risk.check_drawdown(self.state.total_balance):
-            logger.warning("Max drawdown hit — bot paused")
-            self.state.error = "Max drawdown reached. Trading paused."
-            if self.telegram:
-                self.telegram.notify_drawdown_halt(
-                    self.state.total_balance, self.risk._peak_balance
-                )
-            self._broadcast_state()
-            return
+            if not was_halted:
+                logger.warning("Max drawdown hit — new entries paused")
+                if self.telegram:
+                    self.telegram.notify_drawdown_halt(
+                        self.state.total_balance, self.risk._peak_balance
+                    )
+            self.state.error = "Max drawdown reached. New entries paused."
+            # Sentinel must still manage hard stops, partials, and its runner.
+            # RiskManager.can_open enforces the entry halt independently.
+            if not self._sentinel_paper:
+                self._broadcast_state()
+                return
 
         # Per-symbol cooldown (3 consecutive losing closes) blocks NEW entries
         # for that symbol only — existing positions are still managed below.
@@ -1732,6 +1762,7 @@ class TradingBot:
             self._futures_setup_done.add(sym)
 
         # ── Balance check (always fresh, right before sizing) ─────────────────
+        self._sync_sentinel_paper_connector()
         balances      = await self.connector.fetch_balance()
         _quote = [b for b in balances if b.asset in ("USDT", "USD", "BUSD")]
         quote_balance  = next((b.free for b in _quote), 0)          # spendable now
@@ -1758,6 +1789,15 @@ class TradingBot:
 
         quant = meta.get("engine") == "SENTINEL_QUANT"
         if quant:
+            # A reset creates a new accounting epoch, not permission to
+            # replay a candidate whose confirming candle closed before it.
+            candidate = meta.get("v51_candidate") or {}
+            epoch = self._sig._stats_epoch
+            if epoch.get("account_reset") and candidate and int(candidate.get("ts") or 0) <= int(epoch.get("reset_at") or 0):
+                self._sig.unlock_strategy(sym, strategy_name)
+                self._cancel_pending_entry(strategy_name, reason="PRE_RESET_CANDLE")
+                logger.info("Skipping %s: PRE_RESET_CANDLE", sym)
+                return
             from .strategies.sentinel_quant_strategy import net_rr, risk_size, QUANT_MODULES, FEE, min_net_rr, EXPANSION_TRIM, limit_price_valid
             from .strategies.sentinel_structure_strategy import V3_MODULES, MIN_NET_RR, STRUCTURE_VERSIONS
             from .sentinel_stats import build_paper_snapshot
@@ -2285,6 +2325,16 @@ class TradingBot:
 
     async def _refresh_balance(self):
         try:
+            if self._sentinel_paper:
+                self._sync_sentinel_paper_connector()
+                # The ledger includes all realized legs and fees. The
+                # connector is only a synthetic fill simulator.
+                self.state.total_balance = self._sig.paper_balance
+                self.state.equity = self.state.total_balance
+                self.state.pnl_total = self.state.total_balance - self._sig.stats_start_balance
+                self.risk.update_peak(self.state.total_balance)
+                self._portfolio.update_prices({})
+                return
             balances = await self.connector.fetch_balance()
             self.state.total_balance = sum(
                 b.total for b in balances if b.asset in ("USDT", "USD", "BUSD", "BTC", "ETH")

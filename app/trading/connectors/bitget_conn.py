@@ -50,6 +50,33 @@ class BitgetConnector(BinanceConnector):
             self._exchange.set_sandbox_mode(True)
             logger.warning("[Bitget] DEMO TRADING enabled — orders route to the Bitget demo environment")
 
+    def restore_paper_account(self, cash: float, ledger_positions: dict) -> None:
+        """Mirror the durable paper ledger for synthetic fills; never touch LIVE."""
+        if not self.paper:
+            raise RuntimeError("Cannot restore paper accounting in LIVE mode")
+        positions = {}
+        total_margin = 0.0
+        for key, p in ledger_positions.items():
+            if p.get("paper_mode") is not True:
+                continue
+            symbol, _ = key.split("||", 1)
+            direction = p["side"]
+            direction = "long" if direction in ("long", "buy") else "short"
+            amount, entry = float(p["amount"]), float(p["entry"])
+            margin = amount * entry / float(p.get("leverage") or self._leverage)
+            k = f"{symbol}|{direction}"
+            old = positions.get(k)
+            if old:
+                size = old["amount"] + amount
+                old["entry_price"] = (old["entry_price"]*old["amount"] + entry*amount)/size
+                old["amount"], old["margin"] = size, old["margin"] + margin
+            else:
+                positions[k] = {"amount": amount, "entry_price": entry, "margin": margin}
+            total_margin += margin
+        self._paper_positions = positions
+        self._paper_used = {"USDT": total_margin}
+        self._paper_balance = {"USDT": cash - total_margin}
+
     @staticmethod
     def _map_hedge_order(side: str, pos_side: str) -> tuple[str, str]:
         """Return Classic V2 (side, tradeSide) for a hedge-mode order."""

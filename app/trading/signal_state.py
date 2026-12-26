@@ -9,6 +9,8 @@ Tracks:
 """
 import json
 import logging
+import math
+import re
 import os
 import shutil
 import tempfile
@@ -157,9 +159,8 @@ class SignalState:
         after = len(self._fired) + len(self._outcomes)
         return before - after
 
-    def _save(self):
-        self._cleanup_expired_records()
-        payload = {
+    def _payload(self):
+        return {
             "active": self._active,
             "fired": self._fired[-1000:],
             "outcomes": self._outcomes[-500:],
@@ -168,6 +169,12 @@ class SignalState:
             "paper_positions": self._paper_positions,
             "stats_epoch": self._stats_epoch,
         }
+
+    def _save(self):
+        self._cleanup_expired_records()
+        if self._stats_epoch.get("account_reset"):
+            self._stats_epoch["peak_cash"] = max(self.paper_balance, float(self._stats_epoch.get("peak_cash", self.stats_start_balance)))
+        payload = self._payload()
         tmp_path = None
         try:
             directory = os.path.dirname(os.path.abspath(self.path))
@@ -198,6 +205,85 @@ class SignalState:
     @property
     def stats_start_balance(self) -> float:
         return float(self._stats_epoch.get("starting_balance", PAPER_START_BALANCE))
+
+    def reset_paper_account_once(self, reset_id: str, starting_balance: float) -> str:
+        """One-time fresh PAPER epoch. Must be invoked only in a PAPER runtime.
+
+        Archive before any change; a restart with the same reset ID must never
+        replenish cash or clear subsequent trades. Keep the normal /restats
+        behavior separate (reporting window only).
+        """
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", reset_id):
+            raise ValueError("Invalid PAPER reset ID")
+        if not math.isfinite(starting_balance) or starting_balance <= 0:
+            raise ValueError("Invalid PAPER starting balance")
+
+        def verify(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    epoch = json.load(f).get("stats_epoch") or {}
+                return epoch.get("id") == reset_id and epoch.get("account_reset") is True
+            except (OSError, ValueError):
+                return False
+
+        if self._stats_epoch.get("id") == reset_id and self._stats_epoch.get("account_reset"):
+            if self.stats_start_balance != starting_balance:
+                raise RuntimeError("PAPER reset ID already used for a different starting balance")
+            if not verify(self.path + ".bak"):
+                if not self._save() or not verify(self.path + ".bak"):
+                    raise RuntimeError("Could not verify PAPER epoch backup")
+            return "already_applied"
+
+        if any(p.get("paper_mode") is False for p in self._paper_positions.values()):
+            raise RuntimeError("Refusing PAPER reset with a LIVE position record")
+        prior = self._payload()
+        archive_path = self.path + ".archive-" + reset_id + ".json"
+        directory = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(directory, exist_ok=True)
+        if os.path.exists(archive_path):
+            # A crash after the archive was committed but before resetting may
+            # safely retry only when the old ledger is still exactly the same.
+            with open(archive_path, encoding="utf-8") as f:
+                archived = json.load(f)
+            if archived.get("state") != prior:
+                raise RuntimeError("PAPER archive exists but active epoch differs; refusing re-reset")
+        else:
+            raw = {}
+            # Preserve exact pre-reset files as well as the successfully loaded
+            # state, including an older recovery backup if present.
+            for path, name in ((self.path, "primary"), (self.path + ".bak", "backup")):
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        raw[name] = f.read()
+            fd, tmp_path = tempfile.mkstemp(prefix=".paper_archive.", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump({"id": reset_id, "state": prior, "raw_files": raw}, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                # Never replace an existing archive; a duplicate container
+                # cannot overwrite the only rollback copy.
+                os.link(tmp_path, archive_path)
+                with open(archive_path, encoding="utf-8") as f:
+                    if json.load(f).get("state") != prior:
+                        raise RuntimeError("PAPER archive verification failed")
+            finally:
+                os.unlink(tmp_path)
+
+        self._active, self._fired, self._outcomes = {}, [], []
+        self._pending, self._paper_positions = {}, {}
+        self._paper_balance = float(starting_balance)
+        self._stats_epoch = {"id": reset_id, "reset_at": int(time.time()*1000),
+                             "starting_balance": self._paper_balance,
+                             "account_reset": True, "peak_cash": self._paper_balance}
+        # Two verified copies must carry the new epoch before trading starts.
+        # Any failure aborts startup; the original remains in the archive.
+        if not self._save() or not self._save() or not verify(self.path) or not verify(self.path + ".bak"):
+            raise RuntimeError("Could not persist fresh PAPER account epoch")
+        logger.info("[PAPER ACCOUNT RESET] APPLIED id=%s balance=%.2f archived_outcomes=%d archived_signals=%d archived_open=%d archived_pending=%d archived_locks=%d primary_and_backup=VERIFIED",
+                    reset_id, self._paper_balance, len(prior["outcomes"]), len(prior["fired"]),
+                    len(prior["paper_positions"]), len(prior["pending"]), len(prior["active"]))
+        return "applied"
 
     def reset_paper_stats_once(self, reset_id: str) -> str:
         """Version-scoped purge while flat; never change paper cash or live positions."""
