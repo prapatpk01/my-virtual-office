@@ -20,6 +20,7 @@ import signal
 import sys
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 import uuid
 
@@ -42,6 +43,8 @@ from trading.adaptive_sk_quality import STYLE as SK_STYLE, diagnose as sk_diagno
 from trading.adaptive_sk_history import SKHistory
 from trading.adaptive_council_shadow import Shadow as CouncilShadow
 from trading.adaptive_council_bot import CouncilPaperBot
+from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
+    LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
 from trading import adaptive_council as council_policy
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -567,8 +570,6 @@ def reset_stats_metadata(metadata,path,now,request_id=None):
     save_json(path,updated);metadata.update(updated)
     return True
 
-COUNCIL_RESET_REQUEST="council-2026-12-26-0329UTC"
-
 def simple_stats_text(trades,bots,prices,account,started_at=None):
     rows=sorted(_trade_analytics(trades),key=lambda r:float(r["close"].get("timestamp",0)))
     active=env_bool("COUNCIL_ACTIVE_PAPER",True)
@@ -610,7 +611,7 @@ def simple_stats_text(trades,bots,prices,account,started_at=None):
     lines.extend(["",f"Legacy retained: {len(legacy)} closes | ${sum(r['pnl'] for r in legacy):+.2f}","","📝 LAST 5 ADAPTIVE CLOSES"])
     lines.extend(f"{r['symbol']} {r['direction']} ${r['pnl']:+.2f} | {r['close'].get('reason')}" for r in current[-5:])
     if not current:lines.append("None")
-    lines.append("Paper fees/slippage/funding estimated. Prior positions retain original exits.")
+    lines.append("Paper fees/slippage/funding estimated. Earlier account epochs are archived separately.")
     return "\n".join(lines)
 
 
@@ -1118,7 +1119,7 @@ async def main() -> None:
     async def aegis_feed_worker():
         # Public official sources only. Retry failures with bounded exponential backoff;
         # retain last known calendar on failure and only log status changes.
-        cache_path=os.path.join(state_dir,"aegis_bls_cache_v2.json")
+        cache_path=os.path.join(market_data_dir,"aegis_bls_cache_v2.json")
         cached=load_json(cache_path,[])
         try:
             restored=[aegis.Event(**v) for v in cached]
@@ -1154,7 +1155,8 @@ async def main() -> None:
                     failures[name]=failures.get(name,0)+1
                     wait=min(21600,(1800 if name=="BLS" else 900)*2**min(failures[name]-1,5))
                     next_poll[name]=time.time()+wait
-                    status=f"DEGRADED ({type(exc).__name__}); cached={len(aegis_events[name])}; retry={wait//60}m"
+                    detail=f"HTTP {exc.code}" if isinstance(exc,urllib.error.HTTPError) else type(exc).__name__
+                    status=f"DEGRADED ({detail}); cached={len(aegis_events[name])}; retry={wait//60}m"
                     if reported.get(name)!=status:logger.warning("[AEGIS V2 | SOURCE] %s %s",name,status);reported[name]=status
                 aegis_sources[name]=status
             if aegis_sources["BLS"]!="DISABLED" and not aegis.calendar_has_coverage(aegis_events["BLS"],now):
@@ -1172,7 +1174,7 @@ async def main() -> None:
     leverage = min(20, int(os.getenv("LEVERAGE", "20")))
     margin = min(20.,float(os.getenv("ADAPTIVE_MARGIN_USDT", "20")))
     interval = max(10, int(os.getenv("INTERVAL_SECONDS", "30")))
-    max_positions = min(2,int(os.getenv("MAX_POSITIONS", "2")))
+    max_positions = max(1,min(2,int(os.getenv("MAX_POSITIONS", "2"))))
     risk_usdt = min(5.,float(os.getenv("MOM_RISK_USDT", "5.0")))
     token = first_env("TELEGRAM_BOT_TOKEN", "TELEGRAM_TOKEN", "TG_BOT_TOKEN")
     chat_id = first_env("TELEGRAM_CHAT_ID", "TG_CHAT_ID", "CHAT_ID")
@@ -1180,43 +1182,21 @@ async def main() -> None:
     queue: asyncio.Queue = asyncio.Queue()
     update_offset = 0
 
-    # Keep the same default state directory as V6.1 so a persistent mounted
-    # volume can preserve any position state through the strategy upgrade.
-    state_dir = os.getenv("BOT_STATE_DIR", "/tmp/adaptive_momentum_v4_1")
-    ledger_path = os.getenv("TRADE_LEDGER_FILE", os.path.join(state_dir, "trade_ledger_smc_v7.json"))
-    # Preserve the existing PAPER files; never load simulated positions or
-    # PnL into the authenticated execution process.
-    if not paper:
-        state_dir = os.path.join(state_dir, "live_" + os.getenv("EXCHANGE", "bitget").strip().lower())
-        ledger_path = os.path.join(state_dir, "trade_ledger_smc_v7.json")
-    stats_meta_path = os.path.join(state_dir, "stats_meta_smc_v7.json")
-    trades = load_json(ledger_path, [])
-    stats_meta = load_json(stats_meta_path, {"started_at": time.time()})
-    stats_started_at = float(stats_meta.get("started_at", time.time()))
-
-    # PAPER account capital is separate from the resettable trade-stat ledger.
-    # This preserves the account balance when /restats clears performance history.
-    paper_account_path = os.path.join(state_dir, "paper_account_smc_v83b.json")
-    paper_account = load_json(paper_account_path, None)
-    if not isinstance(paper_account, dict) or "starting_balance" not in paper_account:
-        starting_balance = max(0.0, float(os.getenv("PAPER_STARTING_BALANCE_USDT", "1000.0")))
-        migrated_realized = sum(
-            float(item.get("pnl", 0.0) or 0.0)
-            for item in trades if item.get("event") in {"PARTIAL", "CLOSE"}
-        )
-        paper_account = {
-            "starting_balance": starting_balance,
-            "realized_pnl": migrated_realized,
-            "created_at": time.time(),
-            "version": "adaptive-smc-v8.3b-paper-account-v1",
-        }
-        save_json(paper_account_path, paper_account)
-    else:
-        paper_account["starting_balance"] = max(0.0, float(paper_account.get("starting_balance", 1000.0) or 0.0))
-        paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0)
-    if "council_applied_events" not in paper_account:
-        paper_account["council_applied_events"]=[t["event_id"] for t in trades if t.get("council_origin") and t.get("event") in {"PARTIAL","CLOSE"} and t.get("event_id")]
-        save_json(paper_account_path,paper_account)
+    # New immutable PAPER cohort: leave old account, history, positions and
+    # pending/outbox recovery state archived in the previous namespace.
+    # Retain only public market-data caches; never carry forward risk history.
+    market_data_dir = os.getenv("BOT_STATE_DIR", "/tmp/adaptive_momentum_v4_1")
+    legacy_ledger = os.getenv("TRADE_LEDGER_FILE", os.path.join(market_data_dir, LEDGER_NAME))
+    active, paper_account, trades, stats_meta, epoch_meta, epoch_created = prepare_paper_epoch(
+        market_data_dir, legacy_ledger, symbols, paper=paper,
+        starting_balance=os.getenv("PAPER_STARTING_BALANCE_USDT", "300.0"),
+    )
+    state_dir = str(active)
+    ledger_path = os.path.join(state_dir, LEDGER_NAME)
+    stats_meta_path = os.path.join(state_dir, STATS_NAME)
+    paper_account_path = os.path.join(state_dir, ACCOUNT_NAME)
+    stats_started_at = float(stats_meta["started_at"])
+    reset_at = float(epoch_meta["created_at"])
     latest_candles, prices = {}, {}
     latest_indicators: dict[str, dict] = {}
     last_position_monitor: dict[str, float] = {}
@@ -1381,7 +1361,7 @@ async def main() -> None:
         if duplicate and not council_event:return
         if not duplicate:
             row={**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":event.get("paper_event_ts",time.time()),"version":BUILD_ID if event.get("entry_build")==BUILD_ID else PREVIOUS_BUILD if event.get("entry_build")==PREVIOUS_BUILD else "adaptive-simple-v9.3" if event.get("style")==SIMPLE_STYLE else "adaptive-smc-v9.2-aegis" if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"}
-            save_json(ledger_path,(trades+[row])[-2000:])
+            save_json(ledger_path,trades+[row])
             trades.append(row)
         if paper and event.get("event") in {"PARTIAL","CLOSE"}:
             if council_event:
@@ -1417,9 +1397,18 @@ async def main() -> None:
                 logger.info("[COUNCIL RECOVERY] %s %s %s",pending.get("symbol"),pending.get("event"),pending.get("reason",""))
  
     # Old Regime Shadow ledger retained on disk, not executed.
-    logger.info("[V9.3H-SK] HYBRID PAPER | configured symbols=%s | prior positions drain without changing their original exit rules", ",".join(symbols))
+    logger.info("[V9.3H-SK] HYBRID PAPER | configured symbols=%s | previous account epoch archived", ",".join(symbols))
     for symbol in symbols:
         logger.info("[V9.3H-SK | ROUTE] %s | %s | Existing=%s",symbol,rule_for(symbol) or "NEW_ENTRY_DISABLED",bots[symbol].position.style if bots[symbol].position else "FLAT")
+    logger.info("[PAPER ACCOUNT | %s] epoch=%s | starting=$%.2f | realized=$%+.2f | cash=$%.2f | closed=%d | open=%d | pending=%d | max=%d | leverage=x%d | margin cap=$%.2f | archived prior positions=%s | stats since=%s",
+                "RESET CREATED" if epoch_created else "RESTORED", ACCOUNT_EPOCH,
+                paper_account["starting_balance"], paper_account["realized_pnl"],
+                paper_account["starting_balance"]+paper_account["realized_pnl"],
+                len(_trade_analytics(reporting_trades(trades,stats_started_at))),
+                sum(int(b.position_open) for b in bots.values()),
+                sum(int(bool(b.simple_pending)) for b in bots.values()), max_positions, leverage, margin,
+                ",".join(epoch_meta["archived_positions"]) or "NONE",
+                datetime.fromtimestamp(stats_started_at,timezone.utc).isoformat())
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
     health_history = load_json(health_ledger_path, [])
     if not isinstance(health_history, list):
@@ -1538,8 +1527,8 @@ async def main() -> None:
                         "/aegisstats — จำนวนสัญญาณ/การบล็อกและการออก PAPER",
                         "",
                         "🧹 DATA MANAGEMENT",
-                        "/restats — รีเซ็ต Trade Stats และ Trade Ledger ที่ใช้คำนวณสถิติ เริ่มนับใหม่จากศูนย์",
-                        "⚠️ /restats ไม่ปิด Position ที่เปิดอยู่ แต่ลบประวัติ Trade Ledger เดิมที่ใช้ทำสถิติ",
+                        "/restats — รีเซ็ตช่วงเริ่มของรายงาน Trade Stats เริ่มนับใหม่จากศูนย์",
+                        "⚠️ /restats ไม่ปิด Position ไม่เปลี่ยนยอด PAPER และไม่ลบ Ledger หรือ Risk history",
                         "",
                         "ℹ️ ส่งคำสั่งใดคำสั่งหนึ่งในแชตนี้เพื่อเรียกดูรายงาน",
                         "คำสั่งรายงานเป็นการอ่านข้อมูล ไม่เปลี่ยน Logic หรือคำสั่งซื้อขาย",
@@ -1764,7 +1753,9 @@ async def main() -> None:
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive V9.3H-SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · AEGIS separate; Council votes in Positions Health\n/stats · /councilstats · /help"})
+        if epoch_created:
+            queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · AEGIS separate; Council votes in Positions Health\n/stats · /councilstats · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1845,7 +1836,7 @@ async def main() -> None:
                 logger.info("[AEGIS V2 | CANDIDATE_VETO] %s %s %s %s | %s | %s | cooldown %.1fm",symbol,engine,stage,side,decision.reason,shock.status(),max(0,decision.cooldown_until-time.time())/60)
         return decision.blocked,decision.reason
 
-    sk_history=SKHistory(connector,state_dir)
+    sk_history=SKHistory(connector,market_data_dir)
     async def sk_history_worker():
         while not stop.is_set():
             boundary=int(time.time()//3600)*3600
@@ -1925,11 +1916,6 @@ async def main() -> None:
         while not stop.is_set():
             try:
                 flush_council_events()
-                if reset_stats_metadata(stats_meta,stats_meta_path,time.time(),COUNCIL_RESET_REQUEST):
-                    stats_started_at=stats_meta["started_at"]
-                    logger.info("[COUNCIL STATS] RESET COMPLETE | since=%s | account and positions unchanged | closed counted=0",datetime.fromtimestamp(stats_started_at,timezone.utc).isoformat())
-                    if telegram_enabled:
-                        queue.put_nowait({"kind":"text","text":"♻️ Adaptive Council — STATS RESET\nเริ่มนับใหม่ | 0 closed trades\nPAPER balance and open positions unchanged.\n/stats · /councilstats"})
             except Exception:
                 logger.exception("[COUNCIL RECOVERY] ledger unavailable; pausing execution")
                 await asyncio.sleep(5);continue
@@ -2035,7 +2021,7 @@ async def main() -> None:
 
                     # Route existing positions by original style; flat BTC uses Simple, flat XAU/SOL/CL use SMC.
                     base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
-                    fresh5=0<=time.time()-base_close<300
+                    fresh5=0<=time.time()-base_close<300 and entry_after_reset(base_close,reset_at)
                     council_owned=bool(bot.position and getattr(bot.position,"council_origin",""))
                     if council_owned or (council_active and not bot.position_open):
                         if not fresh5:
