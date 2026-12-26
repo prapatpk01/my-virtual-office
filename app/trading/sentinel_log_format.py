@@ -3,7 +3,7 @@
 Stable strategy keys, ledger schemas, risk decisions and cadence are unchanged.
 Every event is one physical log record for Railway mobile.
 """
-from math import isfinite
+from math import isfinite, floor, log10
 from . import sentinel_v51_config as v51cfg
 
 MODULE_SHORT = {
@@ -23,7 +23,24 @@ def symbol_short(symbol):
     return str(symbol).split("/")[0]
 
 
+def format_price(x):
+    """Display a price without scientific notation or needless rounding."""
+    try:
+        val = float(x)
+        if not isfinite(val):
+            return "N/A"
+        if val == 0:
+            return "0"
+        magnitude = abs(val)
+        places = 2 if magnitude >= 1000 else 4 if magnitude >= 1 else max(4, 3 - floor(log10(magnitude)))
+        return f"{val:,.{places}f}".rstrip("0").rstrip(".")
+    except (ValueError, TypeError, OverflowError):
+        return "N/A"
+
+
 def _value(x, spec=".2f"):
+    if spec.endswith("g"):
+        return format_price(x)
     try:
         val = float(x)
         return format(val, spec) if isfinite(val) else "N/A"

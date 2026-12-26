@@ -4,7 +4,7 @@ import logging
 import math
 import os
 import tempfile
-from .sentinel_log_format import MODULE_SHORT, symbol_short, label
+from .sentinel_log_format import MODULE_SHORT, symbol_short, label, format_price
 from . import sentinel_v51_config as v51cfg
 
 logger=logging.getLogger('trading_bot')
@@ -33,7 +33,7 @@ def v51_watch_payload(q,reason):
     rr=q.get('net_rr_reference',q.get('net_rr',0))
     if not all(x is not None for x in (entry,sl,tp1)) or rr<v51cfg.MIN_NET_RR or q.get('side') not in ('long','short'):return None
     return dict(status="SETUP WATCH",rows=[dict(module=v51cfg.MODULE,side=q['side'],missing=[reason],net_rr=rr,
-         values={k:q.get(k) for k in ('channel_high','channel_low','level')})],
+         values=dict(q))],
          plan=dict(entry=entry,sl=sl,tp1=tp1,tp=None,net_rr=rr),version=v51cfg.VERSION)
 
 def v52_watch_payload(q,reason):
@@ -55,14 +55,24 @@ def v52_caption(symbol,price,q,payload):
     lines=[f"👀 SENTINEL V5.2 — PAPER {payload['status']}",f"{symbol_short(symbol)} | Price {_fmt(price)}"]
     for r in payload["rows"]:
         v=r.get("values") or {}
-        lines.append(f"{r['module']} {r['side'].upper()} | Wait: "+", ".join(r["missing"]))
-        if r["module"]==v51cfg.FIB_MODULE:lines.append(f"1H={v.get('regime')} | EMA10/50/200 {_fmt(v.get('ema10'))}/{_fmt(v.get('ema50'))}/{_fmt(v.get('ema200'))} | FIB {_fmt(v.get('fib_low'))}–{_fmt(v.get('fib_high'))}")
+        module=MODULE_SHORT.get(r["module"],r["module"]).replace("_"," ")
+        lines.append(f"{module} {r['side'].upper()} | Wait: "+", ".join(r["missing"]).replace("_"," "))
+        if r["module"]==v51cfg.FIB_MODULE:
+            lines.extend([f"1H bias: {v.get('regime','N/A')} | M15 EMA10/50/200: {_fmt(v.get('ema10'))} / {_fmt(v.get('ema50'))} / {_fmt(v.get('ema200'))}",
+                f"Fib 61.8–78.6%: {_fmt(v.get('fib_low'))}–{_fmt(v.get('fib_high'))}",
+                f"Retest: {'PASS' if v.get('retest') else 'WAIT'} | EMA10 reclaim: {'PASS' if v.get('reclaim') else 'WAIT'}"])
+        elif r["module"]==v51cfg.MODULE:
+            lines.extend([f"4H bias: {v.get('context','N/A')} | H1 Donchian 24H: {_fmt(v.get('channel_low'))}–{_fmt(v.get('channel_high'))}",
+                          f"ADX H1 {_fmt(v.get('adx'),'.1f')} | RVOL H1 {_fmt(v.get('rvol'),'.2f')}"])
     if payload.get("plan"):
-        p=payload["plan"];lines.append(f"Indicative entry {_fmt(p['entry'])} SL {_fmt(p['sl'])} TP1 {_fmt(p['tp1'])}")
+        p=payload["plan"];lines.extend([f"Indicative entry {_fmt(p['entry'])} | SL {_fmt(p['sl'])} | TP1 {_fmt(p['tp1'])}",
+            "TP1 1.5R / 50% | Remaining: Chandelier 22/3"])
     lines.append("No order placed. Waiting for confirmation.")
     return "\n".join(lines)[:1000]
 
-def _fmt(value,precision=".4g"):
+def _fmt(value,precision=None):
+    if precision is None or precision.endswith("g"):
+        return format_price(value)
     try:
         n=float(value)
         return format(n,precision) if math.isfinite(n) else "N/A"
@@ -92,47 +102,102 @@ def caption(symbol,price,q,payload):
     return '\n'.join(lines)[:1000]
 
 
+def technical_series(full, module, timeframe):
+    """Compute actual module indicators on full closed history before cropping."""
+    if module==v51cfg.FIB_MODULE and timeframe=="15M":
+        return {f"EMA{n}": full["Close"].ewm(span=n,adjust=False,min_periods=n).mean()
+                for n in (10,50,200)}
+    if module==v51cfg.MODULE and timeframe=="1H":
+        return {"Donchian 24H high":full["High"].shift(1).rolling(24).max(),
+                "Donchian 24H low":full["Low"].shift(1).rolling(24).min()}
+    return {}
+
+
 def render_watch(candles,symbol,q,payload):
-    """Actual closed OHLCV with module-specific levels. No invented entry."""
+    """Actual closed OHLCV, causal technical levels, no invented entry."""
     from .chart_renderer import _to_dataframe, charts_available
     if not charts_available() or len(candles)<20: return None
     import mplfinance as mpf
     import matplotlib.pyplot as plt
-    df=_to_dataframe(candles[-80:]); labels=[]; levels=[]; colors=[]
+    from matplotlib.ticker import FuncFormatter
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    full=_to_dataframe(candles);df=full.tail(80)
+    timeframe = "1H" if payload.get("version")==v51cfg.VERSION or (payload.get("version")==v51cfg.ACTIVE_VERSION and all(r["module"]==v51cfg.MODULE for r in payload["rows"])) else "15M"
+    level_rows=[];zones=[];plots=[];handles=[]
     def line(key,val,color):
-        if val is not None and math.isfinite(float(val)) and val>0:
-            labels.append(f'{key} {val:.6g}');levels.append(val);colors.append(color)
+        try: val=float(val)
+        except (TypeError,ValueError): return
+        if math.isfinite(val) and val>0: level_rows.append((key,val,color))
     plan=payload.get('plan')
     if plan:
-        for k,c in (('entry','#eab308'),('sl','#ef4444'),('tp1','#22c55e'),('tp','#16a34a')): line(k.upper(),plan[k],c)
+        for k,c in (('entry','#fbbf24'),('sl','#ef4444'),('tp1','#22c55e'),('tp','#16a34a')):
+            line(k.upper(),plan.get(k),c)
     for r in payload['rows']:
         v=r.get('values') or (q.get('details') or {}).get(r['module'],{}).get('values',{})
-        if r['module']=='BB_TRENDLINE':
+        module=r['module']
+        series=technical_series(full,module,timeframe)
+        palette={"EMA10":"#fbbf24","EMA50":"#60a5fa","EMA200":"#f472b6","Donchian 24H high":"#38bdf8","Donchian 24H low":"#a78bfa"}
+        for name,values in series.items():
+            visible=values.tail(len(df))
+            if visible.notna().any():
+                color=palette[name]
+                plots.append(mpf.make_addplot(visible,color=color,width=1.3,secondary_y=False))
+                handles.append(Line2D([0],[0],color=color,lw=1.8,label=name))
+        if module==v51cfg.FIB_MODULE:
+            lo,hi=v.get('fib_low'),v.get('fib_high')
+            if lo is not None and hi is not None and math.isfinite(float(lo)) and math.isfinite(float(hi)) and 0<float(lo)<float(hi):
+                zones.append((float(lo),float(hi),f'Current Fib 0.618–0.786 ({format_price(lo)}–{format_price(hi)})'))
+                line('Fib low',lo,'#c084fc');line('Fib high',hi,'#c084fc')
+        elif module==v51cfg.MODULE:
+            # On a mixed M15 chart, these are H1 context levels, not M15 bands.
+            if timeframe!="1H":
+                line('H1 Donchian high',v.get('channel_high'),'#38bdf8')
+                line('H1 Donchian low',v.get('channel_low'),'#a78bfa')
+            line('H1 breakout level',v.get('level'),'#fbbf24')
+        elif module=='BB_TRENDLINE':
             for k in ('BBmid','BBupper','BBlower','TL'): line(k,v.get(k),'#60a5fa')
-        elif r['module']=='OB_STRUCTURE_VWAP':
+        elif module=='OB_STRUCTURE_VWAP':
             for k in ('OBnear','OBfar','VWAP'): line(k,v.get(k),'#c084fc')
-        elif r['module']==v51cfg.MODULE:
-            for k in ('channel_high','channel_low','level'):line(k,v.get(k),'#38bdf8')
-        elif r['module']==v51cfg.FIB_MODULE:
-            for k in ('fib_low','fib_high','ema200'):line(k,v.get(k),'#c084fc')
         else:
             for k in ('TL','POC','VAH','VAL'): line(k,v.get(k),'#38bdf8')
     fd,path=tempfile.mkstemp(prefix='sentinel_watch_',suffix='.png');os.close(fd)
+    fig=None
     try:
-        timeframe = "1H" if payload.get("version") == v51cfg.VERSION or (payload.get("version")==v51cfg.ACTIVE_VERSION and all(r["module"]==v51cfg.MODULE for r in payload["rows"])) else "15M"
-        title = f"{symbol_short(symbol)} | {timeframe} CLOSED | {payload['status']}"
-        kwargs=dict(type='candle',volume=True,style=mpf.make_mpf_style(base_mpf_style='nightclouds',rc={'font.family':'DejaVu Sans','figure.titleweight':'bold'}),figsize=(11,6),title=title,returnfig=True)
-        if payload.get('version')==v51cfg.VERSION:
-            kwargs['mav']=(20,)
-        if levels: kwargs['hlines']=dict(hlines=levels,colors=colors,linestyle='--',linewidths=.8)
+        market=mpf.make_marketcolors(up='#22c55e',down='#ef4444',edge='inherit',wick='inherit',volume='inherit')
+        market['vcedge']=dict(market['volume'])
+        style=mpf.make_mpf_style(base_mpf_style='nightclouds',marketcolors=market,
+            facecolor='#101826',figcolor='#101826',gridcolor='#344154',gridstyle=':',
+            rc={'font.family':'DejaVu Sans','figure.titleweight':'bold','axes.labelcolor':'#cbd5e1','xtick.color':'#cbd5e1','ytick.color':'#cbd5e1'})
+        names=' / '.join(MODULE_SHORT.get(r['module'],r['module'])+' '+r['side'].upper() for r in payload['rows'])
+        title=f"{symbol_short(symbol)} | {timeframe} CLOSED | {payload['status']} | {names}"
+        kwargs=dict(type='candle',volume=True,style=style,figsize=(11,6.5),returnfig=True,
+                    datetime_format='%m-%d %H:%M',xrotation=20,panel_ratios=(4,1),tight_layout=True)
+        if plots:kwargs['addplot']=plots
+        if level_rows:kwargs['hlines']=dict(hlines=[v for _,v,_ in level_rows],colors=[c for _,_,c in level_rows],linestyle='--',linewidths=.9)
         fig,axes=mpf.plot(df,**kwargs)
-        if labels: axes[0].text(.01,.98,'  |  '.join(labels),transform=axes[0].transAxes,va='top',fontsize=6,color='white',wrap=True)
-        fig.savefig(path,dpi=120,bbox_inches='tight');plt.close(fig)
-        return path
+        ax=axes[0]
+        ax.set_title(title,fontsize=12,fontweight='bold',color='#f1f5f9',pad=14)
+        for lo,hi,name in zones:
+            # Highlight the currently confirmed zone, not historical knowledge.
+            ax.axhspan(lo,hi,xmin=.80,xmax=1,alpha=.20,color='#c084fc',zorder=0)
+            handles.append(Patch(facecolor='#c084fc',alpha=.35,label=name))
+        for name,val,color in level_rows:
+            if not name.startswith('Fib '):
+                handles.append(Line2D([0],[0],color=color,ls='--',label=f'{name} {format_price(val)}'))
+        if handles:
+            ax.legend(handles=handles,loc='upper left',ncol=2,fontsize=9,facecolor='#101826',labelcolor='#e2e8f0',framealpha=.85)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda value,pos:format_price(value)))
+        # Label the last completed candle as the observation, never a fake fill.
+        ax.scatter([len(df)-1],[df['Close'].iloc[-1]],s=35,marker='D',color='#e2e8f0',edgecolors='#101826',zorder=6)
+        ax.set_ylabel('Price');axes[2].set_ylabel('Volume'); axes[2].set_ylim(bottom=0)
+        fig.savefig(path,dpi=140,bbox_inches='tight');return path
     except Exception:
         try: os.remove(path)
         except OSError: pass
         raise
+    finally:
+        if fig is not None:plt.close(fig)
 
 
 def notify_watch(bot,strategy,signal,price):

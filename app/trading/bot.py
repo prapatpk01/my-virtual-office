@@ -2246,31 +2246,42 @@ class TradingBot:
                                 f"15M STRUCTURE: {_chart_analysis.get('structure', 'N/A')}  |  "
                                 f"5M EXECUTION: CLOSED CANDLES",
                             ]
-                        chart_path = render_entry_chart(
-                            chart_candles, sym, direction, _chart_entry,
-                            sl=sl_p, tp=tp_p,
-                            strategy=(
-                                f"Independent Multi-Strategy / {meta.get('selected_strategy')}"
-                                if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
-                                else strategy_name
-                            ),
-                            macro_bias=macro_info.get("bias", ""),
-                            dir_label=dir_label,
-                            tf_label="1h" if quant and meta.get("version") in v51cfg.MOMENTUM_VERSIONS and meta.get("selected_strategy")==v51cfg.MODULE else "15m" if quant else "5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
-                            else _strategy_tf_label,
-                            t1_pct=(
-                                abs(_chart_tp1 - _chart_entry) / max(_chart_entry, 1e-12)
-                                if _chart_tp1 is not None else None
-                            ),
-                            t1_trim_pct=float(meta.get("tp1_close_pct", 0.40)),
-                            t1_lock_pct=(
-                                float(meta.get("tp1_lock_r", 0.0)) * _chart_risk
-                                / max(_chart_entry, 1e-12)
-                                if _chart_risk > 0 else 0.003
-                            ),
-                            context_lines=_chart_context,
-                            **chart_kwargs,
-                        )
+                        if quant and meta.get("version")==v51cfg.ACTIVE_VERSION:
+                            # Presentation only: match the selected engine/timeframe.
+                            from .sentinel_watch import render_watch
+                            module=meta.get("selected_strategy")
+                            q=meta.get("quant") or {}
+                            values=q.get("fib" if module==v51cfg.FIB_MODULE else "donchian") or {}
+                            chart_path=render_watch(chart_candles,sym,q,dict(
+                                status="ENTRY SIGNAL",version=v51cfg.ACTIVE_VERSION,
+                                rows=[dict(module=module,side=direction,values=values)],
+                                plan=dict(entry=_chart_entry,sl=_chart_sl,tp1=_chart_tp1,tp=None)))
+                        else:
+                            chart_path = render_entry_chart(
+                                chart_candles, sym, direction, _chart_entry,
+                                sl=sl_p, tp=tp_p,
+                                strategy=(
+                                    f"Independent Multi-Strategy / {meta.get('selected_strategy')}"
+                                    if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
+                                    else strategy_name
+                                ),
+                                macro_bias=macro_info.get("bias", ""),
+                                dir_label=dir_label,
+                                tf_label="1h" if quant and meta.get("version") in v51cfg.MOMENTUM_VERSIONS and meta.get("selected_strategy")==v51cfg.MODULE else "15m" if quant else "5m" if meta.get("engine") == "INDEPENDENT_MULTI_STRATEGY"
+                                else _strategy_tf_label,
+                                t1_pct=(
+                                    abs(_chart_tp1 - _chart_entry) / max(_chart_entry, 1e-12)
+                                    if _chart_tp1 is not None else None
+                                ),
+                                t1_trim_pct=float(meta.get("tp1_close_pct", 0.40)),
+                                t1_lock_pct=(
+                                    float(meta.get("tp1_lock_r", 0.0)) * _chart_risk
+                                    / max(_chart_entry, 1e-12)
+                                    if _chart_risk > 0 else 0.003
+                                ),
+                                context_lines=_chart_context,
+                                **chart_kwargs,
+                            )
                     except Exception as e:
                         logger.warning("Chart render failed for %s: %s", sym, e)
                 if chart_path is None:
