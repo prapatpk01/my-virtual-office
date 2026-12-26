@@ -175,6 +175,11 @@ class Bot(base.Bot):
         self._ema_stats_reset_path = os.path.join(self.cfg.state_dir, "ema_hybrid_stats_reset.json")
         self.ema_journal = self._load_ema_journal()
         self._ema_stats_reset_ms = self._load_ema_stats_reset_ms()
+        try:
+            with open(self._ema_stats_reset_path, encoding="utf-8") as f:
+                self._paper_start_balance = float(json.load(f)["account_start_balance"])
+        except (OSError, ValueError, TypeError, KeyError):
+            self._paper_start_balance = None
         self._initialize_stats_v2()
 
         previous_send_text = self.tg.send_text
@@ -224,7 +229,10 @@ class Bot(base.Bot):
         os.makedirs(self.cfg.state_dir, exist_ok=True)
         tmp_path = self._ema_stats_reset_path + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump({"schema_version": 2, "reset_ms": reset_ms, "reset_reason": "telegram_restats"}, f)
+            payload = {"schema_version": 2, "reset_ms": reset_ms, "reset_reason": "telegram_restats"}
+            if getattr(self, "_paper_start_balance", None) is not None:
+                payload["account_start_balance"] = self._paper_start_balance
+            json.dump(payload, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, self._ema_stats_reset_path)
@@ -1153,6 +1161,7 @@ class Bot(base.Bot):
             out.extend(["", f"⏳ PENDING ORDERS ({len(pending_orders)})", sep, *pending_orders])
         out.extend([
             "", "💰 ACCOUNT BALANCE — PAPER", sep,
+            *([f"Starting Balance: {money(self._paper_start_balance)}"] if getattr(self, "_paper_start_balance", None) is not None else []),
             f"Wallet: {money(account['wallet'])}",
             f"Current Equity: {money(account['equity'])}",
             f"Available Balance: {money(account['available'])}",

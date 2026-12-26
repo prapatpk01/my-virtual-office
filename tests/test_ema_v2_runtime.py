@@ -60,9 +60,12 @@ with tempfile.TemporaryDirectory() as state:
             with patch.object(m.core,"_ohlcv_to_df",convert), patch.object(m.core.time,"time",return_value=now/1000):
                 closed=await bot._frame(symbol,"15m",15)
             assert len(closed)==1 and closed.index[-1]==pd.Timestamp(now-900000,unit="ms",tz="UTC")
-        idx=pd.date_range("2026-01-01",periods=100,freq="15min",tz="UTC")
+        now=pd.Timestamp.now(tz="UTC")
+        idx=pd.date_range(end=now.floor("15min")-pd.Timedelta(minutes=15),periods=100,freq="15min")
         df=pd.DataFrame({"open":100., "high":100.2,"low":99.5,"close":100.},index=idx)
-        bot._entry_frames=AsyncMock(return_value=(df,df,df,df))
+        h1=df.copy()
+        h1.index=pd.date_range(end=now.floor("h")-pd.Timedelta(hours=1),periods=100,freq="h")
+        bot._entry_frames=AsyncMock(return_value=(df,df,h1,h1))
         bot._active_slot_count=lambda:0
         from multi_engine import MultiEngineRouter
         sig=MultiEngineRouter(bot.strat)._signal("long",100,99.5,100.84,"MA_CROSS|V2",0.5,"fixture",df)
@@ -75,6 +78,13 @@ with tempfile.TemporaryDirectory() as state:
         bot.tg.send_text=AsyncMock()
         m.core.ema_build_entry_chart=None
         st={}
+        stale=df.copy()
+        stale.index -= pd.Timedelta(minutes=15)
+        bot._entry_frames.return_value=(stale,stale,h1,h1)
+        await bot._scan_active_engines(symbol,st)
+        assert "STALE_CLOSED_DATA" in bot._view[symbol] and bot.client.create_order.await_count==0
+        assert not st
+        bot._entry_frames.return_value=(df,df,h1,h1)
         await bot._scan_active_engines(symbol,st)
         assert bot.client.create_order.await_count==1
         assert st["pos"]["strategy_version"]=="V2"
@@ -210,6 +220,33 @@ with tempfile.TemporaryDirectory() as state:
         except RuntimeError: pass
         else: raise AssertionError("non-PAPER scan accepted")
     asyncio.run(scan())
+    bot._save_state()
+    bot._save_paper_account()
+    bot._save_symbol_cooldowns()
+    old_journal=p.read_bytes()
+    os.environ.update(EMA_PAPER_RESET_ID="fixture_epoch", EMA_PAPER_START_BALANCE="300", MAX_POSITIONS="2")
+    fresh=m.Bot()
+    assert fresh.cfg.max_positions==2 and fresh.client._paper_balance=={"USDT":300.0}
+    assert fresh.client._paper_positions=={} and fresh.ema_journal==[] and fresh.journal==[]
+    assert fresh._symbol_cooldowns=={} and fresh._active_slot_count()==0
+    assert (Path(state)/"paper_archive"/"fixture_epoch"/p.name).read_bytes()==old_journal
+    async def fresh_check():
+        await fresh._reconcile_startup()
+        report=await fresh._build_stats_report()
+        assert "Starting Balance: $300.00" in report and "Wallet: $300.00" in report,report
+        assert "OPEN POSITIONS (0)" in report and "Trades: 0 (0W / 0L / 0BE)" in report,report
+    asyncio.run(fresh_check())
+    fresh.state["pending_test"]={"pending":{"order_id":"one"}}
+    assert fresh._active_slot_count()==1
+    fresh.state["open_test"]={"pos":{"side":"long"}}
+    assert fresh._active_slot_count()==2
+    fresh.state.pop("pending_test")
+    fresh.state.pop("open_test")
+    fresh.client._paper_balance={"USDT":305.0}
+    fresh._save_paper_account()
+    again=m.Bot()
+    assert again.client._paper_balance=={"USDT":305.0}, "restart reset the account again"
+    assert (Path(state)/"paper_archive"/"fixture_epoch"/p.name).read_bytes()==old_journal
 '''
         env=dict(os.environ, PYTHONPATH="ema_hybrid_bot", EMA_ADV_TP1_LOCK_R="0.15")
         result=subprocess.run([sys.executable,"-c",code],cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)

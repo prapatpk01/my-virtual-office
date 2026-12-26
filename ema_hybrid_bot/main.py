@@ -27,6 +27,7 @@ from adaptive_v22 import execution_quality
 from monitoring_v221 import MONITOR_VERSION, DecisionHistory, compact_decision, trend_health, position_risk
 from telegram_poll_monitor import TelegramPollMonitor
 from accounting_v21 import account_snapshot, entry_size, fill_metadata, VERSION
+from paper_epoch import reset_if_requested
 from fx_session import fx_entry_session, format_next_open
 
 _LOG = core._LOG
@@ -198,8 +199,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"Mode: {'PAPER' if self.cfg.paper else 'LIVE'} | Strategy: {self.strat.strategy_version}\n"
                 f"Leverage: x{self.cfg.leverage}\n"
                 f"Margin/position: {self.cfg.margin_per_position_usd:.2f} USDT\n"
-                f"Max positions: {self.cfg.max_positions}\n"
-                "Engines: SMC_ICT + MA_CROSS"
+                f"Max positions: {self.cfg.max_positions}\n" +
+                ("Engine: MA_CROSS MARKET ONLY | SMC location score"
+                 if self.strat.strategy_version in {"V3.0", "V3.1B"}
+                 else "Engines: SMC_ICT + MA_CROSS")
             )
             return
 
@@ -230,6 +233,12 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     def __init__(self):
         paper_required()
         version = strategy_version()
+        reset = reset_if_requested()
+        if reset:
+            _LOG.info("[PAPER EPOCH] id=%s applied_now=%s starting_balance=%.2f archived_positions=%s archived_pending=%s archived_journal_lines=%d archive_files=%d",
+                      reset["id"], reset["applied_now"], reset["starting_balance"],
+                      reset["archived_positions"], reset["archived_pending"],
+                      reset["archived_journal_lines"], len(reset["archived_files"]))
         super().__init__()
         self._decision_history = DecisionHistory()
         self._health_cache = {}
@@ -278,9 +287,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return df15, df15, df1h, df1h
 
     def _active_slot_count(self) -> int:
-        open_positions = self.open_position_count()
-        pending_orders = sum(1 for state in self.state.values() if (state or {}).get("pending"))
-        return open_positions + pending_orders
+        # Inherited open_position_count already includes pending orders.
+        return self.open_position_count()
 
     def _set_view_v3(self, symbol: str, df15, _df15_alias, df1h, _df1h_alias):
         """Viewlog uses the same 15M entry and 1H context frames as the engines."""
@@ -392,6 +400,18 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         df15, _df15_alias, df1h, _df1h_alias = await self._entry_frames(symbol)
         if min(len(df15), len(df1h)) < 60:
             self._view[symbol] = f"WARMUP | 15M={len(df15)} 1H={len(df1h)}"
+            return
+        # Fresh fully closed bars only. An exchange can return a valid but stale
+        # window after a feed outage; never turn such a window into a new order.
+        now = pd.Timestamp.now(tz="UTC")
+        expected15 = now.floor("15min") - pd.Timedelta(minutes=15)
+        expected1h = now.floor("h") - pd.Timedelta(hours=1)
+        if df15.index[-1] != expected15 or df1h.index[-1] != expected1h:
+            self._view[symbol] = (
+                f"STALE_CLOSED_DATA | 15M={df15.index[-1]} expected={expected15} "
+                f"| 1H={df1h.index[-1]} expected={expected1h}"
+            )
+            _LOG.warning("[%s] %s", symbol, self._view[symbol])
             return
         bar_key = df15.index[-1].isoformat()
         last_bar = st.get("last_bar")
