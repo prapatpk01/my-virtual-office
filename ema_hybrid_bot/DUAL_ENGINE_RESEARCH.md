@@ -39,3 +39,23 @@ no claim of unseen performance.
 Do not enable two-entry mode based on these results. Prefer TH-primary
 research/shadow with native EMA advisory review; even this did not beat
 TH-alone on historical fills. Fresh forward PAPER needed before any promotion.
+
+## Primary + selective named profile
+`primary_selective.evaluate_primary_selective` packages both bottom research
+profiles into a single read-only policy. TH V2.2 Score85 can propose entry with
+no strong opposite native context; V3.1B can propose only with native score >=80
+and strong same-direction TH context. TH wins simultaneous agreement; eligible
+opposing candidates veto. Disable secondary using allow_secondary=False to
+keep native veto only. XAU cannot enter under either profile (TH disabled).
+No production execution wiring, no new order path, no journal changes.
+
+Re-run with same archived 5m data and cached native candidate stream:
+
+| Mode | 247d trades | WR | Net | PF | DD | 60d Net | 30d Net | stress 60d Net |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PRIMARY_SELECTIVE | 230 | 57.83% | 170.31 | 1.354 | 13.16% | 37.59 | -11.74 | 12.45 |
+| PRIMARY_VETO_ONLY | 190 | 61.05% | 208.99 | 1.532 | 11.85% | 50.25 | -4.62 | 28.29 |
+
+Primary-selective closes owned by EMA: 46, net -15.43; TH: 184, net +185.74.
+Recommendation: keep second entry shadow-only pending independent forward
+testing. These are reproducibility results, not a new out-of-sample test.
