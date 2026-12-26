@@ -12,8 +12,8 @@ RULES={
 }
 def rule_for(symbol):
     return RULES.get(asset(symbol))
-def smc_preflight(symbol,i,price,fee=.0006,slip=.0001):
-    rule=rule_for(symbol)
+def smc_preflight(symbol,i,price,fee=.0006,slip=.0001,*,rules=RULES):
+    rule=rules.get(asset(symbol))
     if not rule or rule["engine"]!="V9.2_SMC":return None,"ROUTE_DISABLED",None
     if not i.get("long_signal") and not i.get("short_signal"):return None,"WAIT_SETUP",None
     if i.get("long_signal") and i.get("short_signal"):return None,"CONFLICT",None
@@ -31,6 +31,7 @@ def budgets(symbol,cash,equity,used,risk_cap,margin_cap):
 
 class HybridV93SBot(SimpleV93Bot):
     entry_build=BUILD
+    smc_rules=RULES
     def __init__(self,*args,**kwargs):
         self.smc_last=None;self.hybrid_build_seen=None
         super().__init__(*args,**kwargs)
@@ -71,14 +72,14 @@ class HybridV93SBot(SimpleV93Bot):
             self.last_signal="WAIT V9.3S STATE_REVIEW";return None
         if self.smc_last is not None and bar_id<=self.smc_last:return None
         self.smc_last=bar_id;self.save_state()
-        rule=rule_for(self.symbol)
+        rule=self.smc_rules.get(asset(self.symbol))
         if not rule or rule["engine"]!="V9.2_SMC" or self.simple_gap or not allowed or not math.isfinite(price) or price<=0:
             self.last_signal="WAIT V9.3S ROUTE / PORTFOLIO";return None
         import os
         fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
         if not all(math.isfinite(x) and 0<=x<=.01 for x in (fee,slip)):
             self.last_signal="WAIT INVALID_COST_MODEL";return None
-        plan,why,cost_r=smc_preflight(self.symbol,i,price,fee,slip)
+        plan,why,cost_r=smc_preflight(self.symbol,i,price,fee,slip,rules=self.smc_rules)
         self.v92_risk_budget,self.v92_margin_budget=budgets(self.symbol,cash,equity,used,risk_cap,margin_cap)
         if min(self.v92_risk_budget,self.v92_margin_budget)<=0:
             self.last_signal="WAIT NO_AVAILABLE_EQUITY";return None

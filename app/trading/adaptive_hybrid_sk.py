@@ -11,11 +11,14 @@ RULES={
     "BTC":dict(previous.RULES["BTC"]),
     "SOL":dict(engine="SK_QUALITY",scale=.5,**SK_RULES["SOL"]),
     "XAU":dict(engine="SK_QUALITY",scale=.5,**SK_RULES["XAU"]),
-    "CL":dict(previous.RULES["CL"])
+    "CL":dict(previous.RULES["CL"],cost_r=.18)
 }
 def rule_for(symbol):return RULES.get(asset(symbol))
+def smc_preflight(symbol,i,price,fee=.0006,slip=.0001):
+    return previous.smc_preflight(symbol,i,price,fee,slip,rules=RULES)
 class HybridSKBot(HybridV93SBot):
     entry_build=BUILD
+    smc_rules=RULES
     def __init__(self,*args,**kwargs):
         self.sk_last=None
         super().__init__(*args,**kwargs)

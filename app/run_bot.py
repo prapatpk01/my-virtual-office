@@ -35,7 +35,8 @@ from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
 from trading.adaptive_hybrid_sk import HybridSKBot, BUILD as BUILD_ID, rule_for
-from trading.adaptive_hybrid_v93s import BUILD as PREVIOUS_BUILD, smc_preflight, budgets
+from trading.adaptive_hybrid_v93s import BUILD as PREVIOUS_BUILD, budgets
+from trading.adaptive_hybrid_sk import smc_preflight
 from trading.adaptive_sk_quality import STYLE as SK_STYLE, diagnose as sk_diagnose, RULES as SK_RULES
 from trading.adaptive_sk_history import SKHistory
 logging.basicConfig(
@@ -537,7 +538,7 @@ def simple_stats_text(trades,bots,prices,account):
     rows=sorted(_trade_analytics(trades),key=lambda r:float(r["close"].get("timestamp",0)))
     current=[r for r in rows if r["close"].get("entry_build")==BUILD_ID]
     legacy=[r for r in rows if r["close"].get("entry_build")!=BUILD_ID]
-    lines=["📊 ADAPTIVE HYBRID SK — PAPER","BTC V9.3 Simple | SOL/XAU SK Quality | CL V9.2 Strict","BTC $20 cap | Others $10 cap | SK Cost≤0.20R | CL Cost≤0.15R","","📌 OPEN POSITIONS"]
+    lines=["📊 ADAPTIVE HYBRID SK — PAPER","BTC V9.3 Simple | SOL/XAU SK Quality | CL V9.2 Strict","BTC $20 cap | Others $10 cap | SOL Cost≤0.20R | XAU≤0.22R | CL≤0.18R","","📌 OPEN POSITIONS"]
     floating=used=0.
     for symbol,bot in bots.items():
         p=bot.position
@@ -1686,7 +1687,7 @@ async def main() -> None:
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive HYBRID SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · XAU RVOL≥1.10 · SK Cost≤0.20R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.15R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · exit SHADOW\n/stats · /statssk · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · exit SHADOW\n/stats · /statssk · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:

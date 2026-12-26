@@ -62,6 +62,44 @@ class TestHybridSK(unittest.TestCase):
         b=HybridSKBot("XAU/USDT:USDT")
         self.assertIsNone(b.sk_bar(candidate(b.symbol,1000,atr=.1),100,1000,True,1000,1000,0,5,20))
         self.assertEqual(diagnose(b.symbol,[],3600,100)["reason"],"SK_WARMUP")
+    def test_quality_tune_xau_and_sol_diagnostic_and_fill(self):
+        import pandas as pd
+        from trading.adaptive_sk_quality import RULES
+        self.assertEqual(RULES["XAU"]["cost_r"],.22)
+        self.assertEqual(RULES["SOL"]["cost_r"],.20)
+        closed_at=3600*(MIN_H1+1)
+        frame=pd.DataFrame(index=pd.date_range(end=pd.Timestamp(closed_at-3600,unit="s",tz="UTC"),periods=MIN_H1,freq="1h"))
+        for asset,expect in [('XAU','PASS'),('SOL','COST_R_GATE')]:
+            sym=asset+'/USDT:USDT'
+            atr=.14/(.21*1.5)
+            features=pd.DataFrame([dict(sk=2.,sk_signal=1.,atr=atr,adx=25.,chop=45.,rvol=1.2,macro=1,long_entry=True,short_entry=False)])
+            with patch('trading.adaptive_sk_quality.normalized_frame',return_value=frame),patch('trading.adaptive_sk_quality.features',return_value=features):
+                self.assertEqual(diagnose(sym,[],closed_at,100)['reason'],expect)
+            b=HybridSKBot(sym)
+            e=b.sk_bar(candidate(sym,closed_at,atr=atr),100,closed_at,True,1000,1000,0,5,20)
+            if asset=='XAU':
+                self.assertEqual(e['event'],'OPEN');self.assertAlmostEqual(e['cost_r'],.21)
+                self.assertAlmostEqual(e['tp1_r'],1.5);self.assertAlmostEqual(e['tp2_r'],2.5)
+                self.assertLessEqual(b.position.initial_risk_usdt,2.500001)
+            else:self.assertIsNone(e)
+        b=HybridSKBot("XAU/USDT:USDT")
+        self.assertIsNone(b.sk_bar(candidate(b.symbol,closed_at,atr=.14/(.23*1.5)),100,closed_at,True,1000,1000,0,5,20))
+    def test_cl_quality_tune_preflight_and_execution(self):
+        from trading.adaptive_hybrid_sk import smc_preflight
+        from trading.adaptive_hybrid_v93s import smc_preflight as previous_preflight
+        sym='CL/USDT:USDT'
+        i=fixture(sl=99.2)
+        self.assertEqual(previous_preflight(sym,i,100)[1],'COST_R_GATE')
+        self.assertEqual(smc_preflight(sym,i,100)[1],'PASS')
+        self.assertEqual(smc_preflight(sym,fixture(sl=99.26),100)[1],'COST_R_GATE')
+        b=HybridSKBot(sym)
+        e=b.smc_bar(i,100,1000,True,1000,1000,0,5,20)
+        self.assertEqual(e['event'],'OPEN')
+        self.assertAlmostEqual(b.position.tp1,101.08)
+        self.assertAlmostEqual(b.position.tp2,101.68)
+        self.assertLessEqual(b.position.initial_risk_usdt,2.500001)
+        self.assertLessEqual(b.position.size*100,200.000001)
+        self.assertIsNone(HybridSKBot(sym).smc_bar(fixture(sl=99.26),100,1000,True,1000,1000,0,5,20))
     def test_history_pagination_restart_incremental(self):
         class Fake:
             calls=0

@@ -169,7 +169,7 @@ TP1_FRACTION=.5
 MIN_H1=924
 HISTORY_H1=1600
 RULES={"SOL":{"macro":True,"adx":22.,"chop":50.,"cost_r":.20},
-       "XAU":{"macro":True,"rvol":1.10,"cost_r":.20}}
+       "XAU":{"macro":True,"rvol":1.10,"cost_r":.22}}
 def primary_signals(df):
     c=Config()
     kval=special_k(df["close"]);sig=sma(sma(kval,c.signal_len1),c.signal_len2)
