@@ -30,7 +30,7 @@ import ccxt
 from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
-from trading import aegis, adaptive_v92 as v92, adaptive_v93 as v93
+from trading import aegis, adaptive_v92 as v92
 from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
@@ -45,7 +45,7 @@ logging.basicConfig(
     stream=sys.stdout,
     force=True,
 )
-logger = logging.getLogger("adaptive_hybrid_sk")
+logger = logging.getLogger("adaptive_v9_3h_sk")
 
 
 def env_bool(key: str, default: bool = False) -> bool:
@@ -136,7 +136,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
 
     if order_type.startswith("OPEN_") and style==SK_STYLE:
         return "\n".join([
-            f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE HYBRID SK · {mode} — {symbol} {direction}",
+            f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE V9.3H-SK · {mode} — {symbol} {direction}",
             "H1 Special K + 4H EMA20/50 bias",
             f"ADX {payload.get('adx') or 0:.1f} | CHOP {payload.get('chop') or 0:.1f} | RVOL {payload.get('rvol') or 0:.2f} | Cost/R {payload['cost_r']:.3f}",
             f"Entry {payload['entry']:.6g} | SL {payload['sl']:.6g}",
@@ -145,13 +145,13 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
             f"Risk ${payload['risk_usdt']:.2f} | PAPER simulation, no exchange order."
         ])
     if order_type.startswith("OPEN_") and style==SIMPLE_STYLE:
-        return ("🟢" if direction=="LONG" else "🔴")+f" ADAPTIVE HYBRID SK · {mode} · BTC SIMPLE {symbol} {direction}\n4H {payload.get('tss_bias')} | M15 EMA9/21 pullback + BOS\nRVOL {payload.get('rvol',0):.2f} | ATR1H {payload.get('atr_1h',0):.4f}\nEntry {payload['entry']:.6g} | SL {payload['sl']:.6g}\nTP {payload['tp']:.6g} (1.8R gross · 100%)\nNet RR {payload['net_rr']:.2f} | Risk ${payload['risk_usdt']:.2f}\nSimulated PAPER fill; no exchange order."
+        return ("🟢" if direction=="LONG" else "🔴")+f" ADAPTIVE V9.3H-SK · {mode} · BTC SIMPLE {symbol} {direction}\n4H {payload.get('tss_bias')} | M15 EMA9/21 pullback + BOS\nRVOL {payload.get('rvol',0):.2f} | ATR1H {payload.get('atr_1h',0):.4f}\nEntry {payload['entry']:.6g} | SL {payload['sl']:.6g}\nTP {payload['tp']:.6g} (1.8R gross · 100%)\nNet RR {payload['net_rr']:.2f} | Risk ${payload['risk_usdt']:.2f}\nSimulated PAPER fill; no exchange order."
     if order_type.startswith("OPEN_"):
         profile = v92.by_name(payload.get("v92_profile"))
         tp1_r, tp2_r = (profile.tp1_r, profile.tp2_r) if profile else (TP1_R, TP2_R)
         lock_text = "cost-aware BE lock" if profile and profile.cost_lock else f"BE+{BE_LOCK_R:g}R"
         return "\n".join([
-            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE HYBRID SK · CL SMC {direction} — {symbol}",
+            f"{'🟢' if direction == 'LONG' else '🔴'} ADAPTIVE V9.3H-SK · CL SMC {direction} — {symbol}",
             f"Mode: {mode} | Engine: V9.2 SMC | M5 CLOSED | {profile.name if profile else 'legacy'}",
             f"1H Trend: {payload.get('tss_bias','-')} ({float(payload.get('tss_score',0)):.0f})",
             f"M15 Structure: {payload.get('structure','-')}",
@@ -174,7 +174,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     r_line = ("Net R: {:+.3f}R".format(float(payload.get("net_r_multiple", payload.get("r_multiple", 0.0))))
               if fee_complete else "Net R: N/A · exchange fee data incomplete/not available")
     return (
-        f"{'✅' if pnl >= 0 else '❌'} [{mode}] {'HYBRID SK' if payload.get('entry_build')==BUILD_ID else 'LEGACY'} {style} {payload.get('reason','CLOSE')} — {symbol} {direction}\n"
+        f"{'✅' if pnl >= 0 else '❌'} [{mode}] {'V9.3H-SK' if payload.get('entry_build')==BUILD_ID else 'LEGACY'} {style} {payload.get('reason','CLOSE')} — {symbol} {direction}\n"
         f"Price: {float(payload.get('price',0)):,.4f}\n"
         f"Gross PnL: ${gross_pnl:+.2f} · Fees: ${fees:.4f}\n"
         f"Net PnL (fee status: {'complete' if fee_complete else 'incomplete'}): ${pnl:+.2f}\n"
@@ -268,7 +268,7 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
     total_open_pnl = float(position.realized_pnl) + unrealized
     if position.style==SIMPLE_STYLE:
         health=position_health(position,indicators)
-        return f"{position_health_badge(health)} [{symbol}] {'V9.3S' if position.entry_build==BUILD_ID else 'LEGACY V9.3'} {position.direction} | Entry={position.entry:.6g} Mark={mark:.6g} SL={position.sl:.6g} TP={position.tp:.6g} | Gross floating ${unrealized:+.2f} | Held={duration(time.time()-position.opened_at)} | {', '.join(health['reasons'])}"
+        return f"{position_health_badge(health)} [{symbol}] {'V9.3H-SK' if position.entry_build==BUILD_ID else 'LEGACY V9.3'} {position.direction} | Entry={position.entry:.6g} Mark={mark:.6g} SL={position.sl:.6g} TP={position.tp:.6g} | Gross floating ${unrealized:+.2f} | Held={duration(time.time()-position.opened_at)} | {', '.join(health['reasons'])}"
     tp1_state = "HIT · 50% BANKED" if position.tp1_hit else "WAITING"
     tp2_state = "HIT" if position.tp2_hit else ("WAITING TP1" if not position.tp1_hit else "WAITING")
     health = position_health(position, indicators or {})
@@ -538,7 +538,7 @@ def simple_stats_text(trades,bots,prices,account):
     rows=sorted(_trade_analytics(trades),key=lambda r:float(r["close"].get("timestamp",0)))
     current=[r for r in rows if r["close"].get("entry_build")==BUILD_ID]
     legacy=[r for r in rows if r["close"].get("entry_build")!=BUILD_ID]
-    lines=["📊 ADAPTIVE HYBRID SK — PAPER","BTC V9.3 Simple | SOL/XAU SK Quality | CL V9.2 Strict","BTC $20 cap | Others $10 cap | SOL Cost≤0.20R | XAU≤0.22R | CL≤0.18R","","📌 OPEN POSITIONS"]
+    lines=["📊 ADAPTIVE V9.3H-SK — PAPER","BTC V9.3 Simple | SOL/XAU SK Quality | CL V9.2 Strict","BTC $20 cap | Others $10 cap | SOL Cost≤0.20R | XAU≤0.22R | CL≤0.18R","","📌 OPEN POSITIONS"]
     floating=used=0.
     for symbol,bot in bots.items():
         p=bot.position
@@ -548,7 +548,7 @@ def simple_stats_text(trades,bots,prices,account):
         if bot.is_simple or p.entry_build in {BUILD_ID,PREVIOUS_BUILD}:est+=p.funding_total
         floating+=est;used+=p.entry*p.size/max(1,bot.leverage)
         levels=f"TP {p.tp:.6g}" if bot.is_simple else f"TP1 {p.tp1:.6g} | TP2 {p.tp2:.6g}"
-        lines.extend([f"{'🟢' if sg==1 else '🔴'} {symbol} {p.direction} {'HYBRID SK' if p.entry_build==BUILD_ID else 'LEGACY'} · {'SIMPLE' if bot.is_simple else 'SK' if bot.is_sk else 'SMC'}",
+        lines.extend([f"{'🟢' if sg==1 else '🔴'} {symbol} {p.direction} {'V9.3H-SK' if p.entry_build==BUILD_ID else 'LEGACY'} · {'SIMPLE' if bot.is_simple else 'SK' if bot.is_sk else 'SMC'}",
                       f"Entry {p.entry:.6g} | Now {mark:.6g} | Net est. ${est:+.2f}",f"SL {p.sl:.6g} | {levels} | Held {duration(time.time()-p.opened_at)}"])
     if not any(b.position for b in bots.values()):lines.append("None")
     start=float(account.get("starting_balance",1000.));realized=float(account.get("realized_pnl",0.));eq=start+realized+floating
@@ -557,13 +557,13 @@ def simple_stats_text(trades,bots,prices,account):
     pf=f"{win_cash/loss_cash:.2f}" if loss_cash else "∞" if wins else "N/A"
     wr=f"{100*wins/len(current):.1f}%" if current else "N/A"
     lines.extend(["","💰 ACCOUNT — PAPER (all versions)",f"Starting balance: ${start:.2f}",f"Equity: ${eq:.2f} | Available: ${eq-used:.2f}",f"Realized: ${realized:+.2f} | Floating est.: ${floating:+.2f}","",
-                  "📈 HYBRID SK CLOSED ROUND TRIPS",f"Trades: {len(current)} ({wins}W / {losses}L / {len(current)-wins-losses}BE)",f"WR {wr} | Net PF {pf} | Net PnL ${sum(r['pnl'] for r in current):+.2f}",
+                  "📈 V9.3H-SK CLOSED ROUND TRIPS",f"Trades: {len(current)} ({wins}W / {losses}L / {len(current)-wins-losses}BE)",f"WR {wr} | Net PF {pf} | Net PnL ${sum(r['pnl'] for r in current):+.2f}",
                   f"Total R {sum(r['r'] for r in current):+.2f} | TP {sum(r['close'].get('reason') in ('TP','TP2') for r in current)} | SL {sum(r['close'].get('reason')=='SL' for r in current)}",
                   "","🌐 BY SYMBOL"])
     for symbol in bots:
         rs=[r for r in current if r["symbol"]==symbol]
         lines.append(f"{symbol.split('/')[0]}: {len(rs)} closes | ${sum(r['pnl'] for r in rs):+.2f}")
-    lines.extend(["",f"Legacy retained: {len(legacy)} closes | ${sum(r['pnl'] for r in legacy):+.2f}","","📝 LAST 5 HYBRID SK CLOSES"])
+    lines.extend(["",f"Legacy retained: {len(legacy)} closes | ${sum(r['pnl'] for r in legacy):+.2f}","","📝 LAST 5 V9.3H-SK CLOSES"])
     lines.extend(f"{r['symbol']} {r['direction']} ${r['pnl']:+.2f} | {r['close'].get('reason')}" for r in current[-5:])
     if not current:lines.append("None")
     lines.append("Paper fees/slippage/funding estimated. Prior positions retain original exits.")
@@ -629,8 +629,8 @@ def chart(candles, payload: dict, path: str) -> bool:
         f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V9.2')} | "
         f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
-    if payload.get("style")==SK_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Hybrid SK H1 PAPER")
-    if payload.get("style")==SIMPLE_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Adaptive Hybrid SK BTC Simple PAPER")
+    if payload.get("style")==SK_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | V9.3H-SK H1 PAPER")
+    if payload.get("style")==SIMPLE_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Adaptive V9.3H-SK BTC Simple PAPER")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -1048,7 +1048,7 @@ def bitget_readonly_account_diagnostic() -> None:
 
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
-    if not paper:raise RuntimeError("Adaptive Hybrid SK is PAPER-only; LIVE disabled")
+    if not paper:raise RuntimeError("Adaptive V9.3H-SK is PAPER-only; LIVE disabled")
     profile=v92.active_profile()
     bitget_readonly_account_diagnostic()
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
@@ -1342,9 +1342,9 @@ async def main() -> None:
             save_json(paper_account_path, paper_account)
  
     # Old Regime Shadow ledger retained on disk, not executed.
-    logger.info("[HYBRID SK] HYBRID PAPER | configured symbols=%s | prior positions drain without changing their original exit rules", ",".join(symbols))
+    logger.info("[V9.3H-SK] HYBRID PAPER | configured symbols=%s | prior positions drain without changing their original exit rules", ",".join(symbols))
     for symbol in symbols:
-        logger.info("[HYBRID SK | ROUTE] %s | %s | Existing=%s",symbol,rule_for(symbol) or "NEW_ENTRY_DISABLED",bots[symbol].position.style if bots[symbol].position else "FLAT")
+        logger.info("[V9.3H-SK | ROUTE] %s | %s | Existing=%s",symbol,rule_for(symbol) or "NEW_ENTRY_DISABLED",bots[symbol].position.style if bots[symbol].position else "FLAT")
     health_ledger_path = os.path.join(state_dir, "position_health_smc_v1.json")
     health_history = load_json(health_ledger_path, [])
     if not isinstance(health_history, list):
@@ -1437,7 +1437,7 @@ async def main() -> None:
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
-                if command in {"/stats93","/stats93s","/statssk"}:
+                if command in {"/stats93","/stats93s","/statssk","/stats93hsk"}:
                     queue.put_nowait({"kind":"text","text":simple_stats_text(trades, bots, prices, paper_account)})
                     continue
                 if command == "/help":
@@ -1448,7 +1448,7 @@ async def main() -> None:
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
-                        "/stats93 /stats93s /statssk — สถิติ Hybrid SK PAPER",
+                        "/stats93hsk /statssk — สถิติ V9.3H-SK PAPER",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
@@ -1577,7 +1577,7 @@ async def main() -> None:
                     save_json(stats_meta_path, {"started_at": stats_started_at})
                     queue.put_nowait({
                         "kind": "text",
-                        "text": "♻️ Adaptive Hybrid SK stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
+                        "text": "♻️ Adaptive V9.3H-SK stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
                     })
         except Exception as error:
             logger.warning("Telegram polling: %s", error)
@@ -1685,9 +1685,9 @@ async def main() -> None:
             pass
 
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
-    logger.info("Adaptive HYBRID SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
+    logger.info("Adaptive V9.3H-SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive HYBRID SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · exit SHADOW\n/stats · /statssk · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive V9.3H-SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · exit SHADOW\n/stats · /statssk · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1779,9 +1779,9 @@ async def main() -> None:
                     gap=any(b[0]-a[0]!=3600000 and (symbol.startswith("SOL/") or (b[0]-a[0]<=7200000 and b[0]>=1000*(boundary-86400))) for a,b in zip(rows,rows[1:]))
                     if len(rows)>=924 and rows[-1][0]//1000+3600==boundary and not gap:continue
                     rows=await sk_history.refresh(symbol,boundary)
-                    logger.info("[HYBRID SK | HISTORY] %s H1 closed=%s last=%s gaps=%s",symbol,len(rows),rows[-1][0] if rows else "-",sum(b[0]-a[0]!=3600000 for a,b in zip(rows,rows[1:])))
+                    logger.info("[V9.3H-SK | HISTORY] %s H1 closed=%s last=%s gaps=%s",symbol,len(rows),rows[-1][0] if rows else "-",sum(b[0]-a[0]!=3600000 for a,b in zip(rows,rows[1:])))
                 except asyncio.CancelledError:raise
-                except Exception as exc:logger.warning("[HYBRID SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
+                except Exception as exc:logger.warning("[V9.3H-SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
             await asyncio.sleep(60)
     sk_task=asyncio.create_task(sk_history_worker())
     aegis_task = asyncio.create_task(aegis_feed_worker()) if aegis_mode != "off" else None
@@ -1899,7 +1899,7 @@ async def main() -> None:
                                 diag=sk_diagnose(symbol,rows,int(base_close),live_price,float(os.getenv("PAPER_FEE_RATE","0.0006")),float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001")))
                             except (ValueError,ccxt.NetworkError,asyncio.TimeoutError) as exc:
                                 diag={"status":"WAIT","reason":"HISTORY_UNAVAILABLE","bar_id":int(base_close)}
-                                logger.warning("[HYBRID SK] %s history unavailable %s",symbol,type(exc).__name__)
+                                logger.warning("[V9.3H-SK] %s history unavailable %s",symbol,type(exc).__name__)
                             latest_indicators[symbol]=diag
                             cash,equity,used,why=portfolio_snapshot(symbol,diag.get("side"),False,now_utc,fresh5)
                             veto,reason=candidate_shield(symbol,"SK",diag.get("side"),base_close,"ENTRY",shock,events,why,diag.get("status")=="CANDIDATE" and not bot.position_open and not managed_event)
@@ -1908,14 +1908,14 @@ async def main() -> None:
                             if event:
                                 record_event(event)
                                 record_position_health(symbol,bot.position,live_price,diag,"ENTRY",event)
-                            logger.info("[HYBRID SK | H1 SCAN] %s | %s %s | 4H=%s SK=%s Signal=%s | ADX=%s CHOP=%s RVOL=%s CostR=%s | Bars=%s | Guard=%s | Position=%s",
+                            logger.info("[V9.3H-SK | H1 SCAN] %s | %s %s | 4H=%s SK=%s Signal=%s | ADX=%s CHOP=%s RVOL=%s CostR=%s | Bars=%s | Guard=%s | Position=%s",
                                 symbol,diag.get("status"),diag.get("reason"),diag.get("macro","-"),diag.get("sk","-"),diag.get("sk_signal","-"),diag.get("adx","-"),diag.get("chop","-"),diag.get("rvol","-"),diag.get("cost_r","-"),diag.get("bars","-"),why,"OPEN" if bot.position_open else "FLAT")
                         else:
-                            log_status(symbol,"[HYBRID SK | H1] %s %s",symbol,"MANAGE SK" if bot.is_sk else "WAIT_NEXT_H1_CLOSE")
+                            log_status(symbol,"[V9.3H-SK | H1] %s %s",symbol,"MANAGE SK" if bot.is_sk else "WAIT_NEXT_H1_CLOSE")
                         continue
                     if bot.simple_route:
                         if simple_asset(symbol)!="BTC":bot.simple_pending=None
-                        f93=v93.normalized(all5)
+                        f93=[aegis.candle(r) for r in all5]
                         diag93=None
                         if fresh5 and (int(base_close)%900==0 or bot.simple_last is None):
                             try:
@@ -1927,13 +1927,13 @@ async def main() -> None:
                                 if ref!=base_close and diag93.get("status")=="CANDIDATE":
                                     diag93=dict(diag93,status="WAIT",reason="WAIT_NEXT_FRESH_15M")
                             except Exception:
-                                logger.exception("[V9.3S] %s MTF unavailable; risk management continues",symbol)
+                                logger.exception("[V9.3H-SK] %s MTF unavailable; risk management continues",symbol)
                                 diag93={"status":"WAIT","reason":"MTF_UNAVAILABLE","bar_id":base_close}
                             if diag93.get("status")=="CANDIDATE":
                                 _,_,_,arm_guard=portfolio_snapshot(symbol,diag93.get("side"),False,now_utc,fresh5)
                                 veto,reason=candidate_shield(symbol,"BTC_SIMPLE",diag93.get("side"),base_close,"ARM",shock,events,arm_guard,not bot.position_open and not managed_event and simple_asset(symbol)=="BTC")
                                 if veto:diag93=dict(diag93,status="WAIT",reason="AEGIS_"+reason)
-                            logger.info("[ADAPTIVE V9.3S | SIMPLE M15 SCAN] %s | %s %s | 4H=%s | EMA9/21=%s/%s | RVOL=%s | ADX1H=%s | ATR1H=%s | shock=%s | %s",
+                            logger.info("[ADAPTIVE V9.3H-SK | SIMPLE M15 SCAN] %s | %s %s | 4H=%s | EMA9/21=%s/%s | RVOL=%s | ADX1H=%s | ATR1H=%s | shock=%s | %s",
                                 symbol,diag93.get("status"),diag93.get("side","-"),diag93.get("bias_4h","-"),
                                 diag93.get("ema9","-"),diag93.get("ema21","-"),diag93.get("rvol","-"),
                                 diag93.get("adx_1h","-"),diag93.get("atr_1h","-"),diag93.get("shock","-"),diag93.get("reason"))
@@ -1952,15 +1952,15 @@ async def main() -> None:
                             latest_indicators[symbol]=bot.simple_context
                             for ev in evs:
                                 record_event(ev);notify_close_event(ev)
-                                logger.info("[ADAPTIVE V9.3S | SIMPLE %s] %s %s %s",ev["event"],symbol,ev.get("reason",""),display_payload(ev))
+                                logger.info("[ADAPTIVE V9.3H-SK | SIMPLE %s] %s %s %s",ev["event"],symbol,ev.get("reason",""),display_payload(ev))
                                 if ev["event"]=="OPEN" and bot.position_open:
                                     record_position_health(symbol,bot.position,live_price,bot.simple_context,"ENTRY",ev)
                                 elif ev["event"]=="CLOSE" and before:
                                     record_position_health(symbol,before,live_price,bot.simple_context,"EXIT",ev)
                         if bot.simple_gap:
-                            log_status(symbol,"[V9.3S] %s PAUSED DATA_GAP; position retained",symbol)
+                            log_status(symbol,"[V9.3H-SK] %s PAUSED DATA_GAP; position retained",symbol)
                         elif not fresh5:
-                            log_status(symbol,"[V9.3S] %s WAIT STALE_M5 / MARKET_CLOSED",symbol)
+                            log_status(symbol,"[V9.3H-SK] %s WAIT STALE_M5 / MARKET_CLOSED",symbol)
                         continue
                     # V9.2 SMC strict engine or existing legacy SMC management.
                     closed_15m = (await get_closed_cached(symbol,"15m",140,900))[-139:]
@@ -1971,7 +1971,7 @@ async def main() -> None:
                         fresh=fresh5 and 0<=base_close-end15<900 and 0<=base_close-end1h<3600
                     except (ValueError,TypeError,IndexError):fresh=False
                     if not fresh:
-                        log_status(symbol,"[V9.3S | SMC] %s WAIT STALE_MTF",symbol)
+                        log_status(symbol,"[V9.3H-SK | SMC] %s WAIT STALE_MTF",symbol)
                         continue
                     indicators = compute(closed_5m, closed_15m, closed_1h)
                     if indicators:
@@ -1996,7 +1996,7 @@ async def main() -> None:
                         event=bot.smc_bar(indicators,live_price,int(base_close),why=="PASS" and not managed_event,cash,equity,used,risk_usdt,margin)
                         if why!="PASS":bot.last_signal+=f" | {why}"
                         scan_risk,scan_margin=budgets(symbol,cash,equity,used,risk_usdt,margin)
-                        logger.info("[V9.3S | SMC M5 SCAN] %s | %s | MarginCap=%.2f RiskCap=%.2f",symbol,bot.last_signal,scan_margin,scan_risk)
+                        logger.info("[V9.3H-SK | SMC M5 SCAN] %s | %s | MarginCap=%.2f RiskCap=%.2f",symbol,bot.last_signal,scan_margin,scan_risk)
                     if event:
                         record_event(event)
                         if event.get("event") in {"PARTIAL", "CLOSE"}:
@@ -2024,7 +2024,7 @@ async def main() -> None:
                     if telegram_enabled:
                         queue.put_nowait({
                             "kind": "text",
-                            "text": f"❌ Adaptive Hybrid SK error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
+                            "text": f"❌ Adaptive V9.3H-SK error\nSymbol: {symbol}\n{type(error).__name__}: {error}",
                         })
 
             try:
@@ -2047,7 +2047,7 @@ async def main() -> None:
         except asyncio.CancelledError:
             pass
         if telegram_enabled:
-            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive Hybrid SK stopped"})
+            queue.put_nowait({"kind": "text", "text": "⏹ Adaptive V9.3H-SK stopped"})
             try:
                 await asyncio.wait_for(queue.join(), timeout=5)
             except asyncio.TimeoutError:

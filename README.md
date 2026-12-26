@@ -234,3 +234,6 @@ Your license key, office layout, and all settings persist across updates — the
 ## License
 
 MIT
+
+## Adaptive trading bot
+The Adaptive branch retains three strategy versions. See [Adaptive strategy catalog](docs/ADAPTIVE_VERSIONS.md). Production runs V9.3H-SK in PAPER mode; the other versions are retained for research/comparison.

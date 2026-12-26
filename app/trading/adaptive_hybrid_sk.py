@@ -38,7 +38,7 @@ class HybridSKBot(HybridV93SBot):
     def sk_route(self):return self.is_sk or (not self.position_open and asset(self.symbol) in SK_RULES)
     def smc_bar(self,*args,**kwargs):
         if not self.position_open and asset(self.symbol)!="CL":
-            self.last_signal="WAIT HYBRID SK ROUTE";return None
+            self.last_signal="WAIT V9.3H-SK ROUTE";return None
         return super().smc_bar(*args,**kwargs)
     def on_bar(self,i,*args,**kwargs):
         if self.is_sk:
