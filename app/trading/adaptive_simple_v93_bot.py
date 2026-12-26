@@ -45,7 +45,7 @@ class SimpleV93Bot(TradingBot):
               cooldown_remaining=self.cooldown_remaining,blocked_amd_cycle_id=self.blocked_amd_cycle_id,
               recent_outcomes=self.recent_outcomes[-3:],symbol_pause_until=self.symbol_pause_until,
               simple_last=self.simple_last,simple_pending=self.simple_pending,simple_context=self.simple_context,
-              simple_gap=self.simple_gap,smc_last=getattr(self,"smc_last",None),sk_last=getattr(self,"sk_last",None),hybrid_build_seen=getattr(self,"hybrid_build_seen",None))),f,allow_nan=False)
+              simple_gap=self.simple_gap,smc_last=getattr(self,"smc_last",None),sk_last=getattr(self,"sk_last",None),hybrid_build_seen=getattr(self,"hybrid_build_seen",None),council_outbox=getattr(self,"council_outbox",[]),council_entry_bar=getattr(self,"council_entry_bar",-1))),f,allow_nan=False)
             f.flush();os.fsync(f.fileno())
         os.replace(tmp,self.state_file)
     def check_price(self,price,i=None):

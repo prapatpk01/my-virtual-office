@@ -26,7 +26,7 @@ class CouncilBotTest(unittest.TestCase):
   return b.council_open(origin,plan(origin,side,style),vote(origin,side,action),100.,int(time.time()//300*300),1000,1000,0,5,20,allowed)
  def test_each_origin_and_original_targets(self):
   for origin,style,targets in [('V8.4','SMC_MTF_V2',(101.22,101.68)),('V9.3S','SMC_MTF_V2',(101.35,102.10)),('V9.3H-SK',SK,(101.5,102.5)),('V9.3H-SK',SIMPLE,(101.8,101.8))]:
-   b=self.make();b.position=None;b.symbol_pause_until=0
+   b=self.make();b.position=None;b.symbol_pause_until=0;b.council_entry_bar=-1
    e=self.open(b,origin,style)
    self.assertEqual(e['council_origin'],origin);self.assertEqual((b.position.tp1,b.position.tp2),targets)
    self.assertEqual(b.position.sl,99.);self.assertLessEqual(b.position.initial_risk_usdt,5)

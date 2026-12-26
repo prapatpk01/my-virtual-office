@@ -26,3 +26,20 @@ Nominal soft voting delivered almost identical profit to H-SK and materially hig
 
 ## PAPER execution integration
 Council can now open a candidate owned by any of the three versions through a single shared PAPER portfolio. Default `COUNCIL_ACTIVE_PAPER=true`; set false for advisory only. The PAPER-only process refuses LIVE mode. Nominal 2/3 contextual approval (clear opposing signal or strong contrary context veto), AEGIS separately blocks; identical BTC/CL routes are logged as duplicate evidence and are not independent votes for reductions/exits. Source-specific SL/TP and risk budgets are retained, with observed price and revalidated economics. Legacy positions without a Council origin are monitored in shadow and retain their native exits; new Council positions have persisted origin, last review, opposing streak and one-time reduction status. Native SL/TP management precedes Council review. Reduce half of the remaining quantity (at most once); TP1 after a reduction trims half the remainder, preserving an actual runner. Entry, partial and final close use original ledger and fee/funding accounting; Council does not count as a fourth strategy. /stats and /councilstats display Council origins and preserve prior records. AEGIS alone never sends a close — its adverse critical signal can only expedite a majority-confirmed review. Test results above are exploratory, not evidence of higher risk-adjusted returns or approval for LIVE.
+
+## 26 Dec 2026 reliability audit
+- Active-paper candidate and health decisions reject stale forming quotes, malformed MTF windows, missing/duplicate crypto candles, and invalid SK history; unavailable engines abstain. Dynamic SMC quality and rearm conditions remove ineligible candidates before voting.
+- Only one new Council entry per symbol per closed M5 bar, persisted across restarts. Original 30-minute close cooldown remains; native stronger loss pauses are preserved.
+- PAPER position changes and their settlement events are committed together in the per-symbol state outbox. Ledger recovery is idempotent using the position/event/reason key, with separately persisted applied-account IDs. The account cannot debit/credit a Council settlement twice after a restart. Legacy positions retain their original exit rules. Telegram chart failure after entry cannot cancel the already persisted simulated position.
+- Existing position hard exits take precedence over review; TP1/TP2 can both settle in the same poll, with fee allocation and runner retained. AEGIS critical escalation requires an adverse, fully post-entry closed bar plus independent majority. Missing SK H1 history abstains, but valid cached SK context is visible between hourly triggers.
+- /restats is a reporting-baseline reset; the underlying ledger and loss-guard data, balance, open positions, and original risk remain intact. The owner's 26 Dec reset is applied once on startup, with its marker retained by subsequent manual resets.
+
+### Continuous 60-day replay (26 Oct 09:00–25 Dec 09:00 UTC)
+Initial simulated portfolio $1,000, max 2 concurrent positions, 20x leverage, source risk/margin caps, Bitget historical M5 + closed HTF cached signals, adverse 0.06% fee/side and 0.01% slippage/side, modeled adverse funding and scheduled AEGIS events. Replayed with the CouncilPaperBot runtime position accounting adapter, actual risk sizing and voting, cached causal structure/indicator summaries and conservative OHLC stop-first fills. Not exact tick-level or full news-feed replay; input period previously used for tuning. One position open at cutoff in each mode.
+
+| Mode | Closed | Net win rate | Closed net PnL | Net PF | Max equity DD |
+|---|---:|---:|---:|---:|---:|
+| H-SK baseline | 47 | 51.1% | +$37.07 | 1.62 | 1.33% |
+| Council | 119 | 51.3% | +$40.52 | 1.18 | 3.22% |
+
+Council per symbol: BTC 38 / +$4.99; SOL 52 / +$38.95; XAU 11 / -$14.14; CL 18 / +$10.73. 6 reductions and 7 Council exits. 23 AEGIS entry blocks. Higher frequency but materially weaker risk-adjusted return; PAPER observation only. No guarantee of profit; no LIVE enablement.

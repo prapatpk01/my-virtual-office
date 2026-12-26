@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import signal
 import sys
@@ -92,7 +93,16 @@ def save_json(path: str, value) -> None:
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(value, handle, ensure_ascii=False)
+        handle.flush();os.fsync(handle.fileno())
     os.replace(temp, path)
+
+
+def apply_council_account_event(account,path,event,event_id):
+    applied=account.get("council_applied_events",[])
+    if event_id in applied:return
+    next_account=dict(account,realized_pnl=float(account.get("realized_pnl",0))+float(event.get("pnl",0)),updated_at=time.time(),council_applied_events=applied+[event_id])
+    save_json(path,next_account)
+    account.update(next_account)
 
 
 def field(candle, name: str, index: int) -> float:
@@ -544,14 +554,29 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     return "\n".join(lines)
 
 
-def simple_stats_text(trades,bots,prices,account):
+def reporting_trades(trades,started_at):
+    # Keep full source ledger for exposure/daily-risk/account reconciliation.
+    # Include all legs of a round trip closed since the new baseline.
+    completed={e.get("position_id") for e in trades if e.get("event")=="CLOSE" and float(e.get("timestamp",0))>=started_at and e.get("position_id")}
+    return [e for e in trades if float(e.get("timestamp",0))>=started_at or e.get("position_id") in completed]
+
+def reset_stats_metadata(metadata,path,now,request_id=None):
+    if request_id and metadata.get("last_reset_request")==request_id:return False
+    updated=dict(metadata,started_at=float(now))
+    if request_id:updated["last_reset_request"]=request_id
+    save_json(path,updated);metadata.update(updated)
+    return True
+
+COUNCIL_RESET_REQUEST="council-2026-12-26-0329UTC"
+
+def simple_stats_text(trades,bots,prices,account,started_at=None):
     rows=sorted(_trade_analytics(trades),key=lambda r:float(r["close"].get("timestamp",0)))
-    current=[r for r in rows if r["close"].get("entry_build")==BUILD_ID]
-    legacy=[r for r in rows if r["close"].get("entry_build")!=BUILD_ID]
     active=env_bool("COUNCIL_ACTIVE_PAPER",True)
+    current=[r for r in rows if r["close"].get("council_origin")] if active else [r for r in rows if r["close"].get("entry_build")==BUILD_ID]
+    legacy=[r for r in rows if r not in current]
     lines=["📊 ADAPTIVE COUNCIL — PAPER" if active else "📊 ADAPTIVE V9.3H-SK — PAPER",
            "V9.3H-SK + V9.3S + V8.4 | 2/3 | AEGIS separate" if active else "BTC Simple | SOL/XAU SK | CL Strict",
-           "Risk caps by issuing engine; shared account","","📌 OPEN POSITIONS"]
+           "Risk caps by issuing engine; shared account",f"Stats since: {datetime.fromtimestamp(started_at,timezone.utc):%Y-%m-%d %H:%M UTC}" if started_at is not None else "Stats: ledger period","","📌 OPEN POSITIONS"]
     floating=used=0.
     for symbol,bot in bots.items():
         p=bot.position
@@ -1067,7 +1092,7 @@ def bitget_readonly_account_diagnostic() -> None:
 
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
-    if not paper:raise RuntimeError("Adaptive V9.3H-SK is PAPER-only; LIVE disabled")
+    if not paper or os.getenv("TRADING_MODE","").strip().lower()=="live" or env_bool("BITGET_LIVE_ARMED",False):raise RuntimeError("Adaptive Council is PAPER-only; LIVE disabled")
     profile=v92.active_profile()
     bitget_readonly_account_diagnostic()
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
@@ -1189,6 +1214,9 @@ async def main() -> None:
     else:
         paper_account["starting_balance"] = max(0.0, float(paper_account.get("starting_balance", 1000.0) or 0.0))
         paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0)
+    if "council_applied_events" not in paper_account:
+        paper_account["council_applied_events"]=[t["event_id"] for t in trades if t.get("council_origin") and t.get("event") in {"PARTIAL","CLOSE"} and t.get("event_id")]
+        save_json(paper_account_path,paper_account)
     latest_candles, prices = {}, {}
     latest_indicators: dict[str, dict] = {}
     last_position_monitor: dict[str, float] = {}
@@ -1316,7 +1344,7 @@ async def main() -> None:
 
         # Notify only after paper acceptance / live exchange execution succeeds.
         if telegram_enabled:
-            if order_type.startswith("OPEN_"):
+            if order_type.startswith("OPEN_") and not payload.get("council_origin"):
                 image_path = f"/tmp/adaptive_smc_v8_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
                 if chart(latest_candles.get(str(payload.get("symbol")), []), payload, image_path):
                     queue.put_nowait({
@@ -1345,22 +1373,48 @@ async def main() -> None:
     }
 
     def record_event(event: dict | None) -> None:
-        if not event:
-            return
+        if not event:return
         pid=event.get("position_id")
         event_id=f"{pid}:{event.get('event')}:{event.get('reason','')}" if pid else uuid.uuid4().hex
-        if any(item.get("event_id")==event_id for item in trades): return
-        trades.append({**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":event.get("paper_event_ts",time.time()),"version":BUILD_ID if event.get("entry_build")==BUILD_ID else PREVIOUS_BUILD if event.get("entry_build")==PREVIOUS_BUILD else "adaptive-simple-v9.3" if event.get("style")==SIMPLE_STYLE else "adaptive-smc-v9.2-aegis" if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"})
-        save_json(ledger_path, trades[-2000:])
-        if event.get("event")=="CLOSE" and event.get("symbol") in bots:
-            b=bots[event["symbol"]];closed_at=float(event.get("paper_event_ts",time.time()))
+        council_event=bool(event.get("council_origin"))
+        duplicate=any(item.get("event_id")==event_id for item in trades)
+        if duplicate and not council_event:return
+        if not duplicate:
+            row={**event,"event_id":event_id,"exchange":exchange_id,"mode":"PAPER" if paper else "LIVE","timestamp":event.get("paper_event_ts",time.time()),"version":BUILD_ID if event.get("entry_build")==BUILD_ID else PREVIOUS_BUILD if event.get("entry_build")==PREVIOUS_BUILD else "adaptive-simple-v9.3" if event.get("style")==SIMPLE_STYLE else "adaptive-smc-v9.2-aegis" if event.get("v92_profile") else "adaptive-smc-v9.0-accounting"}
+            save_json(ledger_path,(trades+[row])[-2000:])
+            trades.append(row)
+        if paper and event.get("event") in {"PARTIAL","CLOSE"}:
+            if council_event:
+                apply_council_account_event(paper_account,paper_account_path,event,event_id)
+            else:
+                paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
+                paper_account["updated_at"] = time.time()
+                save_json(paper_account_path, paper_account)
+        b=bots.get(event.get("symbol"))
+        if b and event.get("event")=="CLOSE":
+            closed_at=float(event.get("paper_event_ts",time.time()))
             b.symbol_pause_until=max(b.symbol_pause_until,closed_at+aegis.WHIPSAW_COOLDOWN_SECONDS)
             b.save_state()
-            logger.info("[WHIPSAW | COOLDOWN] %s remaining=%.0fs | full close only",event["symbol"],max(0,b.symbol_pause_until-time.time()))
-        if paper and event.get("event") in {"PARTIAL", "CLOSE"}:
-            paper_account["realized_pnl"] = float(paper_account.get("realized_pnl", 0.0) or 0.0) + float(event.get("pnl", 0.0) or 0.0)
-            paper_account["updated_at"] = time.time()
-            save_json(paper_account_path, paper_account)
+            if not duplicate:logger.info("[WHIPSAW | COOLDOWN] %s remaining=%.0fs | full close only",event["symbol"],max(0,b.symbol_pause_until-time.time()))
+        if b and council_event:
+            b.acknowledge_event(event)
+            if not duplicate and telegram_enabled and event.get("event")=="OPEN":
+                image_path=f"/tmp/adaptive_council_{uuid.uuid4().hex[:10]}.png"
+                caption=trade_text("OPEN_"+event["direction"],event,paper)
+                try:
+                    if chart(latest_candles.get(event["symbol"],[]),event,image_path):
+                        queue.put_nowait({"kind":"photo","path":image_path,"caption":caption})
+                    else:queue.put_nowait({"kind":"text","text":caption})
+                except Exception:
+                    logger.exception("[COUNCIL] Chart failed after committed OPEN")
+                    queue.put_nowait({"kind":"text","text":caption})
+
+    def flush_council_events():
+        # Recovery is idempotent across crashes between position, ledger and account writes.
+        for b in bots.values():
+            for pending in list(b.council_outbox):
+                record_event(pending)
+                logger.info("[COUNCIL RECOVERY] %s %s %s",pending.get("symbol"),pending.get("event"),pending.get("reason",""))
  
     # Old Regime Shadow ledger retained on disk, not executed.
     logger.info("[V9.3H-SK] HYBRID PAPER | configured symbols=%s | prior positions drain without changing their original exit rules", ",".join(symbols))
@@ -1431,6 +1485,7 @@ async def main() -> None:
 
     async def poll_commands():
         nonlocal update_offset, stats_started_at
+        report_trades=reporting_trades(trades,stats_started_at)
         if not telegram_enabled:
             return
         try:
@@ -1461,7 +1516,7 @@ async def main() -> None:
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
                 if command in {"/stats93","/stats93s","/statssk","/stats93hsk","/councilstats"}:
-                    queue.put_nowait({"kind":"text","text":simple_stats_text(trades, bots, prices, paper_account)})
+                    queue.put_nowait({"kind":"text","text":simple_stats_text(report_trades, bots, prices, paper_account, stats_started_at)})
                     continue
                 if command == "/help":
                     help_text = "\n".join([
@@ -1520,7 +1575,7 @@ async def main() -> None:
                     if len(lines)==1+len(aegis_sources): lines.append("No loaded events in next 14 days; not proof of low risk.")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command in {"/aegisstats", "/guardianstats"}:
-                    rows = [r for r in _trade_analytics(trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]
+                    rows = [r for r in _trade_analytics(report_trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]
                     lines = ["🛡 AEGIS V2 STATS · session counters (since restart)","paper_block = eligible candidate vetoes, NOT market-risk scans; exit candidates are shadow only"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
                     if rows: lines.extend(_performance_report(rows,"AEGIS CLOSED POSITIONS · retained ledger"))
                     lines.append("No counterfactual SL avoidance or false-exit estimate inferred.")
@@ -1528,7 +1583,7 @@ async def main() -> None:
                 elif command == "/stats":
                     queue.put_nowait({
                         "kind": "text",
-                        "text": simple_stats_text(trades, bots, prices, paper_account),
+                        "text": simple_stats_text(report_trades, bots, prices, paper_account, stats_started_at),
                     })
                 elif command == "/healthstats":
                     completed = [item for item in health_history if item.get("stage") == "EXIT"]
@@ -1547,7 +1602,7 @@ async def main() -> None:
                     lines.append("Entry health vs final exit PnL. Monitor-only; no order impact.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(lines)})
                 elif command == "/perf":
-                    rows = _trade_analytics(trades)
+                    rows = _trade_analytics(report_trades)
                     report = _performance_report(rows, "📊 ADAPTIVE SMC OVERALL PERFORMANCE")
                     excursions = [row for row in rows if row.get("mae_r") is not None and row.get("mfe_r") is not None]
                     avg_mae = sum(row["mae_r"] for row in excursions) / len(excursions) if excursions else 0.0
@@ -1557,7 +1612,7 @@ async def main() -> None:
                     report += ["Avg MAE: {:.3f}R · Avg MFE: {:.3f}R".format(avg_mae, avg_mfe), "Avg Entry Health: {:.1f}/100 · Samples: {}".format(avg_health, len(health_scores)), "Excursion samples: {}".format(len(excursions)), "PnL includes TP1 partials + final close; Gross R is structural/performance before fees; Net R is shown only for round trips with complete exchange entry+exit fee data."]
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/symbolstats":
-                    rows = _trade_analytics(trades)
+                    rows = _trade_analytics(report_trades)
                     report = ["📈 PERFORMANCE BY SYMBOL"]
                     for symbol in sorted({row["symbol"] for row in rows}):
                         selected = [row for row in rows if row["symbol"] == symbol]
@@ -1565,7 +1620,7 @@ async def main() -> None:
                     if not rows: report.append("No completed round trips in ledger.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/exitstats":
-                    rows = _trade_analytics(trades)
+                    rows = _trade_analytics(report_trades)
                     buckets = {}
                     for row in rows: buckets.setdefault(_exit_bucket(row["close"].get("reason")), []).append(row)
                     tp1_events = [{"pnl": float(item.get("pnl", 0) or 0),
@@ -1575,7 +1630,7 @@ async def main() -> None:
                         "fee_data_complete": bool(item.get("fee_data_complete", False)),
                         "net_pnl": float(item.get("pnl", 0) or 0) if item.get("fee_data_complete") else None,
                         "net_r": float(item.get("r_multiple", 0) or 0) if item.get("fee_data_complete") else None}
-                        for item in trades if item.get("event") == "PARTIAL" and item.get("reason") == "TP1"]
+                        for item in report_trades if item.get("event") == "PARTIAL" and item.get("reason") == "TP1"]
                     report = ["🎯 PERFORMANCE BY EXIT TYPE"]
                     if tp1_events: report.extend(_performance_report(tp1_events, "TP1 PARTIAL EVENTS"))
                     for bucket in ("TP1", "TP2", "SL", "RUNNER EXIT", "EXCHANGE"):
@@ -1587,20 +1642,19 @@ async def main() -> None:
                     report.append("TP1 is shown as partial-exit events; other FINAL rows include all partial PnL in the round trip.")
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/excursion":
-                    rows = [row for row in _trade_analytics(trades) if row.get("mae_r") is not None and row.get("mfe_r") is not None]
+                    rows = [row for row in _trade_analytics(report_trades) if row.get("mae_r") is not None and row.get("mfe_r") is not None]
                     avg_mae = sum(row["mae_r"] for row in rows) / len(rows) if rows else 0.0
                     avg_mfe = sum(row["mfe_r"] for row in rows) / len(rows) if rows else 0.0
                     report = ["📐 MAE / MFE ANALYSIS", "Completed trades with excursion data: {}".format(len(rows)), "Average MAE: {:.4f}R".format(avg_mae), "Average MFE: {:.4f}R".format(avg_mfe), "MAE/MFE sampled from observed mark prices while positions are open.", "Legacy trades without excursion tracking are excluded."]
                     queue.put_nowait({"kind": "text", "text": "\n".join(report)})
                 elif command == "/restats":
-                    open_ids={b._position_id() for b in bots.values() if b.position_open}
-                    trades[:]=[t for t in trades if t.get("position_id") in open_ids]
-                    save_json(ledger_path, trades)
-                    stats_started_at = time.time()
-                    save_json(stats_meta_path, {"started_at": stats_started_at})
+                    reset_stats_metadata(stats_meta,stats_meta_path,time.time())
+                    stats_started_at=stats_meta["started_at"]
+                    report_trades=reporting_trades(trades,stats_started_at)
+                    logger.info("[COUNCIL STATS] MANUAL RESET | since=%s | account and positions unchanged",datetime.fromtimestamp(stats_started_at,timezone.utc).isoformat())
                     queue.put_nowait({
                         "kind": "text",
-                        "text": "♻️ Adaptive V9.3H-SK stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
+                        "text": "♻️ Adaptive Council stats reset\nTrades: 0\nWin rate: 0%\nNet PnL: $0.00\nOpen positions were NOT closed.",
                     })
         except Exception as error:
             logger.warning("Telegram polling: %s", error)
@@ -1710,7 +1764,7 @@ async def main() -> None:
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive V9.3H-SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · AEGIS separate; Council votes in Positions Health\n/stats · /councilstats · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · AEGIS separate; Council votes in Positions Health\n/stats · /councilstats · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1869,6 +1923,16 @@ async def main() -> None:
 
     try:
         while not stop.is_set():
+            try:
+                flush_council_events()
+                if reset_stats_metadata(stats_meta,stats_meta_path,time.time(),COUNCIL_RESET_REQUEST):
+                    stats_started_at=stats_meta["started_at"]
+                    logger.info("[COUNCIL STATS] RESET COMPLETE | since=%s | account and positions unchanged | closed counted=0",datetime.fromtimestamp(stats_started_at,timezone.utc).isoformat())
+                    if telegram_enabled:
+                        queue.put_nowait({"kind":"text","text":"♻️ Adaptive Council — STATS RESET\nเริ่มนับใหม่ | 0 closed trades\nPAPER balance and open positions unchanged.\n/stats · /councilstats"})
+            except Exception:
+                logger.exception("[COUNCIL RECOVERY] ledger unavailable; pausing execution")
+                await asyncio.sleep(5);continue
             await poll_commands()
             await sync_closed_history()
             now_utc = datetime.now(timezone.utc)
@@ -1877,6 +1941,7 @@ async def main() -> None:
                 if symbol in disabled:
                     continue
                 try:
+                    flush_council_events()
                     # M5 is the only execution/entry timeframe. No 1M candles are fetched.
                     try:
                         raw_5m = await connector.fetch_ohlcv(symbol, "5m", 421)
@@ -1885,6 +1950,7 @@ async def main() -> None:
                     if len(raw_5m) < 80:
                         logger.debug("[%s] M5 warmup %d/80", symbol, len(raw_5m))
                         continue
+                    quote_received=time.monotonic()
                     all5 = list(raw_5m[:-1])
                     closed_5m = all5[-179:]
                     if not closed_5m:
@@ -1894,6 +1960,10 @@ async def main() -> None:
                     live_price = field(raw_5m[-1], "close", 4) or field(closed_5m[-1], "close", 4)
                     prices[symbol] = live_price
                     bot = bots[symbol]
+                    quote_current=0<=time.time()-aegis.epoch(timestamp(raw_5m[-1]))<300 and math.isfinite(live_price) and live_price>0
+                    if (council_active or (bot.position and bot.position.council_origin)) and not quote_current and (not bot.position or bot.position.council_origin):
+                        log_status(symbol,"[COUNCIL PAPER] %s WAIT STALE QUOTE",symbol)
+                        continue
 
                     # Reconcile and manage existing positions on every poll, not only on a new M5 close.
                     reconciled = await reconcile_live_position(symbol, bot, live_price)
@@ -1903,7 +1973,7 @@ async def main() -> None:
                     bot.accrue_funding(live_price,time.time())
                     if bot.position_open and live_price:
                         position_before_check = bot.position
-                        event = bot.check_price(live_price)
+                        event = bot.check_price(live_price,latest_indicators.get(symbol,{})) if bot.position.council_origin else bot.check_price(live_price)
                         managed_event = event
                         if event:
                             record_event(event)
@@ -1913,7 +1983,7 @@ async def main() -> None:
                                 symbol, position_before_check, live_price,
                                 latest_indicators.get(symbol, {}), stage, event,
                             )
-                            if event.get("event")=="PARTIAL" and bot.is_sk:
+                            if event.get("event")=="PARTIAL" and (bot.is_sk or (bot.position and bot.position.council_origin)):
                                 later=bot.check_price(live_price)
                                 if later:
                                     record_event(later);notify_close_event(later)
@@ -1935,7 +2005,7 @@ async def main() -> None:
                     # Entry and structure decisions are made once per newly closed M5 candle.
                     if bar_ts == last_5m_bar.get(symbol):
                         retry_close=int(aegis.epoch(bar_ts)+300)
-                        if not (bot.sk_route and not bot.position_open and retry_close%3600==0 and 0<=time.time()-retry_close<300 and bot.sk_last!=retry_close):
+                        if not ((council_active and (not bot.position_open and council_seen.get(symbol)!=retry_close or bot.position_open and bot.position.council_origin and bot.position.council_last_review<retry_close) and 0<=time.time()-retry_close<300) or (not council_active and bot.sk_route and not bot.position_open and retry_close%3600==0 and 0<=time.time()-retry_close<300 and bot.sk_last!=retry_close)):
                             continue
                     last_5m_bar[symbol] = bar_ts
 
@@ -1955,7 +2025,7 @@ async def main() -> None:
                             aegis_counts["market_risk_scans"]+=1
                             logger.info("[AEGIS V2 | MARKET_RISK] %s | %s | critical cooldown %.1fm | events=%s",symbol,shock.status(),max(0,aegis_cooldowns[symbol]-aegis_now)/60,", ".join(e.title for e in events) or "-")
                     # Exit alerts only; original position SL/TP/runner management stays in control.
-                    if not managed_event and aegis.should_exit(shock,bot.position,live_price):
+                    if not managed_event and not (council_active and bot.position and bot.position.council_origin) and aegis.should_exit(shock,bot.position,live_price):
                         key=(symbol,shock.start)
                         if aegis_alerts.get(symbol)!=key:
                             aegis_alerts[symbol]=key;aegis_counts["would_exit"]+=1
@@ -1972,13 +2042,13 @@ async def main() -> None:
                             log_status(symbol,"[COUNCIL PAPER] %s WAIT STALE M5",symbol)
                             continue
                         try:
-                            analysis_started=time.monotonic()
                             async with council_lock:
                                 ops=await council_opinions(symbol,all5,base_close,live_price)
                             if not 0<=time.time()-base_close<300:continue
-                            quote_fresh=time.monotonic()-analysis_started<=30
+                            quote_fresh=quote_current and time.monotonic()-quote_received<=30
                             inds=council_shadow.indicators.get(symbol,{})
                             plans=council_shadow.plans.get(symbol,{})
+                            if not bot.position_open:ops=bot.eligible_opinions(ops,plans,inds)
                             opinions=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}{'*' if o.candidate else '~' if not o.strong and o.side in ('LONG','SHORT') else ''}" for o in ops)
                             if bot.position_open:
                                 before=bot.position
@@ -1986,13 +2056,13 @@ async def main() -> None:
                                 ft=inds.get(source) or {}
                                 if source=="SIMPLE" and ft.get("bar_id")!=int(base_close):ft=dict(ft,ema8_13_flip=0)
                                 if ft:latest_indicators[symbol]=ft
-                                event=bot.native_council_manage(ft,live_price) if not managed_event else None
+                                event=bot.native_council_manage(ft,live_price) if quote_fresh and not managed_event else None
                                 if event:
                                     record_event(event);notify_close_event(event)
                                     record_position_health(symbol,before,live_price,ft,"EXIT" if event.get("event")=="CLOSE" else "TP1_PARTIAL",event)
                                 if not bot.position_open:continue
                                 if council_active and quote_fresh and not managed_event and not event:
-                                    adverse=shock.critical and shock.direction!=bot.position.direction
+                                    adverse=shock.fresh and shock.critical and shock.direction in ("LONG","SHORT") and shock.direction!=bot.position.direction and shock.start>=bot.position.opened_at
                                     review,ev=bot.apply_council_review(ops,int(base_close),live_price,adverse)
                                 else:
                                     review=None;ev=None
@@ -2006,15 +2076,15 @@ async def main() -> None:
                                     else:
                                         record_position_health(symbol,p,live_price,ft,"MONITOR")
                                 continue
-                            if council_seen.get(symbol)==base_close:continue
+                            if council_seen.get(symbol)==base_close or bot.council_entry_bar>=base_close:continue
                             vote=council_policy.entry(ops,require_independent=False)
                             if vote.side in ("LONG","SHORT"):
                                 cash,equity,used,why=portfolio_snapshot(symbol,vote.side,False,now_utc,fresh5)
                                 veto,reason=candidate_shield(symbol,"COUNCIL",vote.side,base_close,"ENTRY",shock,events,why,vote.action=="PASS" and not managed_event)
                                 if veto:vote=council_policy.entry(ops,aegis_block=True,require_independent=False)
                             else:cash,equity,used,why=portfolio_snapshot(symbol,None,False,now_utc,fresh5)
-                            sk_retry=(simple_asset(symbol) in SK_RULES and int(base_close)%3600==0 and not ops[0].fresh)
-                            if not sk_retry or vote.action=="PASS":council_seen[symbol]=base_close
+                            retry=any(not o.fresh for o in ops) or not quote_fresh
+                            if not retry:council_seen[symbol]=base_close
                             plan=plans.get(vote.origin) if vote.origin else None
                             event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh) if plan else None
                             if event:
@@ -2024,6 +2094,8 @@ async def main() -> None:
                                 latest_indicators[symbol]=ft
                                 council_health[symbol]=dict(position_id=bot._position_id(),mode="PAPER",action="ENTRY_APPROVED",support=vote.support,oppose=vote.opposing,independent=vote.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=vote.reason)
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
+                            if not quote_fresh:why="STALE_QUOTE"
+                            elif plan and vote.action=="PASS" and not event and why=="PASS":why="LOCAL_RISK_OR_REARM"
                             logger.info("[COUNCIL PAPER | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | guard=%s | %s",symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),why,"OPEN" if event else "NO ENTRY")
                             if telegram_enabled and any(o.candidate for o in ops) and not event:
                                 key=(symbol,vote.side,vote.action,vote.reason);ts=time.time()

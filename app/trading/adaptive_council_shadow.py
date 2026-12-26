@@ -1,6 +1,7 @@
 """PAPER shadow Council: exact strategy signal analysis, review advice only.
 No order methods or account mutations. Runtime can discard this result safely."""
 import math
+import numpy as np
 from . import aegis, adaptive_council as c, adaptive_v84_indicator as i84, indicator_engine as i92
 from . import adaptive_simple_v93 as simple, adaptive_sk_quality as sk
 from .adaptive_hybrid_v93s import smc_preflight as pre93
@@ -8,6 +9,16 @@ from .adaptive_hybrid_sk import smc_preflight as preh
 
 def stamp(rows,period):
     return int(aegis.candle(rows[-1])[0])+period if rows else 0
+
+def valid_window(rows,period,bar,crypto=False):
+    """Reject malformed, duplicate, future and recent missing crypto candles."""
+    if not rows:return False
+    try:
+        clean=[aegis.candle(r) for r in rows]
+        if any(not all(math.isfinite(v) for v in r) or not (0<r[3]<=min(r[1],r[4])<=max(r[1],r[4])<=r[2]) or r[5]<0 for r in clean):return False
+        if not 0<=bar-(clean[-1][0]+period)<period:return False
+        return all((b[0]-a[0]==period if crypto else b[0]-a[0]>=period) for a,b in zip(clean,clean[1:]))
+    except (ValueError,TypeError,IndexError,KeyError,AttributeError):return False
 
 def context(ind):
     h=ind.get('tss_bias','NEUTRAL');m=ind.get('structure_bias','NEUTRAL')
@@ -34,7 +45,8 @@ class Shadow:
         self.plans={};self.indicators={}
     def opinions(self,symbol,all5,all15,all1,all4,sk_rows,bar,price,fee=.0006,slip=.0001):
         base=symbol.split('/')[0];f5=all5[-179:];f15=all15[-139:];f1=all1[-89:]
-        valid=bool(len(f5)>=70 and len(f15)>=50 and len(f1)>=60 and stamp(f5,300)==bar and 0<=bar-stamp(f15,900)<900 and 0<=bar-stamp(f1,3600)<3600)
+        crypto=base in ("BTC","SOL")
+        valid=bool(len(f5)>=70 and len(f15)>=50 and len(f1)>=60 and valid_window(f5,300,bar,crypto) and valid_window(f15,900,bar,crypto) and valid_window(f1,3600,bar,crypto))
         old=i84.compute(f5,f15,f1) if valid else {};strict=i92.compute(f5,f15,f1) if valid else {}
         self.plans[symbol]={};self.indicators[symbol]={'V8.4':old,'V9.2':strict,'SIMPLE':{},'SK':{}}
         a84,st84=context(old);a92,st92=context(strict)
@@ -45,8 +57,9 @@ class Shadow:
         o84=view('V8.4','SMC84',a84,st84,sd84,valid)
         if base=='BTC':
             ref=stamp(all15,900)
-            ready=(valid and len(all4)>=200 and 0<=bar-stamp(all4,14400)<14400)
+            ready=(valid and min(len(all5),len(all15),len(all1),len(all4))>=200 and valid_window(all4,14400,bar,True))
             d=simple.diagnose(symbol,all5,all15,all1,all4,ref) if ready else {}
+            ready=ready and 'bias_4h' in d
             b=d.get('bias_4h',0);e9=d.get('ema9');e21=d.get('ema21')
             side='LONG' if b==1 and e9 is not None and e21 is not None and e9>=e21 else 'SHORT' if b==-1 and e9 is not None and e21 is not None and e9<=e21 else 'NEUTRAL'
             strong=side in c.SIDES and e9!=e21
@@ -73,13 +86,20 @@ class Shadow:
             if fresh:
                 key=(symbol,hclose)
                 if key not in self.sk_cache:
-                    x=sk.features(sk.normalized_frame(sk_rows,hclose)).iloc[-1]
-                    b=int(x.macro)
-                    side='LONG' if b==1 and x.sk>x.sk_signal else 'SHORT' if b==-1 and x.sk<x.sk_signal else 'NEUTRAL'
+                    frame=sk.normalized_frame(sk_rows,hclose)
+                    clean=len(frame)>=sk.MIN_H1 and (base!="SOL" or bool((np.diff(frame.index.to_numpy(dtype="datetime64[s]").astype("int64"))==3600).all()))
+                    if clean:
+                        x=sk.features(frame).iloc[-1]
+                        b=int(x.macro)
+                        clean=all(math.isfinite(float(z)) for z in (x.sk,x.sk_signal,x.atr)) and x.atr>0
+                        side='LONG' if b==1 and x.sk>x.sk_signal else 'SHORT' if b==-1 and x.sk<x.sk_signal else 'NEUTRAL'
                     self.sk_cache={k:v for k,v in self.sk_cache.items() if k[0]!=symbol}
-                    self.sk_cache[key]=side
-                side=self.sk_cache[key]
-                if bar==hclose:
+                    # Do not cache missing history; refresh may repair it within the hour.
+                    if clean:self.sk_cache[key]=(side,{k:float(x[k]) if math.isfinite(float(x[k])) else None for k in ("macro","sk","sk_signal","atr","adx","chop","rvol")})
+                fresh=key in self.sk_cache
+                side,diag=self.sk_cache.get(key,('NEUTRAL',{}))
+                self.indicators[symbol]['SK']=dict(diag)
+                if fresh and bar==hclose:
                     d=sk.diagnose(symbol,sk_rows,hclose,price,fee,slip)
                     self.indicators[symbol]['SK']=d
                     if d.get('status')=='CANDIDATE':
