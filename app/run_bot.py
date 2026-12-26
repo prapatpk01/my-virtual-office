@@ -39,6 +39,7 @@ from trading.adaptive_hybrid_v93s import BUILD as PREVIOUS_BUILD, budgets
 from trading.adaptive_hybrid_sk import smc_preflight
 from trading.adaptive_sk_quality import STYLE as SK_STYLE, diagnose as sk_diagnose, RULES as SK_RULES
 from trading.adaptive_sk_history import SKHistory
+from trading.adaptive_council_shadow import Shadow as CouncilShadow
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -1783,6 +1784,58 @@ async def main() -> None:
                 except asyncio.CancelledError:raise
                 except Exception as exc:logger.warning("[V9.3H-SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
             await asyncio.sleep(60)
+    # Council is strictly advisory. It has no path to record_event or any order method.
+    council_shadow=CouncilShadow()
+    council_enabled=env_bool("COUNCIL_SHADOW_ENABLED",True)
+    council_tasks={};council_seen={};council_alerted={}
+    council_lock=asyncio.Semaphore(1)
+    async def council_scan(symbol,all5,base_close,price,shock,events,cooldown_until):
+        try:
+            async with council_lock:
+                if not 0<=time.time()-base_close<300:return
+                all15=await get_closed_cached(symbol,"15m",421,900)
+                all1=await get_closed_cached(symbol,"1h",421,3600)
+                all4=await get_closed_cached(symbol,"4h",421,14400) if simple_asset(symbol)=="BTC" else []
+                sk_rows=sk_history.snapshot(symbol) if simple_asset(symbol) in SK_RULES else []
+                if simple_asset(symbol) in SK_RULES and int(base_close)%3600==0:
+                    # Let the existing H1 refresh complete; don't fetch an extra copy.
+                    for _ in range(5):
+                        if sk_rows and int(sk_rows[-1][0])//1000+3600==int(base_close):break
+                        await asyncio.sleep(2)
+                        sk_rows=sk_history.snapshot(symbol)
+                fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
+                # Never let advisory calculations delay or mutate the real trading loop.
+                ops=await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip)
+                if not 0<=time.time()-base_close<300:return
+                pos=bots[symbol].position
+                pid=bots[symbol]._position_id(pos) if pos else None
+                vote,independent,review=council_shadow.decisions(symbol,ops,int(base_close),shock,events,cooldown_until,pid,pos.direction if pos else None)
+                opinions=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}{'*' if o.candidate else '~' if not o.strong and o.side in ('LONG','SHORT') else ''}" for o in ops)
+                if review:
+                    logger.info("[COUNCIL SHADOW | REVIEW] %s %s | %s | %s support=%d oppose=%d independent=%d | AEGIS=%s | %s | NO ORDER",symbol,pos.direction,opinions,review.action,review.support,review.opposing,review.independent,shock.status(),review.reason)
+                    action=review.action
+                    reason=review.reason
+                    key=(symbol,pid,action,reason)
+                    message=f"🛡 COUNCIL SHADOW | {symbol} {pos.direction}\n{opinions}\nReview: {action} ({review.opposing}/3 oppose) | {reason}\nAEGIS: {shock.score}/100 {shock.direction}\nAdvisory only: no order changed."
+                    alert=action in ("REDUCE","EXIT")
+                else:
+                    logger.info("[COUNCIL SHADOW | SCAN] %s | %s | %s %s %d/3 independent=%d | %s | independent mode=%s | AEGIS=%s | NO ORDER",symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.reason,independent.action,shock.status())
+                    action=vote.action;reason=vote.reason
+                    key=(symbol,vote.side,action,reason)
+                    message=f"📡 COUNCIL SHADOW | {symbol} {vote.side}\n{opinions}\nCandidate: {vote.origin or 'MULTIPLE'} | {action} {vote.support}/3 | independent={vote.independent}\n{reason} | AEGIS {shock.score}/100\nAdvisory only: no order placed by Council."
+                    alert=any(o.candidate for o in ops) and action in ("PASS","WATCH","VETO")
+                ts=time.time()
+                if telegram_enabled and alert and ts-council_alerted.get(key,0)>=1800:
+                    council_alerted[key]=ts
+                    # bounded deduplication; nothing is persisted to the account ledger.
+                    if len(council_alerted)>256:
+                        for k,v in list(council_alerted.items()):
+                            if ts-v>1800:council_alerted.pop(k,None)
+                    queue.put_nowait({"kind":"text","text":message})
+        except asyncio.CancelledError:raise
+        except Exception as exc:
+            logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
+    logger.info("[COUNCIL SHADOW] %s | 3 versions / closed M5 / advisory only, cannot open reduce or exit", "ENABLED" if council_enabled else "DISABLED")
     sk_task=asyncio.create_task(sk_history_worker())
     aegis_task = asyncio.create_task(aegis_feed_worker()) if aegis_mode != "off" else None
     telemetry_task = asyncio.create_task(heartbeat_loop(
@@ -1889,6 +1942,11 @@ async def main() -> None:
                     # Route existing positions by original style; flat BTC uses Simple, flat XAU/SOL/CL use SMC.
                     base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
                     fresh5=0<=time.time()-base_close<300
+                    if council_enabled and fresh5 and council_seen.get(symbol)!=base_close:
+                        task=council_tasks.get(symbol)
+                        if task is None or task.done():
+                            council_seen[symbol]=base_close
+                            council_tasks[symbol]=asyncio.create_task(council_scan(symbol,tuple(all5),base_close,live_price,shock,tuple(events),aegis_cooldowns.get(symbol,0)))
                     if bot.sk_route:
                         # SK uses only a newly finished H1, once during the first M5 window.
                         if fresh5 and int(base_close)%3600==0:
@@ -2032,6 +2090,8 @@ async def main() -> None:
             except asyncio.TimeoutError:
                 pass
     finally:
+        for task in council_tasks.values():task.cancel()
+        if council_tasks:await asyncio.gather(*council_tasks.values(),return_exceptions=True)
         sk_task.cancel()
         try:await sk_task
         except asyncio.CancelledError:pass
