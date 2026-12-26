@@ -33,6 +33,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 from trading import aegis, aegis_v21, aegis_v22, adaptive_v92 as v92
+from trading import aegis_alert_chart
 from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
@@ -1101,6 +1102,8 @@ async def main() -> None:
     aegis_status = {}
     emergency_states = {}
     emergency_announced = {}
+    emergency_position_alerted = {}
+    logger.info("[AEGIS | TELEGRAM] OPEN_POSITION_ONLY | technical M5 chart | market monitoring unchanged")
     aegis_shadow = {}
     aegis_shadow_cd = {}
     aegis_shadow_seen = {}
@@ -1256,6 +1259,21 @@ async def main() -> None:
         while True:
             item = await queue.get()
             try:
+                if item["kind"] == "aegis_chart":
+                    # Render on the notification worker, not the trading loop.
+                    path=f"/tmp/adaptive_aegis_{uuid.uuid4().hex[:12]}.png"
+                    try:
+                        rendered=await asyncio.to_thread(aegis_alert_chart.render_chart,
+                            item["candles"],item["symbol"],item["levels"],item["shock"],
+                            item["label"],path,paper=item["paper"])
+                    except Exception:
+                        logger.exception("[AEGIS | CHART] render unavailable; text fallback")
+                        rendered=False
+                    if rendered and len(item["caption"])<=1024:
+                        item.update(kind="photo",path=path)
+                    else:
+                        if os.path.exists(path):os.remove(path)
+                        item.update(kind="text",text=item["caption"])
                 if item["kind"] == "photo":
                     result = await asyncio.to_thread(
                         telegram_api, "sendPhoto",
@@ -1882,13 +1900,12 @@ async def main() -> None:
                 except Exception as exc:logger.warning("[V9.3H-SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
             await asyncio.sleep(60)
     # Candidate opinions are shared. Shadow is advisory; the serial PAPER runner alone may execute.
-    def emergency_alert(symbol,state,opinions,checks,decision,side,has_position,guard=""):
+    def emergency_alert(symbol,state,opinions,checks,decision,position,candles,shock,mark,guard=""):
+        # Market state and logging are independent of notification eligibility.
         old=emergency_announced.get(symbol,"NORMAL")
-        if old==state.mode:return
-        # Do not notify market-closed commodity symbols unless a position is open.
-        if not has_position and simple_asset(symbol) in {"XAU","XAG","CL","WTI","BRENT"} and not fx_open(datetime.now(timezone.utc)):return
-        emergency_announced[symbol]=state.mode
-        aegis_counts["emergency_transitions"]+=1
+        has_position=bool(position and position.size>0)
+        side=position.direction if has_position else getattr(decision,"side","NEUTRAL")
+        label="RECOVERED" if state.mode=="NORMAL" else state.mode
         def vote_text(o):
             confirmed=o.fresh and checks.get(o.side,{}).get(o.family,False)
             if not state.elevated:return "NORMAL"
@@ -1896,11 +1913,23 @@ async def main() -> None:
             if has_position and side in {"LONG","SHORT"}:return "HOLD" if o.side==side else "OPPOSE"
             return "CONFIRMED"
         detail=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}:{vote_text(o)}" for o in opinions)
-        label="RECOVERED" if state.mode=="NORMAL" else state.mode
-        logger.info("[AEGIS V2.2 | EMERGENCY] %s %s -> %s | %s %d/100 | %s | %s %s | guard=%s",symbol,old,label,state.reason,state.score,detail,decision.action if decision else "HOLD",decision.reason if decision else "NO_FRESH_REVIEW",guard)
-        if telegram_enabled:
+        if old!=state.mode and (has_position or simple_asset(symbol) not in {"XAU","XAG","CL","WTI","BRENT"} or fx_open(datetime.now(timezone.utc))):
+            emergency_announced[symbol]=state.mode
+            aegis_counts["emergency_transitions"]+=1
+            logger.info("[AEGIS V2.2 | EMERGENCY] %s %s -> %s | %s %d/100 | %s | %s %s | guard=%s",symbol,old,label,state.reason,state.score,detail,decision.action if decision else "HOLD",decision.reason if decision else "NO_FRESH_REVIEW",guard)
+        pid=bots[symbol]._position_id(position) if has_position else None
+        send,next_state=aegis_alert_chart.alert_transition(emergency_position_alerted.get(symbol),pid,state.mode)
+        if next_state is None:emergency_position_alerted.pop(symbol,None)
+        else:emergency_position_alerted[symbol]=next_state
+        if telegram_enabled and old!=state.mode and emergency_announced.get(symbol)==state.mode and not has_position:
+            logger.info("[AEGIS | TELEGRAM] %s %s suppressed: no open position",symbol,label)
+        if telegram_enabled and send and has_position:
             action=f"{decision.action} {decision.support}/3 | opposing={decision.opposing} | independent={decision.independent} | {decision.reason}" if decision else "HOLD / WAIT — no fresh review"
-            queue.put_nowait({"kind":"text","text":f"🚨 AEGIS V2.2 {label} — {symbol.split('/')[0]} {side} (PAPER)\n{state.reason} · {state.score}/100 · {state.direction}\n"+detail.replace(" | ","\n")+f"\nCouncil: {action}\nGuard: {guard or 'native protection active'}\nCouncil decision is not a fill; AEGIS is not a voter. SL/TP remains active."})
+            text=f"🚨 AEGIS V2.2 {label} — {symbol.split('/')[0]} {side} ({'PAPER' if paper else 'LIVE'})\n{state.reason} · {state.score}/100 · {state.direction}\n"+detail.replace(" | ","\n")+f"\nCouncil: {action}\nGuard: {guard or 'native protection active'}\nCouncil decision is not a fill; AEGIS is not a voter. SL/TP remains active."
+            item=aegis_alert_chart.make_message(symbol,position,mark,candles,shock,label,text,paper=paper)
+            if item:
+                queue.put_nowait(item)
+                logger.info("[AEGIS | TELEGRAM] %s %s position-only chart queued",symbol,label)
     council_shadow=CouncilShadow()
     council_enabled=env_bool("COUNCIL_SHADOW_ENABLED",True)
     council_tasks={};council_seen={};council_alerted={}
@@ -2078,7 +2107,9 @@ async def main() -> None:
                             aegis_alerts[symbol]=key;aegis_counts["would_exit"]+=1
                             logger.info("[AEGIS V2 | SHADOW_EXIT] %s | %s | NO ORDER",symbol,shock.status())
                             if telegram_enabled:
-                                queue.put_nowait({"kind":"text","text":f"🟠 AEGIS V2 SHADOW | {symbol} | ADVERSE CRITICAL SHOCK — no exit order\n{shock.status()}\nOriginal SL/TP remains active."})
+                                item=aegis_alert_chart.make_message(symbol,bot.position,live_price,all5,shock,"ADVERSE CRITICAL SHOCK",
+                                    f"🟠 AEGIS V2 SHADOW | {symbol} {bot.position.direction} | ADVERSE CRITICAL SHOCK — no exit order\nOriginal SL/TP remains active.",paper=paper)
+                                if item:queue.put_nowait(item)
 
                     # Route existing positions by original style; flat BTC uses Simple, flat XAU/SOL/CL use SMC.
                     base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
@@ -2130,7 +2161,7 @@ async def main() -> None:
                                         aegis_counts["emergency_"+review.action.lower()]+=1
                                 else:
                                     review=None;ev=None
-                                emergency_alert(symbol,emergency,ops,checks,review,before.direction,True)
+                                emergency_alert(symbol,emergency,ops,checks,review,bot.position,all5,shock,live_price)
                                 if review:
                                     p=before
                                     council_health[symbol]=dict(position_id=bot._position_id(p),mode="PAPER",action=review.action,support=review.support,oppose=review.opposing,independent=review.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=review.reason)
@@ -2165,7 +2196,7 @@ async def main() -> None:
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
                             if not quote_fresh:why="STALE_QUOTE"
                             elif plan and vote.action=="PASS" and not event and why=="PASS":why="LOCAL_RISK_OR_REARM"
-                            emergency_alert(symbol,emergency,ops,checks,vote,vote.side,bool(bot.position_open),why)
+                            emergency_alert(symbol,emergency,ops,checks,vote,bot.position,all5,shock,live_price,why)
                             logger.info("[COUNCIL PAPER | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | Emergency=%s | guard=%s | %s",symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),emergency.mode,why,"OPEN" if event else "NO ENTRY")
                             if telegram_enabled and any(o.candidate for o in ops) and not event:
                                 key=(symbol,vote.side,vote.action,vote.reason);ts=time.time()
