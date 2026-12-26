@@ -1,5 +1,5 @@
 """EMA Hybrid active strategy facade. Public engine catalog: V3.1B + TH V2.2.
-Only V3.1B is connected to the current PAPER execution path.
+V3.1B is the native context facade; the host selects TH V2.2 PAPER primary.
 """
 from __future__ import annotations
 import os
@@ -14,7 +14,7 @@ Trend=base.Trend
 SetupType=base.SetupType
 
 class EMAHybridProStrategy(base.PrecisionTrendStructureV12):
-    """V3.1B unchanged; Trend Hunter must be integrated through a separate future arbiter."""
+    """V3.1B unchanged; host primary/veto is implemented outside the native facade."""
     SL_MIN_PCT=float(os.getenv("EMA_15M_SL_MIN_PCT","0.0035"))
     SL_MAX_PCT=float(os.getenv("EMA_15M_SL_MAX_PCT","0.0200"))
 

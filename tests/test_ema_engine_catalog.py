@@ -16,7 +16,8 @@ class EngineCatalogTest(unittest.TestCase):
     def test_two_public_engines(self):
         self.assertEqual(set(ENGINES),{'EMA_V31B','TH_V22'})
         self.assertEqual(ACTIVE_ENGINE,'EMA_V31B')
-        self.assertEqual(ENGINES['TH_V22'].role,'RESEARCH_ONLY')
+        self.assertEqual(ENGINES['TH_V22'].role,'PRIMARY_PAPER')
+        self.assertEqual(ENGINES['EMA_V31B'].role,'VETO_AND_SHADOW')
         with self.assertRaises(TypeError):ENGINES['old']=None
     def test_active_native_route_unchanged(self):
         with patch.dict(os.environ,{'EMA_STRATEGY_VERSION':'V3.1B'}):
@@ -49,3 +50,4 @@ class EngineCatalogTest(unittest.TestCase):
         self.assertIn(a.action,('WAIT','ENTER'))
 
 if __name__=='__main__':unittest.main()
+

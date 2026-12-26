@@ -1,6 +1,6 @@
 """Only two candidate families for the next EMA Hybrid experiment.
 
-V3.1B is the only runtime route today; TH V2.2 is an isolated read-only candidate.
+TH V2.2 is the PAPER entry primary, V3.1B is a veto and shadow candidate.
 Legacy modules remain internal compatibility dependencies, not candidate engines.
 No arbitration, network, execution, state persistence or ledger reset here.
 """
@@ -15,10 +15,10 @@ class EngineSpec:
     role: str
 
 ENGINES=MappingProxyType({
-    'EMA_V31B':EngineSpec('EMA_V31B','EMA Hybrid V3.1B','ACTIVE_PAPER'),
-    'TH_V22':EngineSpec('TH_V22','Trend Hunter V2.2 Score85','RESEARCH_ONLY'),
+    'EMA_V31B':EngineSpec('EMA_V31B','EMA Hybrid V3.1B','VETO_AND_SHADOW'),
+    'TH_V22':EngineSpec('TH_V22','Trend Hunter V2.2 Score85','PRIMARY_PAPER'),
 })
-ACTIVE_ENGINE='EMA_V31B'
+ACTIVE_ENGINE='EMA_V31B'  # Native strategy facade only; host primary is TH_V22.
 
 def native_router(strategy):
     from adaptive_v31b import AdaptiveV31BRouter

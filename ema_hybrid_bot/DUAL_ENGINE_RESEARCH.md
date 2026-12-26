@@ -59,3 +59,16 @@ Re-run with same archived 5m data and cached native candidate stream:
 Primary-selective closes owned by EMA: 46, net -15.43; TH: 184, net +185.74.
 Recommendation: keep second entry shadow-only pending independent forward
 testing. These are reproducibility results, not a new out-of-sample test.
+
+## PAPER forward trial
+The approved primary profile now routes only TH_V22 entries under
+TH_V22_PRIMARY. Native V3.1B remains the context veto. The separate $300
+hypothetical dual-entry portfolio runs both qualified candidates and is visible
+through /statsshadow. Its approximate observed-quote fill accounting includes
+0.07%/side costs, excludes funding, uses fixed notional, and is not included
+in primary PAPER journal or balance. Primary risk, margin, position cap,
+session and closed-bar checks remain active; XAU entries remain disabled.
+CL uses 30M/2H; BTC/SOL 15M/1H. All legacy positions retain their original
+entry metadata and exit manager. Primary risk uses existing quantized order
+sizing and execution-quality gates (so forward results may differ from the
+historical OHLC simulation). No LIVE execution; no stats reset.

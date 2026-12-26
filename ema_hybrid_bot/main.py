@@ -29,6 +29,8 @@ from telegram_poll_monitor import TelegramPollMonitor
 from accounting_v21 import account_snapshot, entry_size, fill_metadata, VERSION
 from paper_epoch import reset_if_requested
 from fx_session import fx_entry_session, format_next_open
+import primary_runtime as pr
+from trend_hunter_v22.engine import health_review
 
 _LOG = core._LOG
 
@@ -77,6 +79,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/balance — แยกยอด PAPER และบัญชี Bitget จริง (read-only)\n"
                 "/stats — สรุปผลเทรดแบบกระชับ\n"
                 "/statsdetail — รายงานผลเทรดละเอียด\n"
+                "/statsshadow — ผลจำลอง 2 Engine แยกจากบัญชีหลัก\n"
                 "/diagnostics — สถิติเหตุผลบล็อกสัญญาณและ Telegram (24h)\n"
                 "/bitgetledger — ประวัติปิด Position บัญชี Bitget 7 วัน (read-only)\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
@@ -193,16 +196,17 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             await self.tg.send_text("📋 Watched Symbols\n" + "\n".join("- " + s for s in self.cfg.symbols))
             return
 
+        if cmd == "/statsshadow":
+            await self.tg.send_text(self._shadow.summary() if self._shadow else "Shadow ledger unavailable; primary PAPER unaffected.")
+            return
         if cmd == "/mode":
             await self.tg.send_text(
                 "⚙️ Runtime Configuration\n"
-                f"Mode: {'PAPER' if self.cfg.paper else 'LIVE'} | Strategy: {self.strat.strategy_version}\n"
+                f"Mode: PAPER | Strategy: {self.active_policy}\n"
                 f"Leverage: x{self.cfg.leverage}\n"
                 f"Margin/position: {self.cfg.margin_per_position_usd:.2f} USDT\n"
                 f"Max positions: {self.cfg.max_positions}\n" +
-                ("Engine: MA_CROSS MARKET ONLY | SMC location score"
-                 if self.strat.strategy_version in {"V3.0", "V3.1B"}
-                 else "Engines: SMC_ICT + MA_CROSS")
+                "Engine: TH V2.2 Score85 Primary | EMA V3.1B veto | /statsshadow"
             )
             return
 
@@ -224,7 +228,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             if not session.entries_allowed:
                 self._view[symbol] = f"COMMODITY SESSION CLOSED | resume {format_next_open(session)}"
                 return
-        return await self._scan_active_engines(symbol, st)
+        return await self._scan_primary(symbol, st)
 
     METAL_CORR_GUARD = os.getenv("EMA_METAL_CORR_GUARD", "true").strip().lower() in {
         "1", "true", "yes", "on",
@@ -240,13 +244,18 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                       reset["archived_positions"], reset["archived_pending"],
                       reset["archived_journal_lines"], len(reset["archived_files"]))
         super().__init__()
+        self.active_policy = pr.VERSION
+        try:
+            self._shadow = pr.ShadowLedger(os.path.join(self.cfg.state_dir, "ema_dual_shadow_v1.json"))
+        except (ValueError,OSError,TypeError) as exc:
+            self._shadow=None
+            _LOG.error("[DUAL SHADOW] disabled: ledger unreadable: %s",exc)
         self._decision_history = DecisionHistory()
         self._health_cache = {}
         self._tg_poll_monitor = TelegramPollMonitor(self.tg)
         self.tg.get_updates = self._tg_poll_monitor.get_updates
         _LOG.info("[PAPER GUARD] strategy=%s mode=PAPER exchange=%s leverage=x%s", version, self.cfg.exchange_id, self.cfg.leverage)
-        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | MA_CROSS MARKET ENTRY | context=%s",
-                  "EMA_REGIME_LOCATION" if version in {"V3.0", "V3.1B"} else "SMC_ICT")
+        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | TH V2.2 Score85 PRIMARY | V3.1B VETO | SHADOW separate")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }
@@ -265,9 +274,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def _frame(self, symbol, tf, minutes, limit=300):
         """Hard block all OHLCV timeframes except 15M entry and 1H context."""
         timeframe = str(tf).strip().lower()
-        if timeframe not in {"15m", "1h"}:
+        if timeframe not in {"15m", "1h"} and not (pr.root(symbol) == "CL" and timeframe in {"30m", "2h"}):
             raise ValueError(
-                f"EMA Hybrid timeframe disabled: {timeframe}; allowed feeds are 15m and 1h only"
+                f"EMA Hybrid timeframe disabled: {timeframe}; allowed feeds are 15m/1h and CL 30m/2h"
             )
         return await super()._frame(symbol, timeframe, minutes, limit)
 
@@ -391,6 +400,137 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 await self.tg.send_text(caption + "\nChart unavailable")
         except Exception as exc:
             _LOG.warning("[%s] pre-trade Telegram alert failed: %s", symbol, exc)
+    async def _primary_data(self, symbol):
+        return await pr.frames(self, symbol)
+
+    async def _scan_primary(self, symbol, st):
+        if not self.cfg.paper or not self.client.paper:
+            raise RuntimeError("TH primary requires PAPER")
+        if pr.root(symbol) not in {"BTC", "SOL", "CL"}:
+            self._view[symbol] = "TH V2.2: SYMBOL_DISABLED (XAU no validated setup)"
+            return
+        if st.get("pos") or st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
+            return
+        if any(self.client._paper_positions.get(f"{symbol}||{leg}") for leg in ("long","short")):
+            _LOG.warning("[%s] untracked PAPER exposure; entry blocked",symbol)
+            return
+        if self._symbol_cooldown_remaining(symbol)>0:
+            self._view[symbol]="COOLDOWN"
+            return
+        as_of=int(time.time())//900*900
+        if st.get("primary_scan_ts",0)>=as_of:return
+        data=await self._primary_data(symbol)
+        ticker=await self.client.fetch_ticker(symbol)
+        q=pr.quote(ticker)
+        if not q:return
+        result=pr.evaluate(self,symbol,data,ticker,as_of,st,False)
+        if any(v.enabled and not v.ready for v in result.votes):
+            self._view[symbol]="TH PRIMARY | STALE_OR_WARMUP"
+            _LOG.info("[%s] [TH PRIMARY] data not ready: native=%s hunter=%s frames=%s",symbol,result.votes[0].ready,result.votes[1].ready,[len(f) for f in data[:4]])
+            return
+        st["primary_scan_ts"]=as_of
+        self._save_state()
+        d=result.decision; hs=result.hunter_signal
+        nv=result.votes[0]
+        reason=(result.hunter_status or {}).get("reason","WAIT")
+        self._view[symbol]=f"TH PRIMARY | {d.action}:{d.reason} | TH={reason} | EMA bias={nv.bias} strong={nv.strong}"
+        _LOG.info("[%s] [TH PRIMARY] %s",symbol,self._view[symbol])
+        self._decision_history.record(symbol,str(as_of),dict(arbitration=d.reason,selected=d.selected,trigger="TH_PULLBACK",direction=(hs.side if hs else "FLAT"),score=((hs.diagnostics or {}).get("quality_score") if hs else None)))
+        if d.action!="ENTER" or d.selected!="TH_V22" or hs is None or hs.action!="ENTER":return
+        side=hs.side.lower();entry=q[0];levels=hs.levels
+        if levels is None:return
+        risk=abs(levels.entry_reference-levels.stop)
+        sl,tp1,tp=pr.plan(entry,risk,side)
+        margin=float(self.cfg.margin_per_position_usd)
+        notional=margin*float(self.cfg.leverage)
+        amount=await entry_size(self,symbol,notional/entry,entry)
+        if amount<=0:return
+        account=await account_snapshot(self)
+        required=amount*entry/self.cfg.leverage+amount*entry*self.cfg.fee_rate
+        if account["available"] is None or account["available"]<required:return
+        _,trim=await self.client.quantize_amount(symbol,amount*self.TP1_TRIM_PCT)
+        rem,_=await self.client.quantize_amount(symbol,max(amount-trim,0))
+        if not 0<trim<amount or rem<=0:return
+        # Actual executable spread and cost; not native structural-stop constraints.
+        rr,quality=execution_quality(ticker,entry,sl,side,self.cfg.fee_rate,trim/amount)
+        spread=q[2]-q[1]
+        if quality!="PASS" or (2*self.cfg.fee_rate*entry+spread)/risk>.20:
+            _LOG.info("[%s] [TH PRIMARY] execution block %s",symbol,quality)
+            return
+        if st.get("pos") or st.get("pending") or self._active_slot_count()>=self.cfg.max_positions:return
+        order=await self.client.create_order(symbol,"buy" if side=="long" else "sell",amount,pos_side=side,tp_price=tp,sl_price=sl)
+        fill=float(getattr(order,"avg_price",0) or getattr(order,"price",0) or entry)
+        qty=float(getattr(order,"amount",0) or amount)
+        # Same ATR-risk distance anchored to the actual PAPER fill.
+        actual_risk=risk
+        sl,tp1,tp=pr.plan(fill,actual_risk,side)
+        st["pos"]=dict(side=side,entry=fill,sl=sl,initial_sl=sl,tp=tp,risk=actual_risk,
+            risk_atr=hs.diagnostics["atr"],risk_source="TH_ATR_1_8",tp1_price=tp1,tp2_rr=1.68,
+            amount=qty,initial_amount=qty,margin_usd=margin,leverage=self.cfg.leverage,notional_usd=notional,
+            opened_ms=int(time.time()*1000),exit_bar=None,best_price=fill,lock_stage=0,
+            setup="TH_PULLBACK",trigger="TH_V22|PULLBACK|ENGINE_TP2",strategy_id="TH_V22",
+            engine="TH_V22",strategy_version=pr.VERSION,entry_score=hs.diagnostics["quality_score"],
+            entry_trigger="PULLBACK",arbitration=d.reason,entry_tf=f"{data[4]}m",
+            context_tf=f"{data[5]//60}h",entry_diagnostics=dict(hs.diagnostics,projected_net_rr=rr,
+                ema_veto_bias=nv.bias,ema_veto_strong=nv.strong),tp1_net_pnl=0.,tp1_gross_pnl=0.,
+            tp1_fees=0.,mfe_r=0.,mae_r=0.)
+        st["pos"].update(fill_metadata(order,fill,qty,self.cfg.leverage,self.cfg.exchange_id,self.cfg.fee_rate))
+        st.setdefault("hunter",{})["last_entry_ts"]=hs.ts
+        self._save_state()
+        paper_leg=self.client._paper_positions.get(f"{symbol}||{side}")
+        if paper_leg is not None:
+            paper_leg.update(sl=sl,tp=tp)
+            self._save_paper_account()
+        _LOG.info("[%s] [TH PRIMARY] PAPER_FILLED %s score=%s",symbol,side,hs.diagnostics["quality_score"])
+        self._decision_history.outcome(symbol,str(as_of),"PAPER_FILLED")
+        cap=f"🟢 {pr.root(symbol)} TREND HUNTER V2.2 {side.upper()} — PAPER\nScore {hs.diagnostics['quality_score']} | V3.1B veto PASS\nEntry {fill:.8g} | SL {sl:.8g} | TP1 {tp1:.8g} | TP2 {tp:.8g}\nTF {data[4]}M / {data[5]//60}H"
+        try:
+            chart=core.ema_build_entry_chart(symbol,data[2],side.upper(),fill,sl,tp1,tp,ema_fast_len=9,ema_slow_len=30,tf_label=f"{data[4]}M")
+        except Exception:chart=None
+        delivered=await self.tg._send_photo(chart,cap) if chart else await self.tg.send_text(cap)
+        if delivered:
+            st["pos"]["ema_entry_alerted"]=True
+            self._save_state()
+
+    async def _process(self,symbol):
+        # Always run host position protection first; shadow faults never stop it.
+        await super()._process(symbol)
+        try:await self._shadow_tick(symbol)
+        except Exception as exc:_LOG.warning("[%s] [DUAL SHADOW] unavailable: %s",symbol,exc)
+
+    async def _shadow_tick(self,symbol):
+        if self._shadow is None or pr.root(symbol) not in {"BTC","SOL","CL"}:return
+        now=int(time.time()); as_of=now//900*900
+        st=self._shadow.state(symbol)
+        opened=symbol in self._shadow.data["positions"]
+        if opened:
+            ticker=await self.client.fetch_ticker(symbol);q=pr.quote(ticker)
+            if q:self._shadow.mark(symbol,q[0],now)
+            return
+        if self.fx_24_5_enabled and pr.root(symbol)=="CL" and not fx_entry_session(preopen_hours=self.fx_preopen_hours).entries_allowed:return
+        if st.get("scan_ts",0)>=as_of or len(self._shadow.data["positions"])>=2:return
+        if now-st.get("last_exit",0)<1800:return
+        data=await self._primary_data(symbol);ticker=await self.client.fetch_ticker(symbol);q=pr.quote(ticker)
+        if not q:return
+        result=pr.evaluate(self,symbol,data,ticker,as_of,st,True)
+        if any(v.enabled and not v.ready for v in result.votes):return
+        st["scan_ts"]=as_of
+        d=result.decision
+        _LOG.info("[%s] [DUAL SHADOW] %s %s selected=%s",symbol,d.action,d.reason,d.selected)
+        if d.action=="ENTER":
+            entry=q[0]
+            if d.selected=="EMA_V31B":
+                sig=result.native_signal;sl=float(sig.stop_loss);risk=abs(entry-sl)
+            else:
+                sig=result.hunter_signal;sl=float(sig.levels.stop);risk=abs(entry-sl)
+            side="long" if d.side==1 else "short"
+            if d.side*(entry-sl)>0:
+                _,tp1,tp=pr.plan(entry,risk,side)
+                rr,quality=execution_quality(ticker,entry,sl,side,pr.SHADOW_FEE)
+                if quality=="PASS":
+                    self._shadow.open(symbol,d.selected,entry,sl,tp1,tp,d.side,now,(result.native_status or {}).get("event"))
+        self._shadow.save()
+
     async def _scan_active_engines(self, symbol: str, st: dict):
         if not self.cfg.paper or not self.client.paper:
             raise RuntimeError("EMA Hybrid order scan requires PAPER")
@@ -728,6 +868,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 v22["last_close"] = {"side": pos["side"], "time_ms": int(time.time()*1000)}
                 v22.pop("pending", None)
                 self._save_state()
+        if (st.get("pos") or {}).get("engine")=="TH_V22":
+            st.setdefault("hunter",{})["last_exit_ts"]=int(time.time())
+            self._save_state()
         # Set cooldown on every completed close path, including exchange-side SL/TP.
         self._symbol_cooldowns[symbol] = time.time() + self._cooldown_seconds
         self._save_symbol_cooldowns()
@@ -867,7 +1010,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 # Keep operational gates visible even when a previous decision exists.
                 reason = latest if latest and view.startswith("15M ") else "preview / waiting next closed bar" if view.startswith("PREVIEW") else view[:100]
                 flat.append(f"{symbol.split('/')[0]}={reason}")
-        _LOG.info("[EMA %s heartbeat] PAPER | flat=%s | TG=%s", self.strat.strategy_version if self.strat.strategy_version in {"V3.0", "V3.1B"} else MONITOR_VERSION,
+        _LOG.info("[EMA %s heartbeat] PAPER | flat=%s | TG=%s", self.active_policy,
                   "; ".join(flat) or "none", self._tg_poll_monitor.status())
 
     def _view_line(self, symbol: str):
@@ -899,6 +1042,12 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 price = float((ticker or {}).get("last") or 0.0)
                 amount = float(await self.client.fetch_position_amount(symbol, side_txt))
                 if price > 0 and amount > 0:
+                    if refreshed_pos.get("engine")=="TH_V22":
+                        data=await self._primary_data(symbol)
+                        as_of=int(time.time())//900*900
+                        report=health_review(pr.closed_candles(data[2],data[4],as_of),as_of=as_of,position=side_txt.upper(),entry_ts=int(refreshed_pos["opened_ms"])//1000)
+                        self._view[symbol]=f"{pr.root(symbol)} TH {side_txt.upper()} | HEALTH={report['state']} | Mark={price:.8g} | SL={refreshed_pos['sl']:.8g}"
+                        return result
                     monitor = self._position_health_report(
                         symbol, refreshed_pos, price, amount, health_frames
                     )
@@ -908,7 +1057,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | strategy=%s | monitoring=%s | entry=MA_CROSS_MARKET | context=%s | mode=PAPER", self.strat.strategy_version, MONITOR_VERSION, "EMA_REGIME_LOCATION" if self.strat.strategy_version in {"V3.0", "V3.1B"} else "SMC_ICT")
+        _LOG.info("[EMA HYBRID ROUTER] startup | TH_V22_PRIMARY | EMA_V31B VETO | DUAL SHADOW | mode=PAPER")
         _LOG.info("[EMA STATS] layout=compact | /statsdetail=full journal analytics")
         return await super().start()
 
@@ -938,3 +1087,4 @@ async def _main():
 
 if __name__ == "__main__":
     asyncio.run(_main())
+

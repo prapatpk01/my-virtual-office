@@ -30,6 +30,8 @@ def _env_bool(name: str, default: bool) -> bool:
 
 def _setup_key(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "TH_V22" in t:
+        return "TH_V22"
     if "BESIGHT_DYN_EARLY_" in t:
         return "D_DYNAMIC_EARLY"
     if "MACD_VOLUME_" in t:
@@ -53,6 +55,7 @@ def _setup_key(trigger: str) -> str:
 
 def _setup_label(trigger: str) -> str:
     return {
+        "TH_V22": "TREND HUNTER V2.2",
         "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY ENTRY",
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
         "B_PULLBACK_RECLAIM": "B · PULLBACK RECLAIM/BOS",
@@ -588,3 +591,4 @@ class EntryAlertGuardMixin:
             if should_recover:
                 await self._send_entry_recovery_alert(symbol, pos)
         return await super()._manage(symbol, st)
+

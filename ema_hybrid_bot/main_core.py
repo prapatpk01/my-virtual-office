@@ -59,6 +59,8 @@ def _ohlcv_to_df(raw):
 
 def _setup_key_from_trigger(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "TH_V22" in t:
+        return "TH_V22"
     if "SMC_ICT" in t:
         return "SMC_ICT"
     if "MA_CROSS" in t:
@@ -76,6 +78,7 @@ def _setup_key_from_trigger(trigger: str) -> str:
 def _setup_label_from_trigger(trigger: str) -> str:
     key = _setup_key_from_trigger(trigger)
     return {
+        "TH_V22": "TREND HUNTER V2.2",
         "SMC_ICT": "SMC/ICT LIMIT ENTRY",
         "MA_CROSS": "MA CROSSOVER",
         "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY",
@@ -200,6 +203,8 @@ class Bot(base.Bot):
     def _engine_from_record(record: dict) -> str:
         """Resolve engine attribution from immutable entry trigger before optional metadata."""
         trigger = str(record.get("trigger") or "").upper()
+        if "TH_V22" in trigger or record.get("engine")=="TH_V22":
+            return "TH_V22"
         if "SMC_ICT" in trigger:
             return "SMC_ICT"
         if "MA_CROSS" in trigger:
@@ -610,10 +615,11 @@ class Bot(base.Bot):
         ticker = await self.client.fetch_ticker(symbol)
         price = float((ticker or {}).get("last") or 0.0)
         if price <= 0:
+            if pos.get("engine")=="TH_V22":return None
             return await super()._manage(symbol, st)
 
         # Sample excursion for new V2.2 positions only; no change to exit decisions.
-        if record_version(pos) in {"V2.2","V3.0","V3.1B"} and risk > 0 and pos.get("mfe_r") is not None:
+        if record_version(pos) in {"V2.2","V3.0","V3.1B","TH_V22_PRIMARY"} and risk > 0 and pos.get("mfe_r") is not None:
             move = (price-entry)/risk * (1 if side == "long" else -1)
             mfe, mae = max(pos["mfe_r"], move), max(pos["mae_r"], -move)
             if mfe != pos["mfe_r"] or mae != pos["mae_r"]:
@@ -624,7 +630,8 @@ class Bot(base.Bot):
         trigger_tag = str(pos.get("trigger") or "").upper()
         # Only a target explicitly tagged from a confirmed 15M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
-        is_ma_cross = trigger_tag.startswith("MA_CROSS|")
+        is_th = pos.get("engine") == "TH_V22"
+        is_ma_cross = trigger_tag.startswith("MA_CROSS|") or is_th
         # MA_CROSS risk is defined by the original structural stop, not a
         # mutable/stale cached risk value or the post-TP1 active stop.
         # Rebuild TP2 from that same source so the validator and target use
@@ -716,6 +723,11 @@ class Bot(base.Bot):
                     pos["sl"] = lock_sl
                     pos["lock_stage"] = 1
                     pos["native_sl_synced_stage"] = 1 if synced else 0
+                    if is_th and self.cfg.paper:
+                        leg=self.client._paper_positions.get(f"{symbol}||{side}")
+                        if leg is not None:
+                            leg.update(sl=lock_sl,tp=tp2)
+                            self._save_paper_account()
                     self._save_state()
                     trim_msg = (f"trimmed `{trimmed:.8g}`" if trimmed > 0 else
                                 "70% trim skipped (minimum lot); full size retained; TP1 lock applied; TP2 closes 100%")
@@ -758,6 +770,8 @@ class Bot(base.Bot):
             f"SL={float(pos.get('sl') or 0):.8g} | TP1={'DONE' if pos.get('tp1_done') else f'{self.TP1_R:.1f}R'} | "
             f"TP2={tp2:.8g} (1.68R)"
         )
+        if is_th:
+            return None
         return await super()._manage(symbol, st)
 
     async def _recover_legacy_atr_levels(self, symbol: str, pos: dict) -> bool:
@@ -1033,7 +1047,7 @@ class Bot(base.Bot):
 
         out = [
             "📊 EMA HYBRID — STATS V5 (DETAIL)",
-            f"Active Strategy: {self.strat.strategy_version}",
+            f"Active Strategy: {getattr(self,'active_policy',self.strat.strategy_version)}",
             f"Accounting {VERSION} | {self.cfg.exchange_id.upper()} | Taker {self.cfg.fee_rate*100:.3f}%",
             f"Wallet {money(balance)} | Equity {money(account['equity'])}",
             f"Used margin {money(account['used'])} | Reserved {money(account['reserved'])}",
@@ -1142,7 +1156,7 @@ class Bot(base.Bot):
             items = sorted(grouped(key, records).items(), key=lambda pair: metrics(pair[1])["net"], reverse=True)
             return [row(name.split("/")[0] if symbol else name, metrics(subset)) for name, subset in items] or ["None"]
 
-        active = str(self.strat.strategy_version)
+        active = str(getattr(self,"active_policy",self.strat.strategy_version))
         active_m = metrics([r for r in version_rows if str(r.get("strategy_version")) == active])
         other_m = metrics([r for r in version_rows if str(r.get("strategy_version")) != active])
         open_count = sum(bool((self.state.get(symbol) or {}).get("pos")) for symbol in self.cfg.symbols)
@@ -1239,7 +1253,7 @@ class Bot(base.Bot):
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
             "=== EMA HYBRID %s [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
-            self.strat.strategy_version if self.strat.strategy_version in {"V3.0","V3.1B"} else "ADAPTIVE 2-ENGINE",
+            getattr(self,"active_policy",self.strat.strategy_version),
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
@@ -1249,7 +1263,15 @@ class Bot(base.Bot):
         if self.tg.enabled:
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
-            if self.strat.strategy_version in {"V3.0","V3.1B"}:
+            if getattr(self,"active_policy",None)=="TH_V22_PRIMARY":
+                await self.tg.send_text(
+                    f"EMA Hybrid TH V2.2 PRIMARY — {mode} | V3.1B VETO\n"
+                    f"Balance {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f} x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"
+                    "BTC/SOL M15/H1 | CL M30/H2 | XAU monitored but entry disabled\n"
+                    "Score85 | ATR 1.8 | TP1 1.22R 70% -> BE+0.15R | TP2 1.68R\n"
+                    "Secondary dual engine separate hypothetical ledger: /statsshadow"
+                )
+            elif self.strat.strategy_version in {"V3.0","V3.1B"}:
                 await self.tg.send_text(
                     f"EMA Hybrid {self.strat.strategy_version} — {mode} | MA_CROSS MARKET ONLY\n"
                     f"Symbols: {', '.join(self.cfg.symbols)} | Balance: {balance:.2f} USDT\n"
@@ -1297,7 +1319,7 @@ class Bot(base.Bot):
             getattr(ema_build_entry_chart, "__module__", "unknown"),
         )
         _LOG.info("EMA Hybrid %s startup complete: position/pending lifecycle + shared risk alerts active",
-                  self.strat.strategy_version)
+                  getattr(self,"active_policy",self.strat.strategy_version))
 
 
 async def _main():
@@ -1317,3 +1339,4 @@ async def _main():
 
 if __name__ == "__main__":
     asyncio.run(_main())
+
