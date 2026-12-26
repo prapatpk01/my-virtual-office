@@ -33,7 +33,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 from trading import aegis, aegis_v21, aegis_v22, adaptive_v92 as v92
-from trading import aegis_alert_chart
+from trading import aegis_alert_chart, eia_calendar
 from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
@@ -1114,8 +1114,10 @@ async def main() -> None:
     aegis_market_seen={}
     _, macro_snapshot = aegis.official_snapshot()
     bls_snapshot=aegis.verified_bls_snapshot_v2()
-    aegis_sources = {"BLS": "VERIFIED SNAPSHOT (through Dec 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Dec 2027; dates subject to change)", "NEWS": "NOT LOADED", "EIA": "NOT LOADED", "SEC": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
-    aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "EIA": [], "SEC": [], "CUSTOM": []}
+    macro_snapshot=[e for e in macro_snapshot if e.scope!="OIL"]
+    eia_snapshot=eia_calendar.snapshot()
+    aegis_sources = {"BLS": "VERIFIED SNAPSHOT (through Dec 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Dec 2027; dates subject to change)", "NEWS": "NOT LOADED", "EIA": "NOT LOADED", "EIA_CALENDAR": "VERIFIED SNAPSHOT (2026-12-26)", "SEC": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
+    aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "EIA": [], "EIA_CALENDAR": eia_snapshot, "SEC": [], "CUSTOM": []}
     aegis_counts = {"critical": 0, "market_risk_scans": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0, "shadow_compared": 0, "shadow_veto_only": 0, "active_veto_only": 0, "wick_watch": 0, "shadow_review_diff": 0, "emergency_transitions": 0, "emergency_candidate_wait": 0, "emergency_review": 0, "emergency_reduce": 0, "emergency_exit": 0}
     aegis_alerts = {}
     try:
@@ -1129,10 +1131,11 @@ async def main() -> None:
     # Independent workers, each with its own source state and retry schedule.
     feed_states = {
         name: aegis_v21.FeedState(name, url, interval_seconds,
-            list(aegis_events[name]), "VERIFIED SNAPSHOT" if name=="BLS" else "NONE")
+            list(aegis_events[name]), "VERIFIED SNAPSHOT" if name=="BLS" else f"VERIFIED SNAPSHOT {eia_calendar.VERIFIED}" if name=="EIA_CALENDAR" else "NONE")
         for name,url,interval_seconds in (
             ("NEWS",os.getenv("AEGIS_NEWS_RSS_URL",aegis.FED_NEWS_URL),300),
             ("EIA",os.getenv("AEGIS_EIA_RSS_URL",aegis.EIA_NEWS_URL),300),
+            ("EIA_CALENDAR",eia_calendar.WPSR_URL,86400),
             ("SEC",os.getenv("AEGIS_SEC_RSS_URL",aegis.SEC_NEWS_URL),300),
             ("BLS",os.getenv("AEGIS_BLS_ICS_URL",aegis.CALENDAR_URL),21600),
         )
@@ -1148,9 +1151,9 @@ async def main() -> None:
         # Track data receipt separately from whether any headline qualifies.
         aegis_events[state.name]=list(state.events)
         now=time.time()
-        if ok and state.name=="BLS":
+        if ok and state.name in {"BLS","EIA_CALENDAR"}:
             try:
-                save_json(os.path.join(market_data_dir,"aegis_bls_cache_v21.json"),
+                save_json(os.path.join(market_data_dir,"aegis_bls_cache_v21.json" if state.name=="BLS" else "aegis_eia_calendar_cache.json"),
                     dict(last_success=state.last_success,method=state.method,
                          events=[dict(title=e.title,at=e.at,scope=e.scope,kind=e.kind) for e in state.events]))
             except Exception as exc:
@@ -1159,7 +1162,8 @@ async def main() -> None:
         key=(state.error,state.provenance,state.method,state.active_count(now),state.failures)
         if reported_feeds.get(state.name)!=key:
             log=logger.warning if state.error else logger.info
-            log("[AEGIS V2.1 | SOURCE] %s %s",state.name,state.status(now))
+            log("[AEGIS V2.2 | SOURCE] %s %s%s",state.name,state.status(now),
+                " | EIA calendar: "+eia_calendar.status(aegis_events["EIA_CALENDAR"],now) if state.name=="EIA" else "")
             reported_feeds[state.name]=key
 
     def all_aegis_events():
@@ -1179,6 +1183,18 @@ async def main() -> None:
                     st.last_success=last;st.error="NOT REFRESHED";st.method=str(cached.get("method",""))
                     aegis_events["BLS"]=restored
             except (TypeError,ValueError,AttributeError):pass
+        try:
+            cached=load_json(os.path.join(market_data_dir,"aegis_eia_calendar_cache.json"),{})
+            restored=[aegis.Event(**v) for v in cached.get("events",[])]
+            last=float(cached.get("last_success",0))
+            if (datetime.fromisoformat(eia_calendar.VERIFIED).replace(tzinfo=timezone.utc).timestamp()<=last<=time.time() and restored and
+                all(e.scope=="OIL" and e.kind=="CALENDAR" and e.title in {eia_calendar.WPSR,eia_calendar.STEO} for e in restored) and
+                eia_calendar.has_coverage(restored,time.time())):
+                st=feed_states["EIA_CALENDAR"];st.events=restored;st.provenance="PERSISTED OFFICIAL CALENDAR"
+                st.last_success=last;st.error="NOT REFRESHED";st.method=str(cached.get("method",""))
+                aegis_events["EIA_CALENDAR"]=restored
+        except (TypeError,ValueError,AttributeError):pass
+        logger.info("[AEGIS V2.2 | EIA CALENDAR] %s | independent of EIA RSS | schedule only",eia_calendar.status(aegis_events["EIA_CALENDAR"],time.time()))
         tasks=[asyncio.create_task(aegis_v21.feed_worker(state,feed_updated)) for state in feed_states.values()]
         try:
             await asyncio.gather(*tasks)

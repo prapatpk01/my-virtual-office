@@ -84,7 +84,7 @@ class FeedState:
     error: str = ""
 
     def active_count(self,now):
-        if self.name=="BLS":
+        if self.name in {"BLS","EIA_CALENDAR"}:
             return sum(e.at>=now-1800 for e in self.events)
         return sum(e.at<=now<=e.at+1800 for e in self.events)
 
@@ -93,12 +93,17 @@ class FeedState:
         count=self.active_count(now)
         if self.name=="BLS":
             coverage=("45d OK" if aegis.calendar_has_coverage(self.events,now) else "45d INCOMPLETE")+f" ({count} upcoming)"
+        elif self.name=="EIA_CALENDAR":
+            from . import eia_calendar
+            coverage=eia_calendar.status(self.events,now)
         else:coverage=f"{count} relevant active"
         age=f"last OK {datetime.fromtimestamp(self.last_success,timezone.utc):%m-%d %H:%M} UTC" if self.last_success else "last OK unknown"
         retry=f"next {max(0,math.ceil((self.next_attempt-now)/60))}m"
         stale=self.last_success and now-self.last_success>2*self.interval
         if self.error or stale or not self.last_success:
             label=f"DEGRADED ({self.error or 'STALE'})" if self.error or stale else "CACHE" if self.events else "NOT LOADED"
+            if self.name=="EIA_CALENDAR" and eia_calendar.has_coverage(self.events,now):
+                label=f"VERIFIED SCHEDULE ACTIVE (refresh {self.error or 'not current'})"
             return f"{label} | {self.provenance} | {coverage} | {age} | {retry}"
         return f"LIVE FEED {self.method} | {coverage} | {age} | {retry}"
 
@@ -110,14 +115,17 @@ class FeedState:
     def failure(self,exc,now):
         self.failures+=1
         self.error=f"HTTP {exc.code}" if isinstance(exc,HTTPError) else type(exc).__name__
-        wait=min(21600,(1800 if self.name=="BLS" else 900)*2**min(self.failures-1,5))
+        wait=min(86400 if self.name=="EIA_CALENDAR" else 21600,(21600 if self.name=="EIA_CALENDAR" else 1800 if self.name=="BLS" else 900)*2**min(self.failures-1,5))
         self.next_attempt=now+wait
-        if self.name!="BLS":
+        if self.name not in {"BLS","EIA_CALENDAR"}:
             self.events=[e for e in self.events if e.at<=now<=e.at+1800]
         if self.provenance=="OFFICIAL FETCH":self.provenance="LAST GOOD CACHE"
 
 def fetch_source(state,now):
     if state.name=="BLS":return aegis.load_bls_calendar(state.url,now)
+    if state.name=="EIA_CALENDAR":
+        from . import eia_calendar
+        return eia_calendar.fetch_calendar(now)
     raw=aegis.get_text(state.url)
     return (aegis.parse_news(raw,time.time()) if state.name=="NEWS" else aegis.parse_scoped_news(raw,time.time(),state.name)),"RSS/ATOM"
 
