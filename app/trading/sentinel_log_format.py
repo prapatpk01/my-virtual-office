@@ -11,6 +11,7 @@ MODULE_SHORT = {
     "OB_STRUCTURE_VWAP": "OB/VWAP",
     "FIB_TRENDLINE_PROFILE": "FIB/VP",
     v51cfg.MODULE: "DONCHIAN",
+    v51cfg.FIB_MODULE: "EMA/FIB",
 }
 
 
@@ -35,6 +36,14 @@ def _counts(counts):
 
 
 def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module):
+    if str(version)==v51cfg.ACTIVE_VERSION:
+        d=q.get("donchian") or {};f=q.get("fib") or {}
+        parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",f"{signal_type}: {reason}",f"Px={_value(price,'.6g')}",
+            f"DONCHIAN={d.get('reason','WAIT_DATA')} 4H={d.get('context','N/A')} ToHigh={_value(d.get('long_gap_atr'))}ATR ToLow={_value(d.get('short_gap_atr'))}ATR ADX={_value(d.get('adx'))} RVOL={_value(d.get('rvol'))}",
+            f"EMA/FIB={f.get('reason','WAIT_DATA')} 1H={f.get('regime','N/A')} EMA10/50/200={_value(f.get('ema10'),'.6g')}/{_value(f.get('ema50'),'.6g')}/{_value(f.get('ema200'),'.6g')} FIB={_value(f.get('fib_low'),'.6g')}-{_value(f.get('fib_high'),'.6g')} Retest={f.get('retest','N/A')} Reclaim={f.get('reclaim','N/A')} CostR={_value(f.get('cost_r',q.get('cost_r')))}/0.20 History={f.get('bars15','N/A')}/{f.get('bars1h','N/A')}",
+            f"VETO={q.get('veto','WAIT')} Selected={q.get('selected_module') or 'NONE'} | RR={_value(q.get('net_rr'))} | TP1=1.5R runner=Chandelier22/3"]
+        if reason=="POST_EXIT_COOLDOWN":parts.append(f"CooldownRemaining={q.get('cooldown_remaining_min','N/A')}m")
+        return " | ".join(parts)
     if str(version)==v51cfg.VERSION:
         from .strategies.sentinel_momentum_runner_v51 import ADX_MIN, RVOL_MIN
         def metric_gate(key, passed, threshold):
@@ -70,7 +79,7 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
     parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",
            f"{signal_type}: {reason}", f"Px={_value(price,'.6g')}",
            f"Context={q.get('regime','N/A')}",
-           module_summary(q) if str(version)=="STRUCTURE3.2" else " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items() if raw!=v51cfg.MODULE),
+           module_summary(q) if str(version)=="STRUCTURE3.2" else " ".join(f"{short}={statuses.get(raw,'-')}" for raw,short in MODULE_SHORT.items() if raw not in v51cfg.RUNNER_MODULES),
            f"Veto={q.get('veto','N/A')}"]
     if q.get("shock_ratios"):
         ratios=q["shock_ratios"]
@@ -84,7 +93,7 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
 
 
 def replay(version, symbol, checked, setups, vetoes, reasons):
-    modules=" ".join(f"{short}={setups.get(raw,0)}" for raw,short in MODULE_SHORT.items() if raw!=v51cfg.MODULE)
+    modules=" ".join(f"{short}={setups.get(raw,0)}" for raw,short in MODULE_SHORT.items() if raw not in v51cfg.RUNNER_MODULES)
     return (f"[{label(version)} | REPLAY] {symbol_short(symbol)} | {checked} closed 15M bars | "
             f"Setups={sum(setups.values())} ({modules}) | Veto P/S/H={vetoes.get('PASS',0)}/{vetoes.get('SOFT_VETO',0)}/{vetoes.get('HARD_VETO',0)}"
             f" | Wait: {_counts(reasons)} | " + ("Historical direct/staged setups; no pending-watch or fills/PnL" if version=="STRUCTURE3.2" else "Historical same-bar setups only; no pending-watch or fills/PnL"))
@@ -103,12 +112,12 @@ def activity(version, counts, rejects):
 
 
 def stats(version, snapshot):
-    p=snapshot["momentum_v51_view" if version==v51cfg.VERSION else "structure_v3_view"]
-    series="V5.1" if version==v51cfg.VERSION else "V3 series"
+    p=snapshot["momentum_v52_view" if version==v51cfg.ACTIVE_VERSION else "momentum_v51_view" if version==v51cfg.VERSION else "structure_v3_view"]
+    series="V5.2" if version==v51cfg.ACTIVE_VERSION else "V5.1" if version==v51cfg.VERSION else "V3 series"
     report = (f"[{label(version)} | STATS] PAPER {series} | "
               f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
               f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")
-    if version==v51cfg.VERSION and snapshot.get("prior_strategy_view") is not None:
+    if version in v51cfg.MOMENTUM_VERSIONS and snapshot.get("prior_strategy_view") is not None:
         prior=snapshot["prior_strategy_view"]
         report+=(f" | Legacy/prior (incl. unattributed) Closed={prior['trades']} Net={prior['net_pnl']:+.2f} USDT"
                  f" | AllRoundTrips={snapshot['trades']} Net={snapshot['net_pnl']:+.2f} USDT")
@@ -122,7 +131,7 @@ def module_details(version, symbol, closed_at, q):
     global_block=q.get("reason") if q.get("regime") in ("SHOCK","WARMUP","WAIT_DATA") else None
     result=[]
     for raw,short in MODULE_SHORT.items():
-        if raw==v51cfg.MODULE:continue
+        if raw in v51cfg.RUNNER_MODULES:continue
         d=details.get(raw)
         tag=f"[{label(version)} | MODULE] {symbol_short(symbol)} {closed_at} {short}"
         if not d:
@@ -157,7 +166,7 @@ def module_summary(q):
             'FIB_TRENDLINE_PROFILE':('FibPct','TLgapATR','VPgapATR')}
     global_block=q.get('reason') if q.get('regime') in ('SHOCK','WARMUP','WAIT_DATA') else None
     for raw,short in MODULE_SHORT.items():
-        if raw==v51cfg.MODULE:continue
+        if raw in v51cfg.RUNNER_MODULES:continue
         d=details.get(raw) or {}; w=watches.get(raw); state=statuses.get(raw,'WAIT')
         if global_block: chunks.append(f'{short}=BLOCK:{global_block}'); continue
         if not d: chunks.append(f'{short}={state}'); continue

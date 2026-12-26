@@ -36,6 +36,32 @@ def v51_watch_payload(q,reason):
          values={k:q.get(k) for k in ('channel_high','channel_low','level')})],
          plan=dict(entry=entry,sl=sl,tp1=tp1,tp=None,net_rr=rr),version=v51cfg.VERSION)
 
+def v52_watch_payload(q,reason):
+    d=q.get("donchian") or {};f=q.get("fib") or {}
+    if reason=="HARD_VETO_WAIT_NEXT_BAR":
+        rows=[dict(module=m,side=side,missing=["OPPOSING_CANDIDATE"],values=vals)
+              for m,side,vals in ((v51cfg.MODULE,q.get("donchian_candidate"),d),(v51cfg.FIB_MODULE,q.get("fib_candidate"),f)) if side in ("long","short")]
+        return dict(status="CANDIDATE VETO WAIT",rows=rows,plan=None,version=v51cfg.ACTIVE_VERSION) if len(rows)==2 else None
+    if reason not in ("WAIT_SETUP","NET_RR","COST_R","ENTRY_GAP","SL_DISTANCE"):return None
+    p=v51_watch_payload(d,d.get("reason"))
+    if p:
+        p["version"]=v51cfg.ACTIVE_VERSION
+        return p
+    if f.get("retest") and f.get("reason") in ("WAIT_EMA10_RECLAIM","WAIT_ALIGNMENT") and f.get("regime") in ("LONG","SHORT"):
+        return dict(status="MODULE WATCH",rows=[dict(module=v51cfg.FIB_MODULE,side=f["regime"].lower(),missing=[f["reason"]],values=f)],plan=None,version=v51cfg.ACTIVE_VERSION)
+    return None
+
+def v52_caption(symbol,price,q,payload):
+    lines=[f"👀 SENTINEL V5.2 — PAPER {payload['status']}",f"{symbol_short(symbol)} | Price {_fmt(price)}"]
+    for r in payload["rows"]:
+        v=r.get("values") or {}
+        lines.append(f"{r['module']} {r['side'].upper()} | Wait: "+", ".join(r["missing"]))
+        if r["module"]==v51cfg.FIB_MODULE:lines.append(f"1H={v.get('regime')} | EMA10/50/200 {_fmt(v.get('ema10'))}/{_fmt(v.get('ema50'))}/{_fmt(v.get('ema200'))} | FIB {_fmt(v.get('fib_low'))}–{_fmt(v.get('fib_high'))}")
+    if payload.get("plan"):
+        p=payload["plan"];lines.append(f"Indicative entry {_fmt(p['entry'])} SL {_fmt(p['sl'])} TP1 {_fmt(p['tp1'])}")
+    lines.append("No order placed. Waiting for confirmation.")
+    return "\n".join(lines)[:1000]
+
 def _fmt(value,precision=".4g"):
     try:
         n=float(value)
@@ -87,11 +113,13 @@ def render_watch(candles,symbol,q,payload):
             for k in ('OBnear','OBfar','VWAP'): line(k,v.get(k),'#c084fc')
         elif r['module']==v51cfg.MODULE:
             for k in ('channel_high','channel_low','level'):line(k,v.get(k),'#38bdf8')
+        elif r['module']==v51cfg.FIB_MODULE:
+            for k in ('fib_low','fib_high','ema200'):line(k,v.get(k),'#c084fc')
         else:
             for k in ('TL','POC','VAH','VAL'): line(k,v.get(k),'#38bdf8')
     fd,path=tempfile.mkstemp(prefix='sentinel_watch_',suffix='.png');os.close(fd)
     try:
-        timeframe = "1H" if payload.get("version") == v51cfg.VERSION else "15M"
+        timeframe = "1H" if payload.get("version") == v51cfg.VERSION or (payload.get("version")==v51cfg.ACTIVE_VERSION and all(r["module"]==v51cfg.MODULE for r in payload["rows"])) else "15M"
         title = f"{symbol_short(symbol)} | {timeframe} CLOSED | {payload['status']}"
         kwargs=dict(type='candle',volume=True,style=mpf.make_mpf_style(base_mpf_style='nightclouds',rc={'font.family':'DejaVu Sans','figure.titleweight':'bold'}),figsize=(11,6),title=title,returnfig=True)
         if payload.get('version')==v51cfg.VERSION:
@@ -110,9 +138,9 @@ def render_watch(candles,symbol,q,payload):
 def notify_watch(bot,strategy,signal,price):
     if not getattr(bot.connector,'paper',False) or not bot.telegram or not getattr(bot.telegram,'_enabled',False): return
     version=getattr(strategy,'VERSION','')
-    if version not in ('STRUCTURE3.2',v51cfg.VERSION) or getattr(strategy,'_open_position',None): return
+    if version not in ('STRUCTURE3.2',*v51cfg.MOMENTUM_VERSIONS) or getattr(strategy,'_open_position',None): return
     q=(signal.metadata or {}).get('quant') or {}; reason=(signal.metadata or {}).get('hold_reason')
-    p=v51_watch_payload(q,reason) if version==v51cfg.VERSION else watch_payload(q,reason)
+    p=v52_watch_payload(q,reason) if version==v51cfg.ACTIVE_VERSION else v51_watch_payload(q,reason) if version==v51cfg.VERSION else watch_payload(q,reason)
     if not p: return
     bar=getattr(strategy,'quant_bar',None)
     if bar is None: return
@@ -122,8 +150,8 @@ def notify_watch(bot,strategy,signal,price):
     # once every 3 bars. A confirmed entry does not wait for a WATCH alert.
     if last and (bar==last[0] or (p['status'] in ('MODULE WATCH','SETUP WATCH') and bar-last[0]<3*900000) or (last[1]==sig and bar-last[0]<3*900000)): return
     strategy._sentinel_last_watch=(bar,sig)
-    text=v51_caption(strategy.symbol,price,q,p) if version==v51cfg.VERSION else caption(strategy.symbol,price,q,p)
-    try: chart=render_watch(getattr(strategy,'_latest_1h' if version==v51cfg.VERSION else '_latest_15m',[]),strategy.symbol,q,p)
+    text=v52_caption(strategy.symbol,price,q,p) if version==v51cfg.ACTIVE_VERSION else v51_caption(strategy.symbol,price,q,p) if version==v51cfg.VERSION else caption(strategy.symbol,price,q,p)
+    try: chart=render_watch(getattr(strategy,'_latest_1h' if version==v51cfg.VERSION or (version==v51cfg.ACTIVE_VERSION and all(r['module']==v51cfg.MODULE for r in p['rows'])) else '_latest_15m',[]),strategy.symbol,q,p)
     except Exception as exc:
         logger.warning('[%s | WATCH] chart fallback %s: %s',label(version),strategy.symbol,exc);chart=None
     if chart: bot.telegram.notify_photo(chart,text)

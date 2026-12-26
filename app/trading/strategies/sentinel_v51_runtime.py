@@ -44,10 +44,10 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
     def restore_quant_position(self,saved):
         super().restore_quant_position(saved)
         module=saved.get('module')
-        if module in (cfg.MODULE,cfg.LEGACY_FIXED_MODULE):
+        if module in (*cfg.RUNNER_MODULES,cfg.LEGACY_FIXED_MODULE):
             self.quant_module=module;self.quant_trim=float(saved.get('tp1_close_pct') or cfg.TP1_TRIM)
             self._legacy_peak_r=float(saved.get('v6_peak_r') or 0.)
-            self._legacy_version=None if module==cfg.MODULE else cfg.LEGACY_FIXED_VERSION
+            self._legacy_version=None if module in cfg.RUNNER_MODULES else cfg.LEGACY_FIXED_VERSION
         else:self._legacy_version=saved.get('quant_version')
         self._candidate=None;self._submitted=None
 
@@ -62,8 +62,8 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
             remaining=max(0,math.ceil((until-int(time.time()*1000))/60_000))
             utc=lambda ts:time.strftime("%Y-%m-%d %H:%M:%S UTC",time.gmtime(ts/1000))
             logging.getLogger("trading_bot").info(
-                "[SENTINEL V5.1 | POST-CLOSE] %s | Restored last close=%s | Cooldown=%dm | Eligible after=%s | Remaining=%dm",
-                self.symbol,utc(self._last_exit_ms),cfg.POST_CLOSE_COOLDOWN_MINUTES,utc(until),remaining)
+                "[SENTINEL V%s | POST-CLOSE] %s | Restored last close=%s | Cooldown=%dm | Eligible after=%s | Remaining=%dm",
+                self.VERSION.removeprefix("MOMENTUM"),self.symbol,utc(self._last_exit_ms),cfg.POST_CLOSE_COOLDOWN_MINUTES,utc(until),remaining)
 
     def record_closed_trade(self,*a,**kw):
         super().record_closed_trade(*a,**kw)
@@ -80,7 +80,7 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
                 self._candidate=c;self._consumed_bar=None
 
     async def analyze(self,candles,current_price,mtf_candles=None):
-        if self._open_position and self.quant_module not in (cfg.MODULE,cfg.LEGACY_FIXED_MODULE) and not self._pending_entry:
+        if self._open_position and self.quant_module not in (*cfg.RUNNER_MODULES,cfg.LEGACY_FIXED_MODULE) and not self._pending_entry:
             old=await super().analyze(candles,current_price,mtf_candles)
             if self._legacy_version and (old.metadata or {}).get('engine')=='SENTINEL_QUANT':
                 old.metadata=dict(old.metadata,version=self._legacy_version)
@@ -138,7 +138,7 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
         return self._legacy_peak_r
 
     def tick_open_position(self,current_price,position_key=None):
-        if self.quant_module not in (cfg.MODULE,cfg.LEGACY_FIXED_MODULE):return super().tick_open_position(current_price,position_key)
+        if self.quant_module not in (*cfg.RUNNER_MODULES,cfg.LEGACY_FIXED_MODULE):return super().tick_open_position(current_price,position_key)
         if not self._open_position or not self._initial_risk:return None
         s=1 if self._open_position=='long' else -1
         r=s*(current_price-self._entry_price)/self._initial_risk
@@ -154,17 +154,17 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
                 return PositionUpdate(action='close',close_pct=1.,reason='LEGACY QUANT_NO_FOLLOW_THROUGH_EXIT')
             return PositionUpdate(action='hold')
         if not self._tp1_done and age>=cfg.TIME_STOP_MS and r<.5:
-            return PositionUpdate(action='close',close_pct=1.,reason='V5.1 QUANT_NO_FOLLOW_THROUGH_EXIT')
+            return PositionUpdate(action='close',close_pct=1.,reason=self.VERSION.replace('MOMENTUM','V')+' QUANT_NO_FOLLOW_THROUGH_EXIT')
         if self._tp1_done and self.quant_stop is not None and self._trail:
             target=v5.ratchet(dict(stop=self.quant_stop,trimmed=True,side=self._open_position,sign=s),self._trail,RUNNER)
             if s*(target-self.quant_stop)>1e-10:
-                if s*(current_price-target)<=0:return PositionUpdate(action='close',close_pct=1.,reason='V5.1 CHANDELIER RUNNER EXIT')
+                if s*(current_price-target)<=0:return PositionUpdate(action='close',close_pct=1.,reason=self.VERSION.replace('MOMENTUM','V')+' CHANDELIER RUNNER EXIT')
                 self.quant_stop=target
-                return PositionUpdate(action='move_sl',new_sl=target,reason='V5.1 CHANDELIER 22/3 RUNNER')
+                return PositionUpdate(action='move_sl',new_sl=target,reason=self.VERSION.replace('MOMENTUM','V')+' CHANDELIER 22/3 RUNNER')
         return PositionUpdate(action='hold')
 
     def adaptive_position_update(self,position,*,paper,now_ms=None):
-        if self.quant_module not in (cfg.MODULE,cfg.LEGACY_FIXED_MODULE):
+        if self.quant_module not in (*cfg.RUNNER_MODULES,cfg.LEGACY_FIXED_MODULE):
             result=super().adaptive_position_update(position,paper=paper,now_ms=now_ms)
             if self._legacy_version and self.quant_health:self.quant_health['model']=self._legacy_version
             return result
@@ -180,7 +180,7 @@ class SentinelV51PaperStrategy(SentinelStructureStrategy):
         fit=30 if reg==position['side'].upper() else 15 if reg=='NEUTRAL' else 0
         progress=30 if r>=.5 else 20 if r>=0 else 10
         score=risk+fit+progress
-        self.quant_health=dict(model=cfg.VERSION,score=score,label='HEALTHY' if score>=75 else 'CAUTION' if score>=50 else 'WEAK' if score>=30 else 'CRITICAL',
+        self.quant_health=dict(model=self.VERSION,score=score,label='HEALTHY' if score>=75 else 'CAUTION' if score>=50 else 'WEAK' if score>=30 else 'CRITICAL',
             regime=reg,r=r,risk=risk,fit=fit,progress=progress,decision='RUNNER' if self._tp1_done else 'HOLD',bar_close=self._latest_15m[-1].timestamp+TF)
         return None
 

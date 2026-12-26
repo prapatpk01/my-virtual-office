@@ -155,4 +155,4 @@ class V3Tests(unittest.TestCase):
         base=dict(exchange="bitget",futures=True,hedge_mode=True,paper=False,symbols=["BTC/USDT:USDT"])
         with patch.object(router,"_BASE_BUILD_CONFIG",return_value=base):
             with self.assertRaisesRegex(RuntimeError,"PAPER-only"): router._build_config()
-        self.assertEqual(router._make_strategies(["BTC"],{})[0].VERSION,"MOMENTUM5.1")
+        self.assertEqual(router._make_strategies(["BTC"],{})[0].VERSION,"MOMENTUM5.2")

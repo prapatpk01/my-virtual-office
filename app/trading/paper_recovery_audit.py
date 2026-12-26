@@ -290,7 +290,7 @@ def repair_audited_paper_ledger(sig):
 
 def prepare_recovery(saved, strategy):
     """Recover a known Sentinel partial without re-trimming or widening its SL."""
-    if saved.get("module") in ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE", "EMA_STRUCTURE_PULLBACK", "DONCHIAN_MOMENTUM"):
+    if saved.get("module") in ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE", "EMA_STRUCTURE_PULLBACK", "DONCHIAN_MOMENTUM", "EMA_FIB_PULLBACK"):
         return False  # quant targets and trailing lock are already durable
     if not hasattr(strategy, "TP1_LOCK_R"):
         return False

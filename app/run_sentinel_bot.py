@@ -1,4 +1,4 @@
-"""Backward-compatible entrypoint: ONLY Momentum V5.1 PAPER."""
+"""Backward-compatible entrypoint: Momentum V5.2 Dual Engine PAPER."""
 import asyncio
 import run_strategy_router
 if __name__=='__main__':

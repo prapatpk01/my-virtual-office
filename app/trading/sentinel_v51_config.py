@@ -13,3 +13,10 @@ TIME_STOP_MS=48*3_600_000
 # Exit-only recognition of positions which may have been opened before upgrade.
 LEGACY_FIXED_MODULE="EMA_STRUCTURE_PULLBACK"
 LEGACY_FIXED_VERSION="STRUCTURE6.0"
+
+# V5.1 identifiers remain frozen for previous ledger records and rollback.
+ACTIVE_VERSION="MOMENTUM5.2"
+FIB_MODULE="EMA_FIB_PULLBACK"
+RUNNER_MODULES=(MODULE,FIB_MODULE)
+MOMENTUM_VERSIONS=(VERSION,ACTIVE_VERSION)
+FIB_COST_MAX=.20

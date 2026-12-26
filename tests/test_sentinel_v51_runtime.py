@@ -103,7 +103,7 @@ def test_router_guard():
     import run_strategy_router as router
     base=dict(exchange='bitget',futures=True,hedge_mode=True,paper=True,symbols=[SYM],max_positions=4,leverage=20)
     with patch.object(router,'_BASE_BUILD_CONFIG',return_value=dict(base)):
-        assert router._build_config()['sentinel_display_version']==cfg.VERSION
+        assert router._build_config()['sentinel_display_version']==cfg.ACTIVE_VERSION
     with patch.object(router,'_BASE_BUILD_CONFIG',return_value=dict(base,paper=False)):
         with pytest.raises(RuntimeError,match='PAPER-only'):router._build_config()
 def test_v51_cooldown_and_timeout():
