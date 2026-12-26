@@ -32,7 +32,7 @@ import ccxt
 from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
-from trading import aegis, aegis_v21, adaptive_v92 as v92
+from trading import aegis, aegis_v21, aegis_v22, adaptive_v92 as v92
 from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
@@ -1099,6 +1099,8 @@ async def main() -> None:
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
     aegis_mode = "paper_active"  # AEGIS alone never closes; Council majority reviews new PAPER positions.
     aegis_status = {}
+    emergency_states = {}
+    emergency_announced = {}
     aegis_shadow = {}
     aegis_shadow_cd = {}
     aegis_shadow_seen = {}
@@ -1111,7 +1113,7 @@ async def main() -> None:
     bls_snapshot=aegis.verified_bls_snapshot_v2()
     aegis_sources = {"BLS": "VERIFIED SNAPSHOT (through Dec 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Dec 2027; dates subject to change)", "NEWS": "NOT LOADED", "EIA": "NOT LOADED", "SEC": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
     aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "EIA": [], "SEC": [], "CUSTOM": []}
-    aegis_counts = {"critical": 0, "market_risk_scans": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0, "shadow_compared": 0, "shadow_veto_only": 0, "active_veto_only": 0, "wick_watch": 0, "shadow_review_diff": 0}
+    aegis_counts = {"critical": 0, "market_risk_scans": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0, "shadow_compared": 0, "shadow_veto_only": 0, "active_veto_only": 0, "wick_watch": 0, "shadow_review_diff": 0, "emergency_transitions": 0, "emergency_candidate_wait": 0, "emergency_review": 0, "emergency_reduce": 0, "emergency_exit": 0}
     aegis_alerts = {}
     try:
         raw_schedule = os.getenv("AEGIS_CALENDAR_JSON", "[]")
@@ -1563,11 +1565,12 @@ async def main() -> None:
                     if chunk:
                         queue.put_nowait({"kind": "text", "text": chunk})
                 elif command in {"/aegis", "/risk", "/guardian"}:
-                    lines = ["🛡 AEGIS V2.1 · DATA GUARDIAN | V2 ENTRY ACTIVE · ADAPTIVE SHADOW","Critical cooldown 15m · full-close whipsaw cooldown 30m · closed M5"]
+                    lines = ["🛡 AEGIS V2.2 · EMERGENCY COUNCIL | V2 HARD GATES","Critical cooldown 15m + two stable M5 · full-close cooldown 30m"]
                     lines += [f"{name}: {status}" for name,status in source_report().items()]
                     lines += [f"{symbol.split('/')[0]}: {value.status()} | shock cooldown {max(0,aegis_cooldowns.get(symbol,0)-time.time())/60:.1f}m | post-close {max(0,bots[symbol].symbol_pause_until-time.time())/60:.1f}m" + (" | STALE" if value.start and time.time()-value.start>=600 else "") for symbol,value in aegis_status.items()]
                     for symbol,value in aegis_shadow.items():
                         lines.append(f"{symbol.split('/')[0]} SHADOW: {value.shock.score}/100 | 24H={value.reason} | Wick Watch={'YES' if value.wick_watch else 'NO'}")
+                    lines += [f"{symbol.split('/')[0]} EMERGENCY: {state.mode} | {state.reason} | score={state.score}/100" for symbol,state in emergency_states.items()]
                     if not aegis_status: lines.append("Waiting for closed M5 data")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command == "/calendar":
@@ -1580,7 +1583,7 @@ async def main() -> None:
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command in {"/aegisstats", "/guardianstats"}:
                     rows = [r for r in _trade_analytics(report_trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]
-                    lines = ["🛡 AEGIS V2.1 STATS · session counters (since restart)","paper_block = actual eligible candidate vetoes, NOT market-risk scans; adaptive counts are SHADOW only"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
+                    lines = ["🛡 AEGIS V2.2 STATS · session counters (since restart)","paper_block = actual eligible candidate vetoes, NOT market-risk scans; V2.1 comparison counts are SHADOW only"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
                     if rows: lines.extend(_performance_report(rows,"AEGIS CLOSED POSITIONS · retained ledger"))
                     lines.append("No counterfactual SL avoidance or false-exit estimate inferred.")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)})
@@ -1770,7 +1773,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.1 Data Guardian · V2 active, Adaptive Shock SHADOW · critical 15m / post-close 30m · AEGIS separate\n/stats · /councilstats · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1879,6 +1882,25 @@ async def main() -> None:
                 except Exception as exc:logger.warning("[V9.3H-SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
             await asyncio.sleep(60)
     # Candidate opinions are shared. Shadow is advisory; the serial PAPER runner alone may execute.
+    def emergency_alert(symbol,state,opinions,checks,decision,side,has_position,guard=""):
+        old=emergency_announced.get(symbol,"NORMAL")
+        if old==state.mode:return
+        # Do not notify market-closed commodity symbols unless a position is open.
+        if not has_position and simple_asset(symbol) in {"XAU","XAG","CL","WTI","BRENT"} and not fx_open(datetime.now(timezone.utc)):return
+        emergency_announced[symbol]=state.mode
+        aegis_counts["emergency_transitions"]+=1
+        def vote_text(o):
+            confirmed=o.fresh and checks.get(o.side,{}).get(o.family,False)
+            if not state.elevated:return "NORMAL"
+            if not confirmed:return "WAIT"
+            if has_position and side in {"LONG","SHORT"}:return "HOLD" if o.side==side else "OPPOSE"
+            return "CONFIRMED"
+        detail=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}:{vote_text(o)}" for o in opinions)
+        label="RECOVERED" if state.mode=="NORMAL" else state.mode
+        logger.info("[AEGIS V2.2 | EMERGENCY] %s %s -> %s | %s %d/100 | %s | %s %s | guard=%s",symbol,old,label,state.reason,state.score,detail,decision.action if decision else "HOLD",decision.reason if decision else "NO_FRESH_REVIEW",guard)
+        if telegram_enabled:
+            action=f"{decision.action} {decision.support}/3 | opposing={decision.opposing} | independent={decision.independent} | {decision.reason}" if decision else "HOLD / WAIT — no fresh review"
+            queue.put_nowait({"kind":"text","text":f"🚨 AEGIS V2.2 {label} — {symbol.split('/')[0]} {side} (PAPER)\n{state.reason} · {state.score}/100 · {state.direction}\n"+detail.replace(" | ","\n")+f"\nCouncil: {action}\nGuard: {guard or 'native protection active'}\nCouncil decision is not a fill; AEGIS is not a voter. SL/TP remains active."})
     council_shadow=CouncilShadow()
     council_enabled=env_bool("COUNCIL_SHADOW_ENABLED",True)
     council_tasks={};council_seen={};council_alerted={}
@@ -2074,7 +2096,12 @@ async def main() -> None:
                             inds=council_shadow.indicators.get(symbol,{})
                             plans=council_shadow.plans.get(symbol,{})
                             if not bot.position_open:ops=bot.eligible_opinions(ops,plans,inds)
+                            emergency=aegis_v22.detect(all5,time.time(),preview=aegis_shadow.get(symbol))
+                            emergency_states[symbol]=emergency
+                            checks=aegis_v22.evidence(all5,int(base_close)) if emergency.elevated else {}
                             opinions=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}{'*' if o.candidate else '~' if not o.strong and o.side in ('LONG','SHORT') else ''}" for o in ops)
+                            if emergency.elevated:
+                                opinions+=" | Extra="+",".join(f"{o.version}:{'PASS' if o.fresh and checks.get(o.side,{}).get(o.family,False) else 'WAIT'}" for o in ops)
                             if bot.position_open:
                                 before=bot.position
                                 source="SIMPLE" if bot.is_simple else "SK" if bot.is_sk else "V8.4" if before.council_origin=="V8.4" else "V9.2"
@@ -2094,13 +2121,20 @@ async def main() -> None:
                                         if adaptive_adverse!=adverse:
                                             aegis_counts["shadow_review_diff"]+=1
                                             logger.info("[AEGIS V2.1 | HEALTH SHADOW] %s active_adverse=%s adaptive_confirmed=%s | NO ORDER CHANGE",symbol,adverse,adaptive_adverse)
-                                    review,ev=bot.apply_council_review(ops,int(base_close),live_price,adverse)
+                                    health_ops=aegis_v22.review_opinions(ops,emergency,checks)
+                                    if emergency.elevated:
+                                        adverse=bool(adverse and aegis_v21.confirmed_adverse(preview,bot.position,live_price)) if preview and checks else False
+                                        aegis_counts["emergency_review"]+=1
+                                    review,ev=bot.apply_council_review(health_ops,int(base_close),live_price,adverse)
+                                    if emergency.elevated and review and review.action in ("REDUCE","EXIT") and ev:
+                                        aegis_counts["emergency_"+review.action.lower()]+=1
                                 else:
                                     review=None;ev=None
+                                emergency_alert(symbol,emergency,ops,checks,review,before.direction,True)
                                 if review:
                                     p=before
                                     council_health[symbol]=dict(position_id=bot._position_id(p),mode="PAPER",action=review.action,support=review.support,oppose=review.opposing,independent=review.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=review.reason)
-                                    logger.info("[POSITION HEALTH | COUNCIL PAPER] %s %s | %s | %s support=%d oppose=%d independent=%d | AEGIS=%s | %s",symbol,p.direction,opinions,review.action,review.support,review.opposing,review.independent,shock.status(),review.reason)
+                                    logger.info("[POSITION HEALTH | COUNCIL PAPER] %s %s | %s | %s support=%d oppose=%d independent=%d | AEGIS=%s | Emergency=%s | %s",symbol,p.direction,opinions,review.action,review.support,review.opposing,review.independent,shock.status(),emergency.mode,review.reason)
                                     if ev:
                                         record_event(ev);notify_close_event(ev)
                                         record_position_health(symbol,p,live_price,ft,"EXIT" if ev.get("event")=="CLOSE" else "COUNCIL_REDUCE",ev)
@@ -2113,6 +2147,10 @@ async def main() -> None:
                                 cash,equity,used,why=portfolio_snapshot(symbol,vote.side,False,now_utc,fresh5)
                                 veto,reason=candidate_shield(symbol,"COUNCIL",vote.side,base_close,"ENTRY",shock,events,why,vote.action=="PASS" and not managed_event)
                                 if veto:vote=council_policy.entry(ops,aegis_block=True,require_independent=False)
+                                else:
+                                    vote=aegis_v22.entry(ops,emergency,checks)
+                                    if vote.reason.startswith("EMERGENCY_") and vote.action!="PASS" and why=="PASS" and quote_fresh and not managed_event and council_seen.get(symbol)!=base_close:
+                                        aegis_counts["emergency_candidate_wait"]+=1
                             else:cash,equity,used,why=portfolio_snapshot(symbol,None,False,now_utc,fresh5)
                             retry=any(not o.fresh for o in ops) or not quote_fresh
                             if not retry:council_seen[symbol]=base_close
@@ -2127,7 +2165,8 @@ async def main() -> None:
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
                             if not quote_fresh:why="STALE_QUOTE"
                             elif plan and vote.action=="PASS" and not event and why=="PASS":why="LOCAL_RISK_OR_REARM"
-                            logger.info("[COUNCIL PAPER | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | guard=%s | %s",symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),why,"OPEN" if event else "NO ENTRY")
+                            emergency_alert(symbol,emergency,ops,checks,vote,vote.side,bool(bot.position_open),why)
+                            logger.info("[COUNCIL PAPER | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | Emergency=%s | guard=%s | %s",symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),emergency.mode,why,"OPEN" if event else "NO ENTRY")
                             if telegram_enabled and any(o.candidate for o in ops) and not event:
                                 key=(symbol,vote.side,vote.action,vote.reason);ts=time.time()
                                 if ts-council_alerted.get(key,0)>=1800:
