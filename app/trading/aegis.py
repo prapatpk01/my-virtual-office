@@ -60,7 +60,7 @@ class Shock:
     def status(self):
         return f"{self.score}/100 {self.direction} | range {self.range_ratio:.1f}x | vol {self.volume_ratio:.1f}x | displacement {self.displacement_ratio:.1f}x | break={int(self.structure_break)} | {self.reason}"
 
-def inspect_m5(closed, now):
+def inspect_m5(closed, now, *, baseline_floor=0.0):
     """Use 24 prior closed M5 bars, excluding the candidate. No future or 1M data."""
     try:
         rows = [candle(c) for c in closed[-25:]]
@@ -78,6 +78,7 @@ def inspect_m5(closed, now):
         vol = median(r[5] for r in base)
         if tr <= 0:
             return Shock(reason="FLAT_BASELINE")
+        tr = max(tr, baseline_floor)
         prev = base[-1][4]
         change = c-prev
         direction = "LONG" if change > 0 else "SHORT" if change < 0 else "NONE"
@@ -159,7 +160,9 @@ def parse_bls_ics(raw):
             utc = value.endswith("Z")
             dt = datetime.strptime(value.rstrip("Z"),"%Y%m%dT%H%M%S")
             tzid = re.search(r"TZID=([^;:]+)",start[1])
-            tz = timezone.utc if utc else ZoneInfo(tzid[1].strip('"') if tzid else "America/New_York")
+            zone = tzid[1].strip('"') if tzid else "America/New_York"
+            zone = {"US-Eastern": "America/New_York"}.get(zone, zone)
+            tz = timezone.utc if utc else ZoneInfo(zone)
             result.append(Event(name[:160],dt.replace(tzinfo=tz).timestamp()))
         except (ValueError, KeyError):
             continue
@@ -167,26 +170,50 @@ def parse_bls_ics(raw):
         raise ValueError("no recognized timed BLS events")
     return result
 
-def parse_news(raw, now):
+def _local_tag(tag):
+    return tag.rsplit("}", 1)[-1].lower()
+
+def _feed_entries(raw):
+    """Recognize RSS 2, RDF/RSS 1, and namespaced Atom; reject malformed feeds."""
     root = ET.fromstring(raw)
-    if root.tag.lower().split("}")[-1] not in {"rss","rdf","feed"}:raise ValueError("not RSS")
-    output = []
-    for item in root.findall(".//item"):
-        name = (item.findtext("title") or "").strip()
-        stamp = item.findtext("pubDate")
-        if not stamp or not name or not re.search(r"FOMC|monetary policy|interest rate|emergency|rate decision|rate cut|rate hike|OPEC|oil supply|crude oil|ETF approval|exchange hack|liquidation|sanction|ceasefire",name,re.I):
+    kind = _local_tag(root.tag)
+    if kind not in {"rss", "rdf", "feed"}:
+        raise ValueError("not a supported feed")
+    if kind == "rss" and not any(_local_tag(e.tag) == "channel" for e in root):
+        raise ValueError("RSS channel missing")
+    items = [e for e in root.iter() if _local_tag(e.tag) in {"item", "entry"}]
+    usable = []
+    for item in items:
+        fields = {_local_tag(e.tag): (e.text or "").strip() for e in item}
+        title = fields.get("title", "")
+        stamp = fields.get("pubdate") or fields.get("published") or fields.get("date") or fields.get("updated")
+        if not title or not stamp:
             continue
         try:
-            dt = parsedate_to_datetime(stamp)
-            if dt.tzinfo is None:
+            try:
+                dt = parsedate_to_datetime(stamp)
+            except (ValueError, TypeError, OverflowError):
+                dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if dt is None or dt.tzinfo is None:
                 continue
             at = dt.timestamp()
+            if math.isfinite(at):
+                usable.append((title, at))
         except (ValueError, TypeError, OverflowError):
+            continue
+    if items and not usable:
+        raise ValueError("feed entries have no usable timestamp/title")
+    return usable
+
+def parse_news(raw, now):
+    output = []
+    for name, at in _feed_entries(raw):
+        if not re.search(r"FOMC|monetary policy|interest rate|emergency|rate decision|rate cut|rate hike|OPEC|oil supply|crude oil|ETF approval|exchange hack|liquidation|sanction|ceasefire",name,re.I):
             continue
         if 0 <= now-at <= 1800:
             scope = "OIL" if re.search(r"OPEC|oil supply|crude oil",name,re.I) else "CRYPTO" if re.search(r"ETF approval|exchange hack|liquidation",name,re.I) else "ALL"
             output.append(Event(name[:160],at,scope,"NEWS"))
-    return output
+    return list(dict.fromkeys(output))
 
 def get_text(url):
     if not url.startswith("https://"):
@@ -211,9 +238,9 @@ def effective_mode(requested, paper):
         mode = "shadow"
     return "shadow" if not paper and mode == "paper_active" else mode
 
-# Official schedule snapshot verified 2026-12-22; expires 2027-03-31.
+# Macro snapshot checked 2026-12-26; 2027 dates are tentative, check official updates.
 # BLS: https://www.bls.gov/schedule/news_release/{cpi,empSit,ppi}.htm
-# Fed: https://www.federalreserve.gov/newsevents/pressreleases/monetary20250905a.htm
+# Fed: https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm
 # BEA: https://www.bea.gov/news/schedule/next-year
 # EIA: https://www.eia.gov/petroleum/supply/weekly/schedule.php
 def official_snapshot():
@@ -229,13 +256,13 @@ def official_snapshot():
     }.items():
         bls.extend(event(title,day,8,30) for day in days)
     other = []
-    for day in ("2027-01-27","2027-03-17"):
+    for day in ("2027-01-27","2027-03-17","2027-04-28","2027-06-09","2027-07-28","2027-09-15","2027-11-17"):
         other.extend([event("FOMC decision (scheduled)",day,14,0),event("Fed press conference (scheduled)",day,14,30)])
-    for day in ("2027-01-28","2027-02-25","2027-03-31"):
+    for day in ("2027-01-28","2027-02-25","2027-03-31","2027-04-29","2027-05-27","2027-06-25","2027-07-29","2027-08-25","2027-09-30","2027-10-28","2027-11-24","2027-12-22"):
         other.append(event("PCE / GDP",day,8,30))
     day = date(2026,12,23)
-    exceptions = {date(2027,1,20):date(2027,1,21),date(2027,2,17):date(2027,2,18)}
-    while day <= date(2027,3,31):
+    exceptions = {date(2027,1,20):date(2027,1,21),date(2027,2,17):date(2027,2,18),date(2027,6,2):date(2027,6,3),date(2027,7,7):date(2027,7,8),date(2027,9,8):date(2027,9,9),date(2027,10,13):date(2027,10,14)}
+    while day <= date(2027,12,31):
         if day in exceptions:
             other.append(event("EIA crude oil inventories",exceptions[day].isoformat(),12,0,"OIL"))
         else:
@@ -247,7 +274,7 @@ def official_snapshot():
 SHOCK_COOLDOWN_SECONDS = 15*60
 WHIPSAW_COOLDOWN_SECONDS = 30*60
 EIA_NEWS_URL = "https://www.eia.gov/rss/press_rss.xml"
-SEC_NEWS_URL = "https://www.sec.gov/rss/news/press.xml"
+SEC_NEWS_URL = "https://www.sec.gov/news/pressreleases.rss"
 BLS_HTML_SOURCES = (
     ("CPI", "https://www.bls.gov/schedule/news_release/cpi.htm"),
     ("NFP / Employment Situation", "https://www.bls.gov/schedule/news_release/empsit.htm"),
@@ -317,8 +344,9 @@ def calendar_has_coverage(events,now):
     return all(any(re.search(pattern,t) for t in upcoming) for pattern in
         (r"consumer price index|\bcpi\b",r"employment situation|\bnfp\b",r"producer price index|\bppi\b"))
 
-def load_bls_calendar(ics_url,now,fetch=get_text):
+def load_bls_calendar(ics_url,now,fetch=None):
     """Prefer official ICS; use verified release tables if unavailable or incomplete."""
+    fetch=fetch or get_text
     try:
         events=parse_bls_ics(fetch(ics_url))
         if not calendar_has_coverage(events,now):raise ValueError("incomplete BLS ICS")
@@ -332,12 +360,8 @@ def load_bls_calendar(ics_url,now,fetch=get_text):
 
 def parse_scoped_news(raw,now,source):
     """Official source-specific news; only fresh relevant headlines qualify."""
-    root=ET.fromstring(raw)
-    if root.tag.lower().split("}")[-1] not in {"rss","rdf","feed"}:raise ValueError("not RSS")
     out=[]
-    for item in root.findall(".//item"):
-        name=(item.findtext("title") or "").strip();stamp=item.findtext("pubDate")
-        if not name or not stamp:continue
+    for name,at in _feed_entries(raw):
         if source=="EIA":
             if not re.search(r"crude oil|petroleum inventor|oil supply|\bOPEC\b|oil production",name,re.I):continue
             scope="OIL"
@@ -345,13 +369,8 @@ def parse_scoped_news(raw,now,source):
             if not re.search(r"bitcoin|crypto|digital asset|ether\b",name,re.I) or not re.search(r"approv|halt|enforcement|fraud|exchange|custod|rule",name,re.I):continue
             scope="CRYPTO"
         else:continue
-        try:
-            dt=parsedate_to_datetime(stamp)
-            if dt.tzinfo is None:continue
-            at=dt.timestamp()
-        except (ValueError,TypeError,OverflowError):continue
         if 0<=now-at<=1800:out.append(Event(name[:160],at,scope,"NEWS"))
-    return out
+    return list(dict.fromkeys(out))
 
 def verified_bls_snapshot_v2():
     """Official scheduled release dates checked Dec 25 2026. Fallback only.

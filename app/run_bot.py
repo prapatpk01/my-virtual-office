@@ -32,7 +32,7 @@ import ccxt
 from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
-from trading import aegis, adaptive_v92 as v92
+from trading import aegis, aegis_v21, adaptive_v92 as v92
 from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
@@ -1099,14 +1099,19 @@ async def main() -> None:
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
     aegis_mode = "paper_active"  # AEGIS alone never closes; Council majority reviews new PAPER positions.
     aegis_status = {}
+    aegis_shadow = {}
+    aegis_shadow_cd = {}
+    aegis_shadow_seen = {}
+    aegis_shadow_quality = {}
+    aegis_shadow_candidate_seen = {}
     aegis_cooldowns={}
     aegis_seen={}
     aegis_market_seen={}
     _, macro_snapshot = aegis.official_snapshot()
     bls_snapshot=aegis.verified_bls_snapshot_v2()
-    aegis_sources = {"BLS": "VERIFIED SNAPSHOT (through Dec 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Mar 2027)", "NEWS": "NOT LOADED", "EIA": "NOT LOADED", "SEC": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
+    aegis_sources = {"BLS": "VERIFIED SNAPSHOT (through Dec 2027)", "MACRO": "SCHEDULE SNAPSHOT (through Dec 2027; dates subject to change)", "NEWS": "NOT LOADED", "EIA": "NOT LOADED", "SEC": "NOT LOADED", "CUSTOM": "NOT CONFIGURED"}
     aegis_events = {"BLS": bls_snapshot, "MACRO": macro_snapshot, "NEWS": [], "EIA": [], "SEC": [], "CUSTOM": []}
-    aegis_counts = {"critical": 0, "market_risk_scans": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0}
+    aegis_counts = {"critical": 0, "market_risk_scans": 0, "would_exit": 0, "paper_exit": 0, "would_block": 0, "paper_block": 0, "shadow_compared": 0, "shadow_veto_only": 0, "active_veto_only": 0, "wick_watch": 0, "shadow_review_diff": 0}
     aegis_alerts = {}
     try:
         raw_schedule = os.getenv("AEGIS_CALENDAR_JSON", "[]")
@@ -1116,57 +1121,65 @@ async def main() -> None:
     except Exception as exc:
         aegis_sources["CUSTOM"] = f"INVALID ({type(exc).__name__})"
 
-    async def aegis_feed_worker():
-        # Public official sources only. Retry failures with bounded exponential backoff;
-        # retain last known calendar on failure and only log status changes.
-        cache_path=os.path.join(market_data_dir,"aegis_bls_cache_v2.json")
-        cached=load_json(cache_path,[])
-        try:
-            restored=[aegis.Event(**v) for v in cached]
-            if aegis.calendar_has_coverage(restored,time.time()):
-                aegis_events["BLS"]=restored;aegis_sources["BLS"]="PERSISTED VERIFIED CALENDAR"
-        except (TypeError,ValueError):pass
-        next_poll={};failures={};reported={}
-        while True:
-            now=time.time()
-            feeds=[
-                ("NEWS",os.getenv("AEGIS_NEWS_RSS_URL",aegis.FED_NEWS_URL),300),
-                ("EIA",os.getenv("AEGIS_EIA_RSS_URL",aegis.EIA_NEWS_URL),300),
-                ("SEC",os.getenv("AEGIS_SEC_RSS_URL",aegis.SEC_NEWS_URL),300),
-                ("BLS",os.getenv("AEGIS_BLS_ICS_URL",aegis.CALENDAR_URL),21600),
-            ]
-            for name,url,interval_seconds in feeds:
-                if now<next_poll.get(name,0):continue
-                if not url:
-                    aegis_sources[name]="DISABLED";aegis_events[name]=[];next_poll[name]=now+21600
-                    continue
-                try:
-                    if name=="BLS":
-                        events,method=await asyncio.to_thread(aegis.load_bls_calendar,url,now)
-                        save_json(cache_path,[dict(title=e.title,at=e.at,scope=e.scope,kind=e.kind) for e in events])
-                        status=f"READY {method} ({len(events)} loaded)"
-                    else:
-                        raw=await asyncio.to_thread(aegis.get_text,url)
-                        events=aegis.parse_news(raw,time.time()) if name=="NEWS" else aegis.parse_scoped_news(raw,time.time(),name)
-                        status=f"READY ({len(events)} relevant loaded)"
-                    aegis_events[name]=events;failures[name]=0;next_poll[name]=time.time()+interval_seconds
-                    if reported.get(name)!=status:logger.info("[AEGIS V2 | SOURCE] %s %s",name,status);reported[name]=status
-                except Exception as exc:
-                    failures[name]=failures.get(name,0)+1
-                    wait=min(21600,(1800 if name=="BLS" else 900)*2**min(failures[name]-1,5))
-                    next_poll[name]=time.time()+wait
-                    detail=f"HTTP {exc.code}" if isinstance(exc,urllib.error.HTTPError) else type(exc).__name__
-                    status=f"DEGRADED ({detail}); cached={len(aegis_events[name])}; retry={wait//60}m"
-                    if reported.get(name)!=status:logger.warning("[AEGIS V2 | SOURCE] %s %s",name,status);reported[name]=status
-                aegis_sources[name]=status
-            if aegis_sources["BLS"]!="DISABLED" and not aegis.calendar_has_coverage(aegis_events["BLS"],now):
-                aegis_sources["BLS"]="DEGRADED — upcoming calendar incomplete"
-            await asyncio.sleep(60)
+    # Independent workers, each with its own source state and retry schedule.
+    feed_states = {
+        name: aegis_v21.FeedState(name, url, interval_seconds,
+            list(aegis_events[name]), "VERIFIED SNAPSHOT" if name=="BLS" else "NONE")
+        for name,url,interval_seconds in (
+            ("NEWS",os.getenv("AEGIS_NEWS_RSS_URL",aegis.FED_NEWS_URL),300),
+            ("EIA",os.getenv("AEGIS_EIA_RSS_URL",aegis.EIA_NEWS_URL),300),
+            ("SEC",os.getenv("AEGIS_SEC_RSS_URL",aegis.SEC_NEWS_URL),300),
+            ("BLS",os.getenv("AEGIS_BLS_ICS_URL",aegis.CALENDAR_URL),21600),
+        )
+    }
+    reported_feeds={}
+    def source_report():
+        now=time.time()
+        if not any(e.at>=now-1800 for e in aegis_events["MACRO"]):
+            aegis_sources["MACRO"]="SNAPSHOT EXPIRED; update required"
+        return {name:feed_states[name].status(now) if name in feed_states else status for name,status in aegis_sources.items()}
+
+    def feed_updated(state,ok):
+        # Track data receipt separately from whether any headline qualifies.
+        aegis_events[state.name]=list(state.events)
+        now=time.time()
+        if ok and state.name=="BLS":
+            try:
+                save_json(os.path.join(market_data_dir,"aegis_bls_cache_v21.json"),
+                    dict(last_success=state.last_success,method=state.method,
+                         events=[dict(title=e.title,at=e.at,scope=e.scope,kind=e.kind) for e in state.events]))
+            except Exception as exc:
+                logger.warning("[AEGIS V2.1 | CACHE] save failed (%s); in-memory calendar retained",type(exc).__name__)
+        # Suppress repeated READY lines but retain first failure/recovery and backoff transitions.
+        key=(state.error,state.provenance,state.method,state.active_count(now),state.failures)
+        if reported_feeds.get(state.name)!=key:
+            log=logger.warning if state.error else logger.info
+            log("[AEGIS V2.1 | SOURCE] %s %s",state.name,state.status(now))
+            reported_feeds[state.name]=key
 
     def all_aegis_events():
-        if not any(e.at >= time.time()-1800 for e in aegis_events["MACRO"]):
-            aegis_sources["MACRO"] = "SNAPSHOT EXPIRED; update required"
-        return [event for values in aegis_events.values() for event in values]
+        return list(dict.fromkeys(event for values in aegis_events.values() for event in values))
+
+    async def aegis_feed_worker():
+        if feed_states["BLS"].url:
+            cache_path=os.path.join(market_data_dir,"aegis_bls_cache_v21.json")
+            cached=load_json(cache_path,{})
+            if not cached:
+                cached={"events":load_json(os.path.join(market_data_dir,"aegis_bls_cache_v2.json"),[])}
+            try:
+                restored=[aegis.Event(**v) for v in cached.get("events",[])]
+                last=float(cached.get("last_success",0))
+                if aegis.calendar_has_coverage(restored,time.time()) and 0<=last<=time.time():
+                    st=feed_states["BLS"];st.events=restored;st.provenance="PERSISTED CALENDAR"
+                    st.last_success=last;st.error="NOT REFRESHED";st.method=str(cached.get("method",""))
+                    aegis_events["BLS"]=restored
+            except (TypeError,ValueError,AttributeError):pass
+        tasks=[asyncio.create_task(aegis_v21.feed_worker(state,feed_updated)) for state in feed_states.values()]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
 
     symbols = [s.strip() for s in os.getenv(
         "SYMBOLS", "XAU/USDT:USDT,SOL/USDT:USDT,XAG/USDT:USDT,XRP/USDT:USDT,HYPE/USDT:USDT,BTC/USDT:USDT"
@@ -1550,14 +1563,16 @@ async def main() -> None:
                     if chunk:
                         queue.put_nowait({"kind": "text", "text": chunk})
                 elif command in {"/aegis", "/risk", "/guardian"}:
-                    lines = ["🛡 AEGIS V2 · DIRECTIONAL SHIELD | ENTRY ACTIVE · EXIT SHADOW","Critical cooldown 15m · full-close whipsaw cooldown 30m · closed M5"]
-                    lines += [f"{name}: {status}" for name,status in aegis_sources.items()]
+                    lines = ["🛡 AEGIS V2.1 · DATA GUARDIAN | V2 ENTRY ACTIVE · ADAPTIVE SHADOW","Critical cooldown 15m · full-close whipsaw cooldown 30m · closed M5"]
+                    lines += [f"{name}: {status}" for name,status in source_report().items()]
                     lines += [f"{symbol.split('/')[0]}: {value.status()} | shock cooldown {max(0,aegis_cooldowns.get(symbol,0)-time.time())/60:.1f}m | post-close {max(0,bots[symbol].symbol_pause_until-time.time())/60:.1f}m" + (" | STALE" if value.start and time.time()-value.start>=600 else "") for symbol,value in aegis_status.items()]
+                    for symbol,value in aegis_shadow.items():
+                        lines.append(f"{symbol.split('/')[0]} SHADOW: {value.shock.score}/100 | 24H={value.reason} | Wick Watch={'YES' if value.wick_watch else 'NO'}")
                     if not aegis_status: lines.append("Waiting for closed M5 data")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command == "/calendar":
                     now = time.time()
-                    lines = ["📅 AEGIS CALENDAR · UTC"] + [f"{k}: {v}" for k,v in aegis_sources.items()]
+                    lines = ["📅 AEGIS CALENDAR · UTC"] + [f"{k}: {v}" for k,v in source_report().items()]
                     for event in sorted(all_aegis_events(), key=lambda e:e.at):
                         if now-1800 <= event.at <= now+14*86400 and len(lines)<25:
                             lines.append(f"{datetime.fromtimestamp(event.at,timezone.utc):%m-%d %H:%M} | {event.scope} | {event.title}")
@@ -1565,7 +1580,7 @@ async def main() -> None:
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)[:3900]})
                 elif command in {"/aegisstats", "/guardianstats"}:
                     rows = [r for r in _trade_analytics(report_trades) if str(r["close"].get("reason","")).startswith("AEGIS_")]
-                    lines = ["🛡 AEGIS V2 STATS · session counters (since restart)","paper_block = eligible candidate vetoes, NOT market-risk scans; exit candidates are shadow only"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
+                    lines = ["🛡 AEGIS V2.1 STATS · session counters (since restart)","paper_block = actual eligible candidate vetoes, NOT market-risk scans; adaptive counts are SHADOW only"] + [f"{k}: {v}" for k,v in aegis_counts.items()]
                     if rows: lines.extend(_performance_report(rows,"AEGIS CLOSED POSITIONS · retained ledger"))
                     lines.append("No counterfactual SL avoidance or false-exit estimate inferred.")
                     queue.put_nowait({"kind":"text","text":"\n".join(lines)})
@@ -1755,7 +1770,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · AEGIS separate; Council votes in Positions Health\n/stats · /councilstats · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.1 Data Guardian · V2 active, Adaptive Shock SHADOW · critical 15m / post-close 30m · AEGIS separate\n/stats · /councilstats · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1827,7 +1842,19 @@ async def main() -> None:
         if shock.fresh and not 0<=now-(shock.start+aegis.BAR)<aegis.BAR:
             from dataclasses import replace
             shock=replace(shock,fresh=False,reason="STALE_M5_AT_DECISION")
+        # Re-read calendars and headlines at actual candidate decision time, not before awaits.
+        events=aegis.active_events(all_aegis_events(),symbol,now)
         decision=aegis.directional_shield(shock,events,side,now,aegis_cooldowns.get(symbol,0))
+        preview=aegis_shadow.get(symbol)
+        if eligible and side in {"LONG","SHORT"} and base_why=="PASS" and preview and preview.available and 0<=now-(preview.shock.start+aegis.BAR)<aegis.BAR:
+            key=(symbol,engine,stage); signature=(int(bar),side)
+            if aegis_shadow_candidate_seen.get(key)!=signature:
+                aegis_shadow_candidate_seen[key]=signature
+                candidate=aegis_v21.adaptive_shield(preview,events,side,now,aegis_shadow_cd.get(symbol,0))
+                aegis_counts["shadow_compared"]+=1
+                if candidate.blocked!=decision.blocked:
+                    aegis_counts["shadow_veto_only" if candidate.blocked else "active_veto_only"]+=1
+                    logger.info("[AEGIS V2.1 | SHADOW VOTE] %s %s %s active=%s shadow=%s wick=%s | NO ORDER CHANGE",symbol,engine,side,decision.reason,candidate.reason,preview.wick_watch)
         if eligible and side in {"LONG","SHORT"} and decision.blocked and base_why=="PASS":
             key=(symbol,engine,stage)
             signature=(int(bar),side)
@@ -2000,6 +2027,18 @@ async def main() -> None:
                     aegis_now=time.time()
                     shock=aegis.inspect_m5(closed_5m,aegis_now)
                     aegis_status[symbol]=shock
+                    if aegis_shadow_seen.get(symbol)!=bar_ts:
+                        aegis_shadow_seen[symbol]=bar_ts
+                        preview=aegis_v21.inspect_adaptive(all5,aegis_now)
+                        aegis_shadow[symbol]=preview
+                        aegis_shadow_cd[symbol]=aegis_v21.adaptive_cooldown(all5,aegis_now)
+                        if preview.wick_watch:
+                            aegis_counts["wick_watch"]+=1
+                        if preview.wick_watch or preview.available and (shock.score>=80)!=(preview.shock.score>=80):
+                            logger.info("[AEGIS V2.1 | ADAPTIVE SHADOW] %s | V2=%d V2.1=%d | 2H TR=%.7g 24H TR=%.7g floor=%.7g | Wick=%s | NO ORDER CHANGE",symbol,shock.score,preview.shock.score,preview.short_tr,preview.day_tr,preview.floor_tr,preview.wick_watch)
+                        if aegis_shadow_quality.get(symbol)!=preview.reason:
+                            aegis_shadow_quality[symbol]=preview.reason
+                            logger.info("[AEGIS V2.1 | SHADOW DATA] %s %s | closed M5=%d | V2 remains active",symbol,preview.reason,len(all5))
                     events=aegis.active_events(all_aegis_events(),symbol,aegis_now)
                     cooldown=aegis.shock_cooldown(closed_5m,aegis_now)
                     aegis_cooldowns[symbol]=max(cooldown,aegis_cooldowns.get(symbol,0))
@@ -2049,6 +2088,12 @@ async def main() -> None:
                                 if not bot.position_open:continue
                                 if council_active and quote_fresh and not managed_event and not event:
                                     adverse=shock.fresh and shock.critical and shock.direction in ("LONG","SHORT") and shock.direction!=bot.position.direction and shock.start>=bot.position.opened_at
+                                    preview=aegis_shadow.get(symbol)
+                                    if preview and preview.available:
+                                        adaptive_adverse=aegis_v21.confirmed_adverse(preview,bot.position,live_price)
+                                        if adaptive_adverse!=adverse:
+                                            aegis_counts["shadow_review_diff"]+=1
+                                            logger.info("[AEGIS V2.1 | HEALTH SHADOW] %s active_adverse=%s adaptive_confirmed=%s | NO ORDER CHANGE",symbol,adverse,adaptive_adverse)
                                     review,ev=bot.apply_council_review(ops,int(base_close),live_price,adverse)
                                 else:
                                     review=None;ev=None
