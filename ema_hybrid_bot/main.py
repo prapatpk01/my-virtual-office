@@ -227,6 +227,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                     await self.tg.send_text("😴 *Commodity Entry Session — PAUSED*\nNew XAU / XAG / CL entries paused; Crypto and open positions managed 24/7.\n" + f"Resume: `{next_open}`.")
             if not session.entries_allowed:
                 self._view[symbol] = f"COMMODITY SESSION CLOSED | resume {format_next_open(session)}"
+                self._scan_note(symbol, self._view[symbol])
                 return
         return await self._scan_primary(symbol, st)
 
@@ -403,30 +404,45 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def _primary_data(self, symbol):
         return await pr.frames(self, symbol)
 
+    def _scan_note(self, symbol, note):
+        """At most one matching pre-scan gate message per closed M15 interval."""
+        seen = getattr(self, "_scan_note_seen", {})
+        marker = (int(time.time()) // 900, note)
+        if seen.get(symbol) != marker:
+            _LOG.info("[%s] [TH PRIMARY | GATE] %s", symbol, note)
+            seen[symbol] = marker
+            self._scan_note_seen = seen
+
     async def _scan_primary(self, symbol, st):
         if not self.cfg.paper or not self.client.paper:
             raise RuntimeError("TH primary requires PAPER")
         if pr.root(symbol) not in {"BTC", "SOL", "CL"}:
             self._view[symbol] = "TH V2.2: SYMBOL_DISABLED (XAU no validated setup)"
+            self._scan_note(symbol,self._view[symbol])
             return
         if st.get("pos") or st.get("pending") or self._active_slot_count() >= self.cfg.max_positions:
+            self._scan_note(symbol,"POSITION_OPEN" if st.get("pos") else "PENDING" if st.get("pending") else f"MAX_POSITIONS={self.cfg.max_positions}")
             return
         if any(self.client._paper_positions.get(f"{symbol}||{leg}") for leg in ("long","short")):
             _LOG.warning("[%s] untracked PAPER exposure; entry blocked",symbol)
             return
-        if self._symbol_cooldown_remaining(symbol)>0:
+        remaining=self._symbol_cooldown_remaining(symbol)
+        if remaining>0:
             self._view[symbol]="COOLDOWN"
+            self._scan_note(symbol,"COOLDOWN | re-entry blocked")
             return
         as_of=int(time.time())//900*900
         if st.get("primary_scan_ts",0)>=as_of:return
         data=await self._primary_data(symbol)
         ticker=await self.client.fetch_ticker(symbol)
         q=pr.quote(ticker)
-        if not q:return
+        if not q:
+            self._scan_note(symbol,"INVALID_QUOTE | waiting for valid bid/ask/last")
+            return
         result=pr.evaluate(self,symbol,data,ticker,as_of,st,False)
         if any(v.enabled and not v.ready for v in result.votes):
             self._view[symbol]="TH PRIMARY | STALE_OR_WARMUP"
-            _LOG.info("[%s] [TH PRIMARY] data not ready: native=%s hunter=%s frames=%s",symbol,result.votes[0].ready,result.votes[1].ready,[len(f) for f in data[:4]])
+            self._scan_note(symbol,f"STALE_OR_WARMUP | native_ready={result.votes[0].ready} hunter_ready={result.votes[1].ready} | frames={ [len(f) for f in data[:4]] }")
             return
         st["primary_scan_ts"]=as_of
         self._save_state()
@@ -434,30 +450,44 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         nv=result.votes[0]
         reason=(result.hunter_status or {}).get("reason","WAIT")
         self._view[symbol]=f"TH PRIMARY | {d.action}:{d.reason} | TH={reason} | EMA bias={nv.bias} strong={nv.strong}"
-        _LOG.info("[%s] [TH PRIMARY] %s",symbol,self._view[symbol])
+        try:
+            for line in pr.scan_details(result,data,q,as_of):
+                _LOG.info("[%s] [TH PRIMARY | SCAN] %s",symbol,line)
+        except Exception:
+            _LOG.exception("[%s] scan diagnostics unavailable; decision unchanged",symbol)
+        _LOG.info("[%s] [TH PRIMARY | DECISION] %s | Selected=%s | Side=%s | Slots=%s/%s",symbol,self._view[symbol],d.selected or "NONE",{1:"LONG",-1:"SHORT",0:"NEUTRAL"}.get(d.side,"N/A"),self._active_slot_count(),self.cfg.max_positions)
         self._decision_history.record(symbol,str(as_of),dict(arbitration=d.reason,selected=d.selected,trigger="TH_PULLBACK",direction=(hs.side if hs else "FLAT"),score=((hs.diagnostics or {}).get("quality_score") if hs else None)))
         if d.action!="ENTER" or d.selected!="TH_V22" or hs is None or hs.action!="ENTER":return
         side=hs.side.lower();entry=q[0];levels=hs.levels
-        if levels is None:return
+        if levels is None:
+            _LOG.info("[%s] [TH PRIMARY | EXEC] BLOCK missing levels",symbol)
+            return
         risk=abs(levels.entry_reference-levels.stop)
         sl,tp1,tp=pr.plan(entry,risk,side)
         margin=float(self.cfg.margin_per_position_usd)
         notional=margin*float(self.cfg.leverage)
         amount=await entry_size(self,symbol,notional/entry,entry)
-        if amount<=0:return
+        if amount<=0:
+            _LOG.info("[%s] [TH PRIMARY | EXEC] BLOCK invalid size",symbol)
+            return
         account=await account_snapshot(self)
         required=amount*entry/self.cfg.leverage+amount*entry*self.cfg.fee_rate
-        if account["available"] is None or account["available"]<required:return
+        if account["available"] is None or account["available"]<required:
+            _LOG.info("[%s] [TH PRIMARY | EXEC] BLOCK insufficient/unknown PAPER margin",symbol)
+            return
         _,trim=await self.client.quantize_amount(symbol,amount*self.TP1_TRIM_PCT)
         rem,_=await self.client.quantize_amount(symbol,max(amount-trim,0))
-        if not 0<trim<amount or rem<=0:return
+        if not 0<trim<amount or rem<=0:
+            _LOG.info("[%s] [TH PRIMARY | EXEC] BLOCK invalid TP1/runner lot sizes",symbol)
+            return
         # Actual executable spread and cost; not native structural-stop constraints.
         rr,quality=execution_quality(ticker,entry,sl,side,self.cfg.fee_rate,trim/amount)
         spread=q[2]-q[1]
         if quality!="PASS" or (2*self.cfg.fee_rate*entry+spread)/risk>.20:
-            _LOG.info("[%s] [TH PRIMARY] execution block %s",symbol,quality)
+            _LOG.info("[%s] [TH PRIMARY | EXEC] BLOCK %s | NetRR=%s | CostR=%.3f/0.20",symbol,quality,pr._number(rr),(2*self.cfg.fee_rate*entry+spread)/risk)
             return
         if st.get("pos") or st.get("pending") or self._active_slot_count()>=self.cfg.max_positions:return
+        _LOG.info("[%s] [TH PRIMARY | EXEC] PASS PAPER | %s Entry=%s SL=%s TP1=%s TP2=%s NetRR=%s CostR=%.3f/0.20",symbol,side.upper(),pr._number(entry,4),pr._number(sl,4),pr._number(tp1,4),pr._number(tp,4),pr._number(rr),(2*self.cfg.fee_rate*entry+spread)/risk)
         order=await self.client.create_order(symbol,"buy" if side=="long" else "sell",amount,pos_side=side,tp_price=tp,sl_price=sl)
         fill=float(getattr(order,"avg_price",0) or getattr(order,"price",0) or entry)
         qty=float(getattr(order,"amount",0) or amount)
@@ -516,7 +546,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if any(v.enabled and not v.ready for v in result.votes):return
         st["scan_ts"]=as_of
         d=result.decision
-        _LOG.info("[%s] [DUAL SHADOW] %s %s selected=%s",symbol,d.action,d.reason,d.selected)
+        _LOG.info("[%s] [DUAL SHADOW] %s %s selected=%s | EMA score=%s | TH score=%s | hypothetical only",symbol,d.action,d.reason,d.selected,
+                  pr._number((result.native_status or {}).get("score"),0),
+                  pr._number(((result.hunter_status or {}).get("diagnostics") or {}).get("quality_score"),0))
         if d.action=="ENTER":
             entry=q[0]
             if d.selected=="EMA_V31B":

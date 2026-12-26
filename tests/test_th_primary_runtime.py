@@ -86,6 +86,24 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.bot._frame=AsyncMock(side_effect=['CL30','CL2h'])
         data=await pr.frames(self.bot,'CL/USDT:USDT')
         self.assertEqual(data[2:],('CL30','CL2h',30,120))
+    async def test_scan_logging_preserves_decision_and_dedup(self):
+        self.result.decision=Arbitration('WAIT',None,0,'NO_CANDIDATE')
+        self.result.hunter_status={'reason':'LOW_ADX_OR_INVALID_ATR','diagnostics':{'adx':17.4,'ema_fast':101,'ema_exit':100,'ema_signal':99}}
+        self.result.native_status={'adx':23.,'chop':53.,'score':73,'threshold':55,'rvol':1.3,'arbitration':'EMA_QUALITY_WAIT'}
+        with self.assertLogs('precision_structure',level='INFO') as logs:
+            await self.enter()
+        msg=' '.join(logs.output)
+        for token in ('ADX=17.40/18','Score=N/A/85','ADX=23.00/22','RVOL=1.30x','WAIT:NO_CANDIDATE'):
+            self.assertIn(token,msg)
+        self.assertFalse(self.bot.client._paper_positions)
+        with self.assertNoLogs('precision_structure',level='INFO'):
+            await self.enter()
+    async def test_disabled_gate_dedup(self):
+        with self.assertLogs('precision_structure',level='INFO') as logs:
+            await self.bot._scan_primary('XAU/USDT:USDT',{})
+            await self.bot._scan_primary('XAU/USDT:USDT',{})
+        self.assertEqual(len(logs.output),1)
+        self.assertIn('SYMBOL_DISABLED',logs.output[0])
     def test_closed_time_conversion(self):
         t=1800000000
         df=pd.DataFrame({'open':[100,100],'high':[101,101],'low':[99,99],'close':[100,100]},index=pd.to_datetime([t-900,t],unit='s',utc=True))

@@ -47,6 +47,44 @@ def evaluate(bot,symbol,data,ticker,as_of,st,secondary):
         native_state=st.get('v31b'),hunter_state=st.get('hunter'),
         allow_secondary=secondary)
 
+def _number(value, places=2):
+    """Display only; missing or non-finite values are never shown as zero."""
+    try:
+        x=float(value)
+        return f"{x:,.{places}f}" if math.isfinite(x) else "N/A"
+    except (TypeError, ValueError, OverflowError):
+        return "N/A"
+
+def scan_details(result, data, q, as_of):
+    """Use the already evaluated closed-bar diagnostics, without rescanning."""
+    from datetime import datetime, timezone
+    hs=getattr(result, 'hunter_status', None) or {}
+    signal=getattr(result, 'hunter_signal', None)
+    h=hs.get('diagnostics') or getattr(signal, 'diagnostics', None) or {}
+    n=getattr(result, 'native_status', None) or {}
+    nv,hv=result.votes
+    side=lambda v: {1:'LONG', -1:'SHORT', 0:'NEUTRAL'}.get(v, 'N/A')
+    num=_number
+    val=lambda d,k,places=2: num(d.get(k),places)
+    flag=lambda v: ('YES' if v else 'NO') if v is not None else 'N/A'
+    step,ctx=data[4:6]
+    stamp=datetime.fromtimestamp(as_of,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    px,bid,ask=q
+    score=val(h,'quality_score',0)
+    return (
+        f"{stamp} | Px={num(px,4)} | Spread={(ask-bid)/px*10000:.2f}bps | CLOSED bars | TH={step}M/{ctx//60}H EMA=15M/1H",
+        f"V2.2 PRIMARY | Bias={side(hv.bias)} | Candidate={side(hv.candidate)} | Ready={flag(hv.ready)} | Reason={hs.get('reason','N/A')} | "
+        f"Context EMA21/55={val(h,'context_ema21',4)}/{val(h,'context_ema55',4)} | EMA9/30/50={val(h,'ema_fast',4)}/{val(h,'ema_exit',4)}/{val(h,'ema_signal',4)} | "
+        f"ADX={val(h,'adx')}/{22 if step==30 else 18} | ATR={val(h,'atr',4)} | BOS={side(h.get('bos_direction'))} | "
+        f"Pullback={flag(h.get('pullback_candidate'))} | Score={score}/85 | RSI={val(h,'rsi14')} | "
+        f"CHOP={val(h,'chop')} | CostR={val(h,'cost_r',3)}/0.20 | DistATR={val(h,'ema30_distance_atr')}/0.90",
+        f"V3.1B VETO | Bias={side(nv.bias)} | Strong={flag(nv.strong)} | Ready={flag(nv.ready)} | EntryVote={side(nv.candidate)} | "
+        f"Status={n.get('arbitration','N/A')} | Trigger={n.get('trigger','N/A')} | Score={val(n,'score',0)}/{val(n,'threshold',0)} | "
+        f"WMA10/20={val(n,'wma10_1h',4)}/{val(n,'wma20_1h',4)} | EMA13={val(n,'ema13',4)} | "
+        f"ADX={val(n,'adx')}/22 | CHOP={val(n,'chop')}/55 | DI+/-={val(n,'pdi')}/{val(n,'mdi')} | "
+        f"ROC={val(n,'roc',3)}% | RVOL={val(n,'rvol')}x | Structure={n.get('structure','N/A')} | OB={flag(n.get('ob_near'))}",
+    )
+
 class ShadowLedger:
     """Separate hypothetical portfolio, never touches host balances or client orders.
     Uses observed last quotes, estimated costs, no funding; misses intra-poll moves.

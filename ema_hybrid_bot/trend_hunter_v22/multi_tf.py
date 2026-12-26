@@ -57,7 +57,7 @@ def evaluate(bars15: Sequence[Candle], bars1h: Sequence[Candle], *,
     fresh = bos_i is not None and i-bos_i <= cfg.bos_valid
     compressed = atr is not None and high-low < cfg.box_max_atr*atr
     diag = {"context": "BULLISH" if context==1 else "BEARISH" if context==-1 else "NEUTRAL",
-            "context_close_ts":h[-1].ts,"ema_fast":f[-1],"ema_exit":e[-1],
+            "context_close_ts":h[-1].ts,"context_ema21":hf[-1],"context_ema55":hs[-1],"ema_fast":f[-1],"ema_exit":e[-1],
             "ema_signal":s[-1],"adx":adx,"atr":atr,"box_high":high,"box_low":low,
             "compressed":compressed,"bos_direction":bos_dir if fresh else 0,
             "bos_event":events[-1]}
