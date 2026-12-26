@@ -1,0 +1,121 @@
+"""PAPER-only execution adapter for approved Council positions.
+The candidate's own entry geometry and original stop/targets are preserved.
+AEGIS and portfolio checks must be supplied by the single runner before entry.
+"""
+from __future__ import annotations
+import math,time,os
+from .adaptive_hybrid_sk import HybridSKBot,BUILD
+from .adaptive_trading_bot import Position,TradingBot,BE_LOCK_R,STRONG_RUNNER_FLOOR_R
+from .adaptive_simple_v93_bot import STYLE as SIMPLE
+from .adaptive_sk_quality import STYLE as SK
+from . import adaptive_v92 as v92,adaptive_simple_v93 as simple,adaptive_council as council
+
+class CouncilPaperBot(HybridSKBot):
+    def council_open(self,origin,plan,decision,price,bar,cash,equity,used,risk_cap,margin_cap,allowed):
+        if not self.paper or self.position or self.simple_gap or not allowed or decision.action!="PASS" or decision.origin!=origin or time.time()<self.symbol_pause_until:return None
+        side=plan.get("side");sg=1 if side=="LONG" else -1 if side=="SHORT" else 0
+        if not sg or side!=decision.side:return None
+        # Quote is exactly the revalidated observed price, not a stale candidate target.
+        e=float(plan.get("entry",0));sl=float(plan.get("sl",0));t1=float(plan.get("tp1",0));t2=float(plan.get("tp2",0))
+        if not all(math.isfinite(x) and x>0 for x in (e,sl,t1,t2,price)) or abs(e-price)>1e-9*price or min(sg*(e-sl),sg*(t1-e),sg*(t2-t1))<0 or sg*(e-sl)<=0 or sg*(t1-e)<=0:return None
+        style=plan["style"];profile=str(plan.get("profile") or "") if style=="SMC_MTF_V2" else ""
+        if origin=="V8.4":profile=""
+        if style not in (SK,SIMPLE,"SMC_MTF_V2"):return None
+        q=float(plan.get("quality",0));cycle=str(plan.get("cycle","") or "")
+        if style=="SMC_MTF_V2":
+            if q<self._required_quality() or (cycle and cycle==self.blocked_amd_cycle_id):return None
+        fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
+        if not all(math.isfinite(x) and 0<=x<=.01 for x in (fee,slip)):return None
+        if origin=="V8.4" and 2*(fee+slip)*price/abs(e-sl)>.15:return None
+        actual=e*(1+sg*slip);stop=sl*(1-sg*slip);unit=sg*(actual-stop)+fee*(actual+stop)
+        scale=1. if origin=="V8.4" or style==SIMPLE else .5
+        budget=scale*min(risk_cap,.005*max(0,min(cash,equity)))
+        margin=min(scale*margin_cap,.95*max(0,min(cash,equity)-used))
+        if min(budget,margin,unit)<=0:return None
+        qty=min(budget/unit,margin*min(20,self.leverage)/e)
+        if not math.isfinite(qty) or qty<=0:return None
+        now=time.time();ef=actual*qty*fee;netrisk=qty*unit
+        payload=dict(symbol=self.symbol,direction=side,entry=e,sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,risk_usdt=netrisk,initial_risk_usdt=netrisk,style=style,strategy=origin+"_"+style,trigger=str(plan.get("trigger",origin)),entry_build=BUILD,council_origin=origin,council_votes=decision.support,quality_score=q,net_rr=plan.get("net_rr",0),rvol=plan.get("rvol",0),atr_1h=plan.get("atr_1h",0),tss_bias=side,atr=plan.get("atr",0),sk=plan.get("sk"),sk_signal=plan.get("sk_signal"),adx=plan.get("adx"),chop=plan.get("chop"),macro=plan.get("macro"),cost_r=2*(fee+slip)*price/abs(e-sl),tp1_r=abs(t1-e)/abs(e-sl),tp2_r=abs(t2-e)/abs(e-sl),v92_profile=profile)
+        if self.execution_callback:
+            result=self.execution_callback("OPEN_"+side,payload)
+            if not isinstance(result,dict) or result.get("paper") is not True:raise RuntimeError("Council accepts PAPER simulation only")
+        self.position=Position(direction=side,entry=e,sl=sl,initial_sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,initial_size=qty,strategy=payload["strategy"],trigger=payload["trigger"],opened_at=now,style=style,tss_bias=side,amd_cycle_id=cycle,quality_score=q,entry_fee_usdt=ef,entry_fee_remaining_usdt=ef,fees_paid_usdt=ef,fee_data_complete=True,actual_entry_price=actual,initial_risk_usdt=netrisk,accounting_version="paper_v9",paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD,v92_profile=profile,council_origin=origin)
+        self.simple_pending=None;self.simple_last=int(bar)-300;self.simple_event_ts=None
+        self.counts["entries"]+=1;self.save_state()
+        return dict(payload,event="OPEN",position_id=self._position_id(),opened_at=now,actual_entry_price=actual,entry_fee_usdt=ef,fee_data_complete=True,accounting_version="paper_v9")
+    def accrue_funding(self,mark,now):
+        p=self.position
+        if p and p.council_origin and self.is_simple:
+            cursor=p.funding_cursor or p.opened_at;periods=max(0,int(now//self.funding_period)-int(cursor//self.funding_period))
+            if periods and math.isfinite(mark) and mark>0:
+                p.funding_total-=periods*p.size*mark*self.simple_funding_rate;p.funding_cursor=now;self.save_state()
+            return
+        return super().accrue_funding(mark,now)
+    def _paper_costs(self,p,price,qty):
+        if p.council_origin and self.is_simple:
+            self.accrue_funding(price,time.time())
+            sg=1 if p.direction=="LONG" else -1;fill=price*(1-sg*p.paper_slippage)
+            fund=p.funding_total*min(1.,qty/max(p.size,1e-12));p.funding_total-=fund
+            return fill,fill*qty*p.paper_fee_rate,fund
+        return super()._paper_costs(p,price,qty)
+    def _close(self,price,reason):
+        p=self.position;origin=p.council_origin if p else ""
+        if origin:self.simple_event_ts=None
+        ev=super()._close(price,reason)
+        if origin:
+            ev["council_origin"]=origin
+            self.symbol_pause_until=max(self.symbol_pause_until,time.time()+1800);self.simple_pending=None;self.save_state()
+        return ev
+    def check_price(self,price,i=None):
+        p=self.position
+        if not p or not p.council_origin:return super().check_price(price,i)
+        if not self.paper:raise RuntimeError("Council PAPER only")
+        if not math.isfinite(price) or price<=0:return None
+        sg=1 if p.direction=="LONG" else -1
+        self._update_excursions(price)
+        if sg*(price-p.sl)<=0:return self._close(price,"LOCKED_SL" if p.be_moved else "SL")
+        if self.is_simple:
+            if sg*(price-p.tp)>=0:return self._close(p.tp,"TP")
+            return None
+        if not p.tp1_hit and sg*(price-p.tp1)>=0:
+            # Half of what remains after a Council reduction; never consume runner accidentally.
+            ev=self._partial(p.tp1,p.size*.5,"TP1",abs(p.tp1-p.entry)/abs(p.entry-p.initial_sl))
+            p.size-=float(ev["size"]);p.tp1_hit=True;p.be_moved=True;p.runner_active=True
+            if self.is_sk:lock=p.entry
+            elif p.v92_profile:lock=v92.runner_lock(p.entry,p.initial_sl,p.direction,p.paper_fee_rate,p.paper_slippage,BE_LOCK_R)
+            else:
+                r=abs(p.entry-p.initial_sl)
+                strong=bool((i or {}).get("runner_momentum_long" if sg==1 else "runner_momentum_short"))
+                trail=float((i or {}).get("runner_trail_long" if sg==1 else "runner_trail_short",0) or 0)
+                lock=p.entry-sg*STRONG_RUNNER_FLOOR_R*r if strong else p.entry+sg*BE_LOCK_R*r
+                if strong and trail>0 and sg*(trail-lock)>0 and sg*(price-trail)>0:lock=trail
+            p.sl=max(p.sl,min(lock,price)) if sg==1 else min(p.sl,max(lock,price))
+            ev["council_origin"]=p.council_origin;self.save_state();return ev
+        if p.tp1_hit and sg*(price-p.tp2)>=0:return self._close(p.tp2,"TP2")
+        return None
+    def native_council_manage(self,indicators,price):
+        p=self.position
+        if not p or not p.council_origin:return None
+        if self.is_simple:
+            why=simple.manage(dict(entry=p.entry,initial_sl=p.initial_sl,side=p.direction,opened_at=p.opened_at,mfe_price=p.entry+(1 if p.direction=="LONG" else -1)*p.mfe_price,profile="SIMPLE_PULLBACK_BTC"),price,time.time(),indicators or {})
+            return self._close(price,why) if why!="HOLD" else None
+        if self.is_sk:return None
+        if not indicators:return None
+        self._observed_price=price
+        try:return TradingBot.on_bar(self,indicators,price=price)
+        finally:self._observed_price=None
+    def apply_council_review(self,opinions,bar,price,adverse_critical=False):
+        p=self.position
+        if not self.paper or not p or not p.council_origin or not math.isfinite(price) or price<=0:return None,None
+        state=council.ReviewState(self._position_id(p),p.council_last_review,p.council_opp_streak,p.council_reduced)
+        dec=council.review(opinions,p.direction,state,bar,aegis_adverse_critical=adverse_critical)
+        p.council_last_review=state.last_bar;p.council_opp_streak=state.opposing_streak
+        if dec.action=="EXIT":
+            ev=self._close(price,"COUNCIL_EXIT");ev["council_reason"]=dec.reason;return dec,ev
+        if dec.action=="REDUCE" and not p.council_reduced:
+            ev=self._partial(price,p.size*.5,"COUNCIL_REDUCE",0.)
+            p.size-=float(ev["size"]);p.council_reduced=True
+            council.mark_filled(state,"REDUCE");p.council_opp_streak=state.opposing_streak
+            ev.update(council_origin=p.council_origin,council_reason=dec.reason)
+            self.save_state();return dec,ev
+        self.save_state();return dec,None

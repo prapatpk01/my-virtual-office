@@ -40,6 +40,8 @@ from trading.adaptive_hybrid_sk import smc_preflight
 from trading.adaptive_sk_quality import STYLE as SK_STYLE, diagnose as sk_diagnose, RULES as SK_RULES
 from trading.adaptive_sk_history import SKHistory
 from trading.adaptive_council_shadow import Shadow as CouncilShadow
+from trading.adaptive_council_bot import CouncilPaperBot
+from trading import adaptive_council as council_policy
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -135,6 +137,12 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     symbol = str(payload.get("symbol", ""))
     style = str(payload.get("style", "LEGACY"))
 
+    if order_type.startswith("OPEN_") and payload.get("council_origin"):
+        return (f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE COUNCIL — {mode} | {symbol} {direction}\n"
+                f"Origin: {payload['council_origin']} | Vote: {payload.get('council_votes',0)}/3 | AEGIS: PASS (separate)\n"
+                f"Entry {payload['entry']:.6g} | SL {payload['sl']:.6g}\n"
+                + (f"TP {payload['tp']:.6g} (100%)\n" if style==SIMPLE_STYLE else f"TP1 {payload['tp1']:.6g} (50%) | TP2 {payload['tp2']:.6g}\n")
+                + f"Risk USDT {payload['risk_usdt']:.2f} | PAPER simulation; no exchange order.")
     if order_type.startswith("OPEN_") and style==SK_STYLE:
         return "\n".join([
             f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE V9.3H-SK · {mode} — {symbol} {direction}",
@@ -181,6 +189,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
         f"Net PnL (fee status: {'complete' if fee_complete else 'incomplete'}): ${pnl:+.2f}\n"
         f"Gross R: {float(payload.get('gross_r_multiple',0)):+.3f}R · {r_line}"
         + (f"\n🛡 AEGIS: {payload['aegis_detail']}\nRe-entry cooldown: 30m minimum" if payload.get("aegis_detail") else "")
+        + (f"\nCouncil origin: {payload['council_origin']} | {payload.get('council_reason','Native risk management')}" if payload.get("council_origin") else "")
     )
 
 
@@ -539,7 +548,10 @@ def simple_stats_text(trades,bots,prices,account):
     rows=sorted(_trade_analytics(trades),key=lambda r:float(r["close"].get("timestamp",0)))
     current=[r for r in rows if r["close"].get("entry_build")==BUILD_ID]
     legacy=[r for r in rows if r["close"].get("entry_build")!=BUILD_ID]
-    lines=["📊 ADAPTIVE V9.3H-SK — PAPER","BTC V9.3 Simple | SOL/XAU SK Quality | CL V9.2 Strict","BTC $20 cap | Others $10 cap | SOL Cost≤0.20R | XAU≤0.22R | CL≤0.18R","","📌 OPEN POSITIONS"]
+    active=env_bool("COUNCIL_ACTIVE_PAPER",True)
+    lines=["📊 ADAPTIVE COUNCIL — PAPER" if active else "📊 ADAPTIVE V9.3H-SK — PAPER",
+           "V9.3H-SK + V9.3S + V8.4 | 2/3 | AEGIS separate" if active else "BTC Simple | SOL/XAU SK | CL Strict",
+           "Risk caps by issuing engine; shared account","","📌 OPEN POSITIONS"]
     floating=used=0.
     for symbol,bot in bots.items():
         p=bot.position
@@ -549,7 +561,8 @@ def simple_stats_text(trades,bots,prices,account):
         if bot.is_simple or p.entry_build in {BUILD_ID,PREVIOUS_BUILD}:est+=p.funding_total
         floating+=est;used+=p.entry*p.size/max(1,bot.leverage)
         levels=f"TP {p.tp:.6g}" if bot.is_simple else f"TP1 {p.tp1:.6g} | TP2 {p.tp2:.6g}"
-        lines.extend([f"{'🟢' if sg==1 else '🔴'} {symbol} {p.direction} {'V9.3H-SK' if p.entry_build==BUILD_ID else 'LEGACY'} · {'SIMPLE' if bot.is_simple else 'SK' if bot.is_sk else 'SMC'}",
+        origin=getattr(p,"council_origin","") or ('V9.3H-SK' if p.entry_build==BUILD_ID else 'LEGACY')
+        lines.extend([f"{'🟢' if sg==1 else '🔴'} {symbol} {p.direction} {origin} · {'SIMPLE' if bot.is_simple else 'SK' if bot.is_sk else 'SMC'}",
                       f"Entry {p.entry:.6g} | Now {mark:.6g} | Net est. ${est:+.2f}",f"SL {p.sl:.6g} | {levels} | Held {duration(time.time()-p.opened_at)}"])
     if not any(b.position for b in bots.values()):lines.append("None")
     start=float(account.get("starting_balance",1000.));realized=float(account.get("realized_pnl",0.));eq=start+realized+floating
@@ -558,13 +571,18 @@ def simple_stats_text(trades,bots,prices,account):
     pf=f"{win_cash/loss_cash:.2f}" if loss_cash else "∞" if wins else "N/A"
     wr=f"{100*wins/len(current):.1f}%" if current else "N/A"
     lines.extend(["","💰 ACCOUNT — PAPER (all versions)",f"Starting balance: ${start:.2f}",f"Equity: ${eq:.2f} | Available: ${eq-used:.2f}",f"Realized: ${realized:+.2f} | Floating est.: ${floating:+.2f}","",
-                  "📈 V9.3H-SK CLOSED ROUND TRIPS",f"Trades: {len(current)} ({wins}W / {losses}L / {len(current)-wins-losses}BE)",f"WR {wr} | Net PF {pf} | Net PnL ${sum(r['pnl'] for r in current):+.2f}",
+                  "📈 ADAPTIVE CLOSED ROUND TRIPS",f"Trades: {len(current)} ({wins}W / {losses}L / {len(current)-wins-losses}BE)",f"WR {wr} | Net PF {pf} | Net PnL ${sum(r['pnl'] for r in current):+.2f}",
                   f"Total R {sum(r['r'] for r in current):+.2f} | TP {sum(r['close'].get('reason') in ('TP','TP2') for r in current)} | SL {sum(r['close'].get('reason')=='SL' for r in current)}",
                   "","🌐 BY SYMBOL"])
     for symbol in bots:
         rs=[r for r in current if r["symbol"]==symbol]
         lines.append(f"{symbol.split('/')[0]}: {len(rs)} closes | ${sum(r['pnl'] for r in rs):+.2f}")
-    lines.extend(["",f"Legacy retained: {len(legacy)} closes | ${sum(r['pnl'] for r in legacy):+.2f}","","📝 LAST 5 V9.3H-SK CLOSES"])
+    if active or any(r["close"].get("council_origin") for r in current):
+        lines+=["","🗳 BY COUNCIL ORIGIN"]
+        for v in council_policy.VERSIONS:
+            rr=[r for r in current if r["close"].get("council_origin")==v]
+            lines.append(f"{v}: {len(rr)} closes | WR {100*sum(r['pnl']>0 for r in rr)/len(rr):.1f}% | USDT {sum(r['pnl'] for r in rr):+.2f}" if rr else f"{v}: 0 closes")
+    lines.extend(["",f"Legacy retained: {len(legacy)} closes | ${sum(r['pnl'] for r in legacy):+.2f}","","📝 LAST 5 ADAPTIVE CLOSES"])
     lines.extend(f"{r['symbol']} {r['direction']} ${r['pnl']:+.2f} | {r['close'].get('reason')}" for r in current[-5:])
     if not current:lines.append("None")
     lines.append("Paper fees/slippage/funding estimated. Prior positions retain original exits.")
@@ -1053,7 +1071,7 @@ async def main() -> None:
     profile=v92.active_profile()
     bitget_readonly_account_diagnostic()
     requested_aegis = os.getenv("AEGIS_MODE", "paper_active").strip().lower()
-    aegis_mode = "paper_active"  # Directional entries; EXIT SHADOW ONLY in every engine.
+    aegis_mode = "paper_active"  # AEGIS alone never closes; Council majority reviews new PAPER positions.
     aegis_status = {}
     aegis_cooldowns={}
     aegis_seen={}
@@ -1315,8 +1333,10 @@ async def main() -> None:
         order_type = "CLOSE_PARTIAL" if event.get("event") == "PARTIAL" else "CLOSE_FULL"
         queue.put_nowait({"kind": "text", "text": trade_text(order_type, event, paper)})
 
+    council_active=env_bool("COUNCIL_ACTIVE_PAPER",True)
+    council_health={}
     bots = {
-        symbol: HybridSKBot(
+        symbol: CouncilPaperBot(
             symbol, margin, leverage, paper,
             os.path.join(state_dir, symbol.replace("/", "_").replace(":", "_") + ".json"),
             execute, risk_usdt,
@@ -1383,6 +1403,8 @@ async def main() -> None:
             "m5_quality": float(health["quality"]), "m15_context": health["adx_state"],
             "opposing_choch": bool(health["opposing_choch"]),
         }
+        if council_health.get(symbol,{}).get("position_id")==position_id:
+            record["council"]=dict(council_health[symbol])
         if stage == "ENTRY":
             position.entry_health_score = int(health["score"])
             bots[symbol].save_state()
@@ -1438,7 +1460,7 @@ async def main() -> None:
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
-                if command in {"/stats93","/stats93s","/statssk","/stats93hsk"}:
+                if command in {"/stats93","/stats93s","/statssk","/stats93hsk","/councilstats"}:
                     queue.put_nowait({"kind":"text","text":simple_stats_text(trades, bots, prices, paper_account)})
                     continue
                 if command == "/help":
@@ -1449,7 +1471,7 @@ async def main() -> None:
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
-                        "/stats93hsk /statssk — สถิติ V9.3H-SK PAPER",
+                        "/councilstats /statssk — สถิติแยก Council origin PAPER",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
@@ -1688,7 +1710,7 @@ async def main() -> None:
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive V9.3H-SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive V9.3H-SK — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · exit SHADOW\n/stats · /statssk · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps BTC ${margin:.2f}, others ${margin*.5:.2f} · Max {max_positions} · legacy SL/TP unchanged\nAEGIS V2 Directional Shield · critical 15m / post-close 30m · AEGIS separate; Council votes in Positions Health\n/stats · /councilstats · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -1784,34 +1806,36 @@ async def main() -> None:
                 except asyncio.CancelledError:raise
                 except Exception as exc:logger.warning("[V9.3H-SK | HISTORY] %s WAIT %s",symbol,type(exc).__name__)
             await asyncio.sleep(60)
-    # Council is strictly advisory. It has no path to record_event or any order method.
+    # Candidate opinions are shared. Shadow is advisory; the serial PAPER runner alone may execute.
     council_shadow=CouncilShadow()
     council_enabled=env_bool("COUNCIL_SHADOW_ENABLED",True)
     council_tasks={};council_seen={};council_alerted={}
     council_lock=asyncio.Semaphore(1)
+    async def council_opinions(symbol,all5,base_close,price):
+        all15=await get_closed_cached(symbol,"15m",421,900)
+        all1=await get_closed_cached(symbol,"1h",421,3600)
+        all4=await get_closed_cached(symbol,"4h",421,14400) if simple_asset(symbol)=="BTC" else []
+        sk_rows=sk_history.snapshot(symbol) if simple_asset(symbol) in SK_RULES else []
+        if simple_asset(symbol) in SK_RULES and int(base_close)%3600==0:
+            # Let the existing H1 refresh complete; don't fetch an extra copy.
+            for _ in range(5):
+                if sk_rows and int(sk_rows[-1][0])//1000+3600==int(base_close):break
+                await asyncio.sleep(2)
+                sk_rows=sk_history.snapshot(symbol)
+        fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
+        return await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip)
     async def council_scan(symbol,all5,base_close,price,shock,events,cooldown_until):
         try:
             async with council_lock:
                 if not 0<=time.time()-base_close<300:return
-                all15=await get_closed_cached(symbol,"15m",421,900)
-                all1=await get_closed_cached(symbol,"1h",421,3600)
-                all4=await get_closed_cached(symbol,"4h",421,14400) if simple_asset(symbol)=="BTC" else []
-                sk_rows=sk_history.snapshot(symbol) if simple_asset(symbol) in SK_RULES else []
-                if simple_asset(symbol) in SK_RULES and int(base_close)%3600==0:
-                    # Let the existing H1 refresh complete; don't fetch an extra copy.
-                    for _ in range(5):
-                        if sk_rows and int(sk_rows[-1][0])//1000+3600==int(base_close):break
-                        await asyncio.sleep(2)
-                        sk_rows=sk_history.snapshot(symbol)
-                fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
-                # Never let advisory calculations delay or mutate the real trading loop.
-                ops=await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip)
+                ops=await council_opinions(symbol,all5,base_close,price)
                 if not 0<=time.time()-base_close<300:return
                 pos=bots[symbol].position
                 pid=bots[symbol]._position_id(pos) if pos else None
                 vote,independent,review=council_shadow.decisions(symbol,ops,int(base_close),shock,events,cooldown_until,pid,pos.direction if pos else None)
                 opinions=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}{'*' if o.candidate else '~' if not o.strong and o.side in ('LONG','SHORT') else ''}" for o in ops)
                 if review:
+                    council_health[symbol]=dict(position_id=pid,mode="SHADOW",action=review.action,support=review.support,oppose=review.opposing,independent=review.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=review.reason)
                     logger.info("[COUNCIL SHADOW | REVIEW] %s %s | %s | %s support=%d oppose=%d independent=%d | AEGIS=%s | %s | NO ORDER",symbol,pos.direction,opinions,review.action,review.support,review.opposing,review.independent,shock.status(),review.reason)
                     action=review.action
                     reason=review.reason
@@ -1835,7 +1859,8 @@ async def main() -> None:
         except asyncio.CancelledError:raise
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
-    logger.info("[COUNCIL SHADOW] %s | 3 versions / closed M5 / advisory only, cannot open reduce or exit", "ENABLED" if council_enabled else "DISABLED")
+    logger.info("[COUNCIL MODE] %s | 3 entry sources | AEGIS separate (not a vote) | legacy positions unchanged", "ACTIVE PAPER" if council_active else "SHADOW ONLY")
+    logger.info("[COUNCIL SHADOW] %s | legacy positions only when active | closed M5", "ENABLED" if council_enabled else "DISABLED")
     sk_task=asyncio.create_task(sk_history_worker())
     aegis_task = asyncio.create_task(aegis_feed_worker()) if aegis_mode != "off" else None
     telemetry_task = asyncio.create_task(heartbeat_loop(
@@ -1900,12 +1925,11 @@ async def main() -> None:
                         now_mono = time.monotonic()
                         if now_mono - last_position_monitor.get(symbol, 0.0) >= position_monitor_interval:
                             monitor_indicators = latest_indicators.get(symbol, {})
-                            logger.info("%s", position_monitor_text(
-                                symbol, bot.position, live_price, monitor_indicators
-                            ))
-                            record_position_health(
-                                symbol, bot.position, live_price, monitor_indicators, "MONITOR"
-                            )
+                            ch=council_health.get(symbol,{})
+                            suffix=(" | COUNCIL "+ch["mode"]+" "+ch["action"]+" | "+ch["votes"]+" | AEGIS="+str(ch["aegis"])+"/100") if ch.get("position_id")==bot._position_id(bot.position) and time.time()-ch.get("bar",0)<600 else " | COUNCIL WAIT REVIEW"
+                            logger.info("%s%s", position_monitor_text(symbol, bot.position, live_price, monitor_indicators),suffix)
+                            if not (council_active and getattr(bot.position,"council_origin","")):
+                                record_position_health(symbol,bot.position,live_price,monitor_indicators,"MONITOR")
                             last_position_monitor[symbol] = now_mono
 
                     # Entry and structure decisions are made once per newly closed M5 candle.
@@ -1942,6 +1966,74 @@ async def main() -> None:
                     # Route existing positions by original style; flat BTC uses Simple, flat XAU/SOL/CL use SMC.
                     base_close=aegis.epoch(timestamp(closed_5m[-1]))+300
                     fresh5=0<=time.time()-base_close<300
+                    council_owned=bool(bot.position and getattr(bot.position,"council_origin",""))
+                    if council_owned or (council_active and not bot.position_open):
+                        if not fresh5:
+                            log_status(symbol,"[COUNCIL PAPER] %s WAIT STALE M5",symbol)
+                            continue
+                        try:
+                            analysis_started=time.monotonic()
+                            async with council_lock:
+                                ops=await council_opinions(symbol,all5,base_close,live_price)
+                            if not 0<=time.time()-base_close<300:continue
+                            quote_fresh=time.monotonic()-analysis_started<=30
+                            inds=council_shadow.indicators.get(symbol,{})
+                            plans=council_shadow.plans.get(symbol,{})
+                            opinions=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}{'*' if o.candidate else '~' if not o.strong and o.side in ('LONG','SHORT') else ''}" for o in ops)
+                            if bot.position_open:
+                                before=bot.position
+                                source="SIMPLE" if bot.is_simple else "SK" if bot.is_sk else "V8.4" if before.council_origin=="V8.4" else "V9.2"
+                                ft=inds.get(source) or {}
+                                if source=="SIMPLE" and ft.get("bar_id")!=int(base_close):ft=dict(ft,ema8_13_flip=0)
+                                if ft:latest_indicators[symbol]=ft
+                                event=bot.native_council_manage(ft,live_price) if not managed_event else None
+                                if event:
+                                    record_event(event);notify_close_event(event)
+                                    record_position_health(symbol,before,live_price,ft,"EXIT" if event.get("event")=="CLOSE" else "TP1_PARTIAL",event)
+                                if not bot.position_open:continue
+                                if council_active and quote_fresh and not managed_event and not event:
+                                    adverse=shock.critical and shock.direction!=bot.position.direction
+                                    review,ev=bot.apply_council_review(ops,int(base_close),live_price,adverse)
+                                else:
+                                    review=None;ev=None
+                                if review:
+                                    p=before
+                                    council_health[symbol]=dict(position_id=bot._position_id(p),mode="PAPER",action=review.action,support=review.support,oppose=review.opposing,independent=review.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=review.reason)
+                                    logger.info("[POSITION HEALTH | COUNCIL PAPER] %s %s | %s | %s support=%d oppose=%d independent=%d | AEGIS=%s | %s",symbol,p.direction,opinions,review.action,review.support,review.opposing,review.independent,shock.status(),review.reason)
+                                    if ev:
+                                        record_event(ev);notify_close_event(ev)
+                                        record_position_health(symbol,p,live_price,ft,"EXIT" if ev.get("event")=="CLOSE" else "COUNCIL_REDUCE",ev)
+                                    else:
+                                        record_position_health(symbol,p,live_price,ft,"MONITOR")
+                                continue
+                            if council_seen.get(symbol)==base_close:continue
+                            vote=council_policy.entry(ops,require_independent=False)
+                            if vote.side in ("LONG","SHORT"):
+                                cash,equity,used,why=portfolio_snapshot(symbol,vote.side,False,now_utc,fresh5)
+                                veto,reason=candidate_shield(symbol,"COUNCIL",vote.side,base_close,"ENTRY",shock,events,why,vote.action=="PASS" and not managed_event)
+                                if veto:vote=council_policy.entry(ops,aegis_block=True,require_independent=False)
+                            else:cash,equity,used,why=portfolio_snapshot(symbol,None,False,now_utc,fresh5)
+                            sk_retry=(simple_asset(symbol) in SK_RULES and int(base_close)%3600==0 and not ops[0].fresh)
+                            if not sk_retry or vote.action=="PASS":council_seen[symbol]=base_close
+                            plan=plans.get(vote.origin) if vote.origin else None
+                            event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh) if plan else None
+                            if event:
+                                council_seen[symbol]=base_close
+                                source="SIMPLE" if bot.is_simple else "SK" if bot.is_sk else "V8.4" if bot.position.council_origin=="V8.4" else "V9.2"
+                                ft=inds.get(source,{})
+                                latest_indicators[symbol]=ft
+                                council_health[symbol]=dict(position_id=bot._position_id(),mode="PAPER",action="ENTRY_APPROVED",support=vote.support,oppose=vote.opposing,independent=vote.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=vote.reason)
+                                record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
+                            logger.info("[COUNCIL PAPER | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | guard=%s | %s",symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),why,"OPEN" if event else "NO ENTRY")
+                            if telegram_enabled and any(o.candidate for o in ops) and not event:
+                                key=(symbol,vote.side,vote.action,vote.reason);ts=time.time()
+                                if ts-council_alerted.get(key,0)>=1800:
+                                    council_alerted[key]=ts
+                                    queue.put_nowait({"kind":"text","text":f"📡 COUNCIL PAPER | {symbol} {vote.side}\n{opinions}\n{vote.action} {vote.support}/3 | {vote.reason}\nAEGIS {shock.score}/100 (separate) | Guard {why}\nNo order placed."})
+                            continue
+                        except Exception as exc:
+                            logger.exception("[COUNCIL PAPER | BLOCK] %s — no fallback entry; native protection retained",symbol)
+                            continue
                     if council_enabled and fresh5 and council_seen.get(symbol)!=base_close:
                         task=council_tasks.get(symbol)
                         if task is None or task.done():

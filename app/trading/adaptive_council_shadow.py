@@ -31,12 +31,18 @@ class Shadow:
     def __init__(self):
         self.sk_cache={}
         self.reviews={}
+        self.plans={};self.indicators={}
     def opinions(self,symbol,all5,all15,all1,all4,sk_rows,bar,price,fee=.0006,slip=.0001):
         base=symbol.split('/')[0];f5=all5[-179:];f15=all15[-139:];f1=all1[-89:]
         valid=bool(len(f5)>=70 and len(f15)>=50 and len(f1)>=60 and stamp(f5,300)==bar and 0<=bar-stamp(f15,900)<900 and 0<=bar-stamp(f1,3600)<3600)
         old=i84.compute(f5,f15,f1) if valid else {};strict=i92.compute(f5,f15,f1) if valid else {}
+        self.plans[symbol]={};self.indicators[symbol]={'V8.4':old,'V9.2':strict,'SIMPLE':{},'SK':{}}
         a84,st84=context(old);a92,st92=context(strict)
-        o84=view('V8.4','SMC84',a84,st84,side84(old,price,fee,slip) if valid else None,valid)
+        sd84=side84(old,price,fee,slip) if valid else None
+        if sd84:
+            sg=1 if sd84=='LONG' else -1;r=max(sg*(price-float(old['sl'])),.0025*price)
+            self.plans[symbol]['V8.4']=dict(side=sd84,entry=price,sl=price-sg*r,tp1=price+sg*1.22*r,tp2=price+sg*1.68*r,style='SMC_MTF_V2',profile='',quality=float(old.get('quality_score',0)),cycle=str(old.get('amd_cycle_id','')),trigger=old.get('trigger','V8.4 SMC')+' | V8.4 COST15')
+        o84=view('V8.4','SMC84',a84,st84,sd84,valid)
         if base=='BTC':
             ref=stamp(all15,900)
             ready=(valid and len(all4)>=200 and 0<=bar-stamp(all4,14400)<14400)
@@ -45,12 +51,21 @@ class Shadow:
             side='LONG' if b==1 and e9 is not None and e21 is not None and e9>=e21 else 'SHORT' if b==-1 and e9 is not None and e21 is not None and e9<=e21 else 'NEUTRAL'
             strong=side in c.SIDES and e9!=e21
             plan,_=simple.build_plan(d,price,1000,1000,fee=fee,slip=slip) if ref==bar else (None,'NOT_FRESH_TRIGGER')
+            self.indicators[symbol]['SIMPLE']=d
             candidate=plan['side'] if plan else None
+            if plan:
+                p=dict(plan,tp1=plan['tp'],tp2=plan['tp'],style='SIMPLE_PULLBACK_V93',trigger='4H EMA20/50 | M15 EMA9/21 pullback+BOS',quality=0,cycle=str(ref),rvol=d.get('rvol',0),atr_1h=d.get('atr_1h',0))
+                self.plans[symbol].update({'V9.3H-SK':p,'V9.3S':p})
             return [view('V9.3H-SK','SIMPLE',side,strong,candidate,ready),view('V9.3S','SIMPLE',side,strong,candidate,ready),o84]
         p,_,_=pre93(symbol,strict,price,fee,slip) if valid else (None,'STALE',None)
+        def smc_plan(p):
+            side=p['direction'];suffix='long' if side=='LONG' else 'short'
+            return dict(p,side=side,style='SMC_MTF_V2',quality=p['quality_score'],cycle=str(strict.get('v92_event_'+suffix,'')),trigger=str(strict.get('trigger','V9.2 STRICT')))
+        if p:self.plans[symbol]['V9.3S']=smc_plan(p)
         o93=view('V9.3S','SMC92',a92,st92,p['direction'] if p else None,valid)
         if base=='CL':
             p,_,_=preh(symbol,strict,price,fee,slip) if valid else (None,'STALE',None)
+            if p:self.plans[symbol]['V9.3H-SK']=smc_plan(p)
             oh=view('V9.3H-SK','SMC92',a92,st92,p['direction'] if p else None,valid)
         elif base in ('SOL','XAU'):
             hclose=bar//3600*3600;fresh=bool(len(sk_rows)>=sk.MIN_H1 and stamp(sk_rows,3600)==hclose)
@@ -66,7 +81,10 @@ class Shadow:
                 side=self.sk_cache[key]
                 if bar==hclose:
                     d=sk.diagnose(symbol,sk_rows,hclose,price,fee,slip)
-                    if d.get('status')=='CANDIDATE':cand=d.get('side')
+                    self.indicators[symbol]['SK']=d
+                    if d.get('status')=='CANDIDATE':
+                        cand=d.get('side')
+                        self.plans[symbol]['V9.3H-SK']=dict(d,style='SPECIAL_K_QUALITY',profile='',quality=0,cycle=str(hclose),trigger='H1 SPECIAL K + QUALITY')
             oh=view('V9.3H-SK','SK',side,True,cand,fresh)
         else:oh=view('V9.3H-SK','DISABLED','NEUTRAL',False,None,False)
         return [oh,o93,o84]

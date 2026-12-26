@@ -83,6 +83,10 @@ class Position:
     v92_profile: str = ""
     v92_m15_seen: str = ""
     v92_opposing_count: int = 0
+    council_origin: str = ""
+    council_reduced: bool = False
+    council_last_review: int = -1
+    council_opp_streak: int = 0
 
 
 class TradingBot:
