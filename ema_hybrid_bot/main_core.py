@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 from adaptive_v2 import record_version
+from tri_core_display import name as display_name
 from accounting_v21 import VERSION, LEGACY_RATE, fee_schedule, account_snapshot, mark_from_ticker, settle_funding, record_size_change
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -137,6 +138,8 @@ def _ema_runtime_text(text: str) -> str:
     is_report = any(marker in upper for marker in (
         "EMA HYBRID ADVANCED STATS",
         "EMA HYBRID — STATS",
+        "TRI-CORE — STATS",
+        "STRATEGY LOGIC",
         "PAPER TRADE STATS REFRESHED",
         "OVERALL —",
         "BY ENGINE —",
@@ -1070,7 +1073,7 @@ class Bot(base.Bot):
                                              pending_orders, val)
 
         out = [
-            "📊 EMA HYBRID — STATS V5 (DETAIL)",
+            f"📊 {display_name(self)} — STATS V5 (DETAIL)",
             f"Active Strategy: {getattr(self,'active_policy',self.strat.strategy_version)}",
             f"Accounting {VERSION} | {self.cfg.exchange_id.upper()} | Taker {self.cfg.fee_rate*100:.3f}%",
             f"Wallet {money(balance)} | Equity {money(account['equity'])}",
@@ -1182,13 +1185,18 @@ class Bot(base.Bot):
 
         active = str(getattr(self,"active_policy",self.strat.strategy_version))
         active_m = metrics([r for r in version_rows if str(r.get("strategy_version")) == active])
-        other_m = metrics([r for r in version_rows if str(r.get("strategy_version")) != active])
+        xau_active=None
+        if getattr(self,"xau_paper_enabled",False):
+            from xau_paper_engine import m15_profile, M15_VERSION, ENGINE
+            xau_active=M15_VERSION if m15_profile() else ENGINE
+        xau_m=metrics([r for r in version_rows if str(r.get("strategy_version"))==xau_active]) if xau_active else None
+        other_m=metrics([r for r in version_rows if str(r.get("strategy_version")) not in {active,xau_active}])
         open_count = sum(bool((self.state.get(symbol) or {}).get("pos")) for symbol in self.cfg.symbols)
         be = all_m["n"] - all_m["w"] - all_m["l"]
         exits = grouped("exit_type", rows)
         r_text = f"{all_m['avg_r']:+.2f}R" if all_m["r_count"] else "N/A"
         out = [
-            f"📊 EMA HYBRID {active} — PAPER",
+            f"📊 {display_name(self)} — STATS PAPER",
             f"Exchange: {self.cfg.exchange_id.upper()} | Stats since: {since_label}",
             "",
             f"📌 OPEN POSITIONS ({open_count})",
@@ -1213,7 +1221,7 @@ class Bot(base.Bot):
             "", "📈 OVERALL — SINCE RESET", sep,
             f"Trades: {all_m['n']} ({all_m['w']}W / {all_m['l']}L / {be}BE)",
             f"Win rate: {all_m['wr']:.1f}%" if all_m["n"] else "Win rate: N/A",
-            f"TP1: {all_m['tp1']} | TP2: {len(exits.get('TP2', []))} | SL: {len(exits.get('SL', []))} | Locked: {len(exits.get('TP1_LOCK', []))}",
+            f"TP1: {all_m['tp1']} | TP2: {len(exits.get('TP2', []))} | Single TP: {len(exits.get('TP_SINGLE', []))} | SL: {len(exits.get('SL', []))} | Locked: {len(exits.get('TP1_LOCK', []))}",
             f"Gross PnL: {money(all_m['gross_realized'], True)} | Net: {money(all_m['net'], True)}",
             f"Fees: ${all_m['fees']:.4f} | Funding cost: ${all_m['funding']:+.4f}",
             f"Profit Factor: {ratio(all_m)} | Avg R: {r_text}",
@@ -1222,6 +1230,8 @@ class Bot(base.Bot):
             "", "🧬 BY STRATEGY VERSION", sep,
             row(active + " (active)", active_m),
         ])
+        if xau_m is not None:
+            out.append(row("XAU V1.1 (active)", xau_m))
         if other_m["n"]:
             out.append(row("Earlier / other versions", other_m))
         out.extend(["", "🌐 BY SYMBOL", sep, *groups("symbol", rows, symbol=True),
@@ -1276,8 +1286,8 @@ class Bot(base.Bot):
 
         balance = await self.client.fetch_balance_usdt()
         _LOG.info(
-            "=== EMA HYBRID %s [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
-            getattr(self,"active_policy",self.strat.strategy_version),
+            "=== %s | %s [%s] symbols=%s margin=$%.2f leverage=x%d max_pos=%d balance=%.2f ===",
+            display_name(self),getattr(self,"active_policy",self.strat.strategy_version),
             "PAPER" if self.cfg.paper else "LIVE", self.cfg.symbols,
             self.cfg.margin_per_position_usd, self.cfg.leverage, self.cfg.max_positions, balance,
         )
@@ -1290,7 +1300,7 @@ class Bot(base.Bot):
             if getattr(self,"active_policy",None) in {"DUAL_SELECTIVE_PAPER","DUAL_FIRST_VALID_PAPER"}:
                 selective=self.active_policy=="DUAL_SELECTIVE_PAPER"
                 await self.tg.send_text(
-                    f"EMA Hybrid {'3 ENGINE FIRST VALID' if getattr(self,'xau_paper_enabled',False) and not selective else 'DUAL SELECTIVE' if selective else 'DUAL FIRST VALID'} — {mode}\n"
+                    f"{display_name(self)} — {mode}\n"
                     f"Balance {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f} x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"
                     + ("TH V2.2 Score≥85 priority; EMA V3.1B Score≥80 + strong TH support; opposing veto\n"
                        if selective else "Independent entries: TH V2.2 Score≥85 priority; EMA V3.1B Score≥80; no mutual veto\n")
@@ -1298,7 +1308,7 @@ class Bot(base.Bot):
                     + (f"XAU V1.1 {self._xau_profile_label()} | TP 1.35R single | risk 0.25% cap | separate MT5 signal-only\n" if getattr(self,"xau_paper_enabled",False) else "XAU entry disabled\n")
                     + "Cost cap 0.20R | one position per symbol\n"
                     "SL: TH 1.8 ATR / EMA structural | TP1 1.22R 70% -> BE+0.15R | TP2 1.68R\n"
-                    "Engines share PAPER account. /statsshadow historical runoff only."
+                    "Engines share PAPER account. /logic strategy details | /statsshadow historical runoff only."
                 )
             elif getattr(self,"active_policy",None)=="TH_V22_PRIMARY":
                 await self.tg.send_text(
@@ -1355,8 +1365,8 @@ class Bot(base.Bot):
             "[EMA CHART] renderer=%s | Telegram photo pipeline inherited and active",
             getattr(ema_build_entry_chart, "__module__", "unknown"),
         )
-        _LOG.info("EMA Hybrid %s startup complete: position/pending lifecycle + shared risk alerts active",
-                  getattr(self,"active_policy",self.strat.strategy_version))
+        _LOG.info("%s | %s startup complete: position/pending lifecycle + shared risk alerts active",
+                  display_name(self),getattr(self,"active_policy",self.strat.strategy_version))
 
 
 async def _main():

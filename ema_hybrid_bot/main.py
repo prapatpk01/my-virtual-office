@@ -30,6 +30,7 @@ from accounting_v21 import account_snapshot, entry_size, fill_metadata, VERSION
 from paper_epoch import reset_if_requested
 from fx_session import fx_entry_session, format_next_open
 import primary_runtime as pr
+from tri_core_display import name as display_name, logic_report
 from trend_hunter_v22.engine import health_review
 
 _LOG = core._LOG
@@ -72,8 +73,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
         if cmd in ("/help", "/start"):
             await self.tg.send_text(
-                "🤖 EMA Hybrid — Telegram Commands\n"
+                f"🤖 {display_name(self)} — Telegram Commands\n"
                 "/help — แสดงคำสั่งทั้งหมด\n"
+                "/logic — กลยุทธ์ Entry / Filter / Exit / Risk ของทุก Engine\n"
                 "/status — สถานะสัญลักษณ์และการสแกน\n"
                 "/positions — Position + PnL + TP + Health score\n"
                 "/balance — แยกยอด PAPER และบัญชี Bitget จริง (read-only)\n"
@@ -90,6 +92,17 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             )
             return
 
+        if cmd == "/logic":
+            report=logic_report(self)
+            chunk=""
+            for line in report.splitlines():
+                if chunk and len(chunk)+len(line)+1>3500:
+                    await self.tg.send_text(chunk)
+                    chunk=""
+                chunk+=("\n" if chunk else "")+line
+            if chunk:await self.tg.send_text(chunk)
+            return
+
         if cmd == "/xausignal":
             scanner = getattr(self, "_xau_signal", None)
             await self.tg.send_text(scanner.status() if scanner else "XAU CHALLENGE V1.1 SIGNAL ONLY — scanner unavailable; no orders")
@@ -100,7 +113,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
 
         if cmd == "/status":
-            lines = ["🤖 EMA Hybrid — " + ("PAPER" if self.cfg.paper else "LIVE"),
+            lines = [f"🤖 {display_name(self)} — " + ("PAPER" if self.cfg.paper else "LIVE"),
                      "Running: " + ("YES" if self._running else "NO"),
                      f"Monitoring {MONITOR_VERSION} | Telegram: {self._tg_poll_monitor.status()}"]
             for symbol in self.cfg.symbols:
@@ -207,7 +220,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             return
         if cmd == "/mode":
             await self.tg.send_text(
-                "⚙️ Runtime Configuration\n"
+                f"⚙️ {display_name(self)} — Runtime Configuration\n"
                 f"Mode: PAPER | Strategy: {self.active_policy}\n"
                 f"Leverage: x{self.cfg.leverage}\n"
                 f"Margin/position: {self.cfg.margin_per_position_usd:.2f} USDT\n"
@@ -386,7 +399,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             state = "WATCH"
             status_line = "สัญญาณขัดแย้งกัน — เฝ้าดูเท่านั้น ยังไม่อนุญาตให้เข้าเทรด"
         caption = (
-            f"👀 *EMA HYBRID — {state}*\n"
+            f"👀 *{display_name(self)} — {state}*\n"
             f"*{symbol.split('/')[0]} {direction}* | Price `{market_px:.8g}`\n"
             f"Status: {status_line}\n" +
             (f"Regime: {engine_status.get('regime')} | Setup: {engine_status.get('trigger')} | ROC: {engine_status.get('roc')} | RVOL: {engine_status.get('rvol')}\n" if engine_status.get("strategy_version") in {"V3.0", "V3.1B"} else f"SMC_ICT: `{smc}` | MA_CROSS: `{ma}`\n") +
@@ -1204,7 +1217,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 # Keep operational gates visible even when a previous decision exists.
                 reason = latest if latest and view.startswith("15M ") else "preview / waiting next closed bar" if view.startswith("PREVIEW") else view[:100]
                 flat.append(f"{symbol.split('/')[0]}={reason}")
-        _LOG.info("[EMA %s heartbeat] PAPER | flat=%s | TG=%s", self.active_policy,
+        _LOG.info("[EMA %s heartbeat] PAPER | %s | flat=%s | TG=%s", self.active_policy,display_name(self),
                   "; ".join(flat) or "none", self._tg_poll_monitor.status())
 
     def _view_line(self, symbol: str):
@@ -1253,8 +1266,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | %s | TH_V22 PRIORITY | EMA_V31B %s | mode=PAPER",
-                  self.active_policy,"SELECTIVE" if pr.is_selective(self) else "INDEPENDENT")
+        _LOG.info("[EMA HYBRID ROUTER] startup | %s | %s | TH_V22 PRIORITY | EMA_V31B %s | mode=PAPER",
+                  display_name(self),self.active_policy,"SELECTIVE" if pr.is_selective(self) else "INDEPENDENT")
         _LOG.info("[EMA 3 ENGINE | XAU] enabled=%s | %s | %s | single TP=1.35R risk=0.25%% cost<=0.20R | PAPER only",self.xau_paper_enabled,self._xau_profile_label(),"ADX>=20 CHOP<=58 SL=4.5ATR M15 max5" if self._xau_profile_label()=="H4/H1/M15" else "ADX>=22 CHOP<=55 SL=2.5ATR H1 max3")
         _LOG.info("[EMA STATS] layout=compact | /statsdetail=full journal analytics")
         return await super().start()
