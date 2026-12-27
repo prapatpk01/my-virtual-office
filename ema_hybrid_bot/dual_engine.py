@@ -24,13 +24,23 @@ class Arbitration:
     agreeing: tuple[str,...]=()
 
 def arbitrate(votes,*,policy='VETO_CONTEXT',prefer='TH_V22',position_open=False,pending=False,slots_available=True):
-    if policy not in ('OR','VETO_CONTEXT','CONSENSUS') or prefer not in ('EMA_V31B','TH_V22'):
+    if policy not in ('OR','VETO_CONTEXT','CONSENSUS','FIRST_VALID') or prefer not in ('EMA_V31B','TH_V22'):
         raise ValueError('invalid arbitration policy')
     if len(votes)!=2 or {v.engine for v in votes}!={'EMA_V31B','TH_V22'}:raise ValueError('two distinct votes required')
     if position_open:return Arbitration('HOLD',None,0,'POSITION_OPEN')
     if pending:return Arbitration('WAIT',None,0,'PENDING')
     if not slots_available:return Arbitration('WAIT',None,0,'MAX_POSITIONS')
     enabled=[v for v in votes if v.enabled]
+    if policy=='FIRST_VALID':
+        # Independent fresh candidates only. Bias/context of the peer is
+        # diagnostic; even opposite simultaneous setups use explicit priority.
+        candidates=[v for v in enabled if v.ready and v.candidate]
+        if not candidates:
+            return Arbitration('WAIT',None,0,'ENGINE_DATA_STALE' if any(not v.ready for v in enabled) else 'NO_CANDIDATE')
+        winner=next((v for v in candidates if v.engine==prefer),candidates[0])
+        reason='SIMULTANEOUS_PRIORITY' if len(candidates)>1 else 'FIRST_VALID'
+        return Arbitration('ENTER',winner.engine,winner.candidate,reason,
+                           tuple(v.engine for v in candidates if v.candidate==winner.candidate))
     if any(not v.ready for v in enabled):return Arbitration('WAIT',None,0,'ENGINE_DATA_STALE')
     candidates=[v for v in enabled if v.candidate]
     if not candidates:return Arbitration('WAIT',None,0,'NO_CANDIDATE')

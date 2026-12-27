@@ -28,6 +28,20 @@ class TestDual(unittest.TestCase):
   self.assertEqual(arbitrate(v,pending=True).reason,'PENDING')
   self.assertEqual(arbitrate(v,slots_available=False).reason,'MAX_POSITIONS')
   self.assertEqual(arbitrate([Vote(N,1),Vote(T,ready=False)]).reason,'ENGINE_DATA_STALE')
+ def test_first_valid_ignores_opposing_bias(self):
+  v=[Vote(N,1,1,True),Vote(T,0,-1,True)]
+  a=arbitrate(v,policy='FIRST_VALID')
+  self.assertEqual((a.action,a.selected,a.side,a.reason),('ENTER',N,1,'FIRST_VALID'))
+ def test_first_valid_priority_opposite_and_same(self):
+  for side in (-1,1):
+   a=arbitrate([Vote(N,1),Vote(T,side)],policy='FIRST_VALID')
+   self.assertEqual((a.selected,a.side,a.reason),(T,side,'SIMULTANEOUS_PRIORITY'))
+ def test_first_valid_own_freshness_and_shared_limits(self):
+  v=[Vote(N,1,ready=True),Vote(T,-1,ready=False)]
+  self.assertEqual(arbitrate(v,policy='FIRST_VALID').selected,N)
+  self.assertEqual(arbitrate(v,policy='FIRST_VALID',position_open=True).action,'HOLD')
+  self.assertEqual(arbitrate(v,policy='FIRST_VALID',slots_available=False).reason,'MAX_POSITIONS')
+  self.assertEqual(arbitrate([Vote(N,ready=True),Vote(T,-1,ready=False)],policy='FIRST_VALID').reason,'ENGINE_DATA_STALE')
  def test_reject_bad_inputs(self):
   with self.assertRaises(ValueError):arbitrate([Vote(N),Vote(N)])
   with self.assertRaises(ValueError):Vote(T,2)

@@ -125,7 +125,31 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         await self.enter();self.assertFalse(self.bot.client._paper_positions)
         self.st.pop('primary_scan_ts',None)
         self.ema_candidate(support=False)
+        await self.enter();self.assertEqual(self.st['pos']['engine'],'EMA_V31B')
+    async def test_selective_retained_support_gate(self):
+        self.bot.active_policy=pr.SELECTIVE_VERSION
+        self.ema_candidate(support=False)
         await self.enter();self.assertFalse(self.bot.client._paper_positions)
+    async def test_first_valid_ema_opposite_context_and_stale_th(self):
+        self.ema_candidate()
+        self.result.votes=(Vote('EMA_V31B',1,1,True),Vote('TH_V22',0,-1,True,ready=False))
+        await self.enter()
+        self.assertEqual(self.st['pos']['engine'],'EMA_V31B')
+        self.assertEqual(self.st['pos']['strategy_version'],pr.VERSION)
+    async def test_first_valid_priority_actual_fill(self):
+        self.ema_candidate()
+        self.result.hunter_signal=self.hunter
+        self.result.hunter_status={'reason':'SIGNAL_CONFIRMED'}
+        self.result.votes=(Vote('EMA_V31B',-1,-1,True),Vote('TH_V22',1,1,True))
+        self.result.decision=Arbitration('ENTER','TH_V22',1,'SIMULTANEOUS_PRIORITY')
+        await self.enter()
+        self.assertEqual(self.st['pos']['engine'],'TH_V22')
+        self.assertEqual(self.st['pos']['side'],'long')
+        self.assertEqual(len(self.bot.client._paper_positions),1)
+    def test_policy_config(self):
+        with patch.dict(os.environ,{'EMA_DUAL_POLICY':'FIRST_VALID'}):self.assertEqual(pr.configured_version(),pr.VERSION)
+        with patch.dict(os.environ,{'EMA_DUAL_POLICY':'SELECTIVE'}):self.assertEqual(pr.configured_version(),pr.SELECTIVE_VERSION)
+
     async def test_ema_fill_keeps_original_structural_stop(self):
         self.ema_candidate()
         real=self.bot.client.create_order
@@ -173,7 +197,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(logs.output),1)
         msg=logs.output[0]
         self.assertNotIn('\n',msg)
-        for token in ('[DUAL PAPER | SCAN]','V2.2 PRIORITY','ADX=17.40/18','Score=N/A/85','V3.1B SELECTIVE/VETO','ADX=23.00/22','RVOL=1.30x','[DUAL PAPER | DECISION]','WAIT:NO_CANDIDATE'):
+        for token in ('[DUAL PAPER | SCAN]','V2.2 PRIORITY','ADX=17.40/18','Score=N/A/85','V3.1B INDEPENDENT','ADX=23.00/22','RVOL=1.30x','[DUAL PAPER | DECISION]','WAIT:NO_CANDIDATE'):
             self.assertIn(token,msg)
         self.assertFalse(self.bot.client._paper_positions)
         with self.assertNoLogs('precision_structure',level='INFO'):

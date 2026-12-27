@@ -83,3 +83,15 @@ fill; 1.22R 70% TP1, BE+0.15R, 1.68R TP2. Host quote/spread/net RR/lot/margin
 checks remain active, TH retains its .20R cost cap. XAU remains entry-disabled.
 The old shadow ledger is retained separately; existing hypothetical positions
 run off, no new shadow entries, no transfers or merged stats. No LIVE execution.
+
+## Independent first-valid PAPER experiment (owner approved)
+The default EMA_DUAL_POLICY is FIRST_VALID. V2.2 score85 and V3.1B score80
+keep their independent setup and execution gates, but no peer context veto or
+support requirement. Both valid at the same scan: TH wins, even if opposite.
+Only ready candidates qualify; if neither ready candidate qualifies, wait.
+Shared PAPER ledger, one position/symbol, max2, existing SL/TP and symbol/session
+rules unchanged. XAU remains disabled as before. DUAL_SELECTIVE_PAPER is preserved
+for a later trial (EMA_DUAL_POLICY=SELECTIVE). New records are tagged
+DUAL_FIRST_VALID_PAPER; earlier trades retain policy/version and risk plan.
+No new shadow entries, no stats reset, no LIVE. The earlier OR backtest used a
+different native score policy and opposing-candidate veto, not this exact preset.

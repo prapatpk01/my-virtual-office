@@ -206,7 +206,9 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 f"Leverage: x{self.cfg.leverage}\n"
                 f"Margin/position: {self.cfg.margin_per_position_usd:.2f} USDT\n"
                 f"Max positions: {self.cfg.max_positions}\n" +
-                "Engines: TH V2.2 ≥85 (priority) | EMA V3.1B ≥80 + strong TH support | mutual veto | /statsshadow"
+                ("Engines: TH V2.2 ≥85 (priority) | EMA V3.1B ≥80 + strong TH support | mutual veto | /statsshadow"
+                 if pr.is_selective(self) else
+                 "Engines: TH V2.2 ≥85 priority | EMA V3.1B ≥80 independent | FIRST_VALID no veto | /statsshadow")
             )
             return
 
@@ -245,7 +247,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                       reset["archived_positions"], reset["archived_pending"],
                       reset["archived_journal_lines"], len(reset["archived_files"]))
         super().__init__()
-        self.active_policy = pr.VERSION
+        self.active_policy = pr.configured_version()
         try:
             self._shadow = pr.ShadowLedger(os.path.join(self.cfg.state_dir, "ema_dual_shadow_v1.json"))
         except (ValueError,OSError,TypeError) as exc:
@@ -256,7 +258,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         self._tg_poll_monitor = TelegramPollMonitor(self.tg)
         self.tg.get_updates = self._tg_poll_monitor.get_updates
         _LOG.info("[PAPER GUARD] strategy=%s mode=PAPER exchange=%s leverage=x%s", version, self.cfg.exchange_id, self.cfg.leverage)
-        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | TH V2.2 Score85 PRIORITY | EMA V3.1B Score80 + strong TH support | MUTUAL VETO | SHADOW RUNOFF ONLY")
+        _LOG.info("[EMA HYBRID ROUTER] ACTIVE | %s | TH V2.2 Score85 PRIORITY | EMA V3.1B Score80 | %s | SHADOW RUNOFF ONLY",self.active_policy,
+                  "strong TH support / MUTUAL VETO" if pr.is_selective(self) else "INDEPENDENT FIRST VALID / NO VETO")
         self.fx_24_5_enabled = os.getenv("FX_24_5_ENABLED", "true").strip().lower() in {
             "1", "true", "yes", "on",
         }
@@ -440,7 +443,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             self._scan_note(symbol,"INVALID_QUOTE | waiting for valid bid/ask/last")
             return
         result=pr.evaluate(self,symbol,data,ticker,as_of,st,True)
-        if any(v.enabled and not v.ready for v in result.votes):
+        if any(v.enabled and not v.ready for v in result.votes) and (pr.is_selective(self) or result.decision.action!="ENTER"):
             self._view[symbol]="DUAL PAPER | STALE_OR_WARMUP"
             self._scan_note(symbol,f"STALE_OR_WARMUP | native_ready={result.votes[0].ready} hunter_ready={result.votes[1].ready} | frames={ [len(f) for f in data[:4]] }")
             return
@@ -453,7 +456,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         # One physical log record per symbol/closed scan, so Railway keeps
         # the two engine diagnostics and arbitration together in one row.
         try:
-            details=" || ".join(pr.scan_details(result,data,q,as_of))
+            details=f"Policy={getattr(self,'active_policy',pr.VERSION)} | "+" || ".join(pr.scan_details(result,data,q,as_of,selective=pr.is_selective(self)))
         except Exception:
             details="INDICATOR_DIAGNOSTICS_UNAVAILABLE"
             _LOG.exception("[%s] scan diagnostics unavailable; decision unchanged",symbol)
@@ -473,7 +476,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         side="long" if d.side==1 else "short"
         entry=q[0]
         if is_th:
-            if hs is None or hs.action!="ENTER" or hs.levels is None or hs.side.lower()!=side or (score or 0)<85:
+            if not hv.ready or hs is None or hs.action!="ENTER" or hs.levels is None or hs.side.lower()!=side or (score or 0)<85:
                 _LOG.info("[%s] [DUAL PAPER | EXEC] BLOCK invalid TH candidate",symbol)
                 return
             risk=abs(hs.levels.entry_reference-hs.levels.stop)
@@ -483,9 +486,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             engine="TH_V22";label="TREND HUNTER V2.2";setup="TH_PULLBACK"
             chart_frame,step,context,ema_fast,ema_slow=data[2],data[4],data[5],9,30
         elif d.selected=="EMA_V31B":
-            if (ns is None or (score or 0)<80 or hv.bias!=d.side or not hv.strong
+            if (not nv.ready or ns is None or (score or 0)<80
+                    or (pr.is_selective(self) and (hv.bias!=d.side or not hv.strong))
                     or ns.side.value.lower()!=side or not nst.get("event")):
-                _LOG.info("[%s] [DUAL PAPER | EXEC] BLOCK EMA requires score80 + strong TH support + event",symbol)
+                _LOG.info("[%s] [DUAL PAPER | EXEC] BLOCK EMA candidate requirements | policy=%s",symbol,getattr(self,"active_policy",pr.VERSION))
                 return
             sl=float(ns.stop_loss);atr=float(ns.atr15)
             if not risk_ok(entry,sl,atr,side):
@@ -537,11 +541,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             amount=qty,initial_amount=qty,margin_usd=margin,leverage=self.cfg.leverage,notional_usd=notional,
             opened_ms=int(time.time()*1000),exit_bar=None,best_price=fill,lock_stage=0,
             setup=setup,trigger=tag,strategy_id=engine,
-            engine=engine,strategy_version=pr.VERSION,entry_score=score,
+            engine=engine,strategy_version=getattr(self,"active_policy",pr.VERSION),entry_score=score,
             entry_trigger=trigger,arbitration=d.reason,entry_tf=f"{step}m",
             context_tf=f"{context//60}h",entry_diagnostics=dict(diag,projected_net_rr=rr,
-                ema_veto_bias=nv.bias,ema_veto_strong=nv.strong,th_support_bias=hv.bias,
-                th_support_strong=hv.strong),tp1_net_pnl=0.,tp1_gross_pnl=0.,
+                ema_context_bias=nv.bias,ema_context_strong=nv.strong,th_context_bias=hv.bias,
+                th_context_strong=hv.strong),tp1_net_pnl=0.,tp1_gross_pnl=0.,
             tp1_fees=0.,mfe_r=0.,mae_r=0.,invalid_fill=invalid_fill)
         st["pos"].update(fill_metadata(order,fill,qty,self.cfg.leverage,self.cfg.exchange_id,self.cfg.fee_rate))
         if is_th:st.setdefault("hunter",{})["last_entry_ts"]=hs.ts
@@ -1109,7 +1113,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         return result
 
     async def start(self):
-        _LOG.info("[EMA HYBRID ROUTER] startup | DUAL_SELECTIVE_PAPER | TH_V22 PRIORITY | EMA_V31B SELECTIVE | mode=PAPER")
+        _LOG.info("[EMA HYBRID ROUTER] startup | %s | TH_V22 PRIORITY | EMA_V31B %s | mode=PAPER",
+                  self.active_policy,"SELECTIVE" if pr.is_selective(self) else "INDEPENDENT")
         _LOG.info("[EMA STATS] layout=compact | /statsdetail=full journal analytics")
         return await super().start()
 

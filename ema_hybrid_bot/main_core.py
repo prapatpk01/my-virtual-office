@@ -627,11 +627,11 @@ class Bot(base.Bot):
         ticker = await self.client.fetch_ticker(symbol)
         price = float((ticker or {}).get("last") or 0.0)
         if price <= 0:
-            if pos.get("engine")=="TH_V22" or record_version(pos)=="DUAL_SELECTIVE_PAPER":return None
+            if pos.get("engine")=="TH_V22" or record_version(pos) in {"DUAL_SELECTIVE_PAPER","DUAL_FIRST_VALID_PAPER"}:return None
             return await super()._manage(symbol, st)
 
         # Sample excursion for new V2.2 positions only; no change to exit decisions.
-        if record_version(pos) in {"V2.2","V3.0","V3.1B","TH_V22_PRIMARY","DUAL_SELECTIVE_PAPER"} and risk > 0 and pos.get("mfe_r") is not None:
+        if record_version(pos) in {"V2.2","V3.0","V3.1B","TH_V22_PRIMARY","DUAL_SELECTIVE_PAPER","DUAL_FIRST_VALID_PAPER"} and risk > 0 and pos.get("mfe_r") is not None:
             move = (price-entry)/risk * (1 if side == "long" else -1)
             mfe, mae = max(pos["mfe_r"], move), max(pos["mae_r"], -move)
             if mfe != pos["mfe_r"] or mae != pos["mae_r"]:
@@ -643,7 +643,7 @@ class Bot(base.Bot):
         # Only a target explicitly tagged from a confirmed 15M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
         is_th = pos.get("engine") == "TH_V22"
-        fixed_dual = is_th or record_version(pos)=="DUAL_SELECTIVE_PAPER"
+        fixed_dual = is_th or record_version(pos) in {"DUAL_SELECTIVE_PAPER","DUAL_FIRST_VALID_PAPER"}
         is_ma_cross = trigger_tag.startswith("MA_CROSS|") or is_th
         # MA_CROSS risk is defined by the original structural stop, not a
         # mutable/stale cached risk value or the post-TP1 active stop.
@@ -1276,12 +1276,14 @@ class Bot(base.Bot):
         if self.tg.enabled:
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
-            if getattr(self,"active_policy",None)=="DUAL_SELECTIVE_PAPER":
+            if getattr(self,"active_policy",None) in {"DUAL_SELECTIVE_PAPER","DUAL_FIRST_VALID_PAPER"}:
+                selective=self.active_policy=="DUAL_SELECTIVE_PAPER"
                 await self.tg.send_text(
-                    f"EMA Hybrid DUAL SELECTIVE — {mode}\n"
+                    f"EMA Hybrid {'DUAL SELECTIVE' if selective else 'DUAL FIRST VALID'} — {mode}\n"
                     f"Balance {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f} x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"
-                    "TH V2.2 Score≥85 priority; EMA V3.1B Score≥80 + strong TH support; opposing veto\n"
-                    "BTC/SOL M15/H1; CL TH M30/H2, EMA M15/H1; XAU entry disabled\n"
+                    + ("TH V2.2 Score≥85 priority; EMA V3.1B Score≥80 + strong TH support; opposing veto\n"
+                       if selective else "Independent entries: TH V2.2 Score≥85 priority; EMA V3.1B Score≥80; no mutual veto\n")
+                    + "BTC/SOL M15/H1; CL TH M30/H2, EMA M15/H1; XAU entry disabled\n"
                     "SL: TH 1.8 ATR / EMA structural | TP1 1.22R 70% -> BE+0.15R | TP2 1.68R\n"
                     "Both engines use shared PAPER account. /statsshadow historical runoff only."
                 )

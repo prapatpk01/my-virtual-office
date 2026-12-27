@@ -21,3 +21,20 @@ def evaluate_primary_selective(strategy, symbol, native_h1, native_m15,
         policy="VETO_CONTEXT", prefer="TH_V22", native_min_score=EMA_MIN_SCORE,
         native_support_required=True, native_entry_enabled=allow_secondary,
     )
+
+def evaluate_first_valid(strategy, symbol, native_h1, native_m15,
+                         hunter_bars, hunter_context, *, as_of, price,
+                         bid, ask, native_state=None, hunter_state=None,
+                         position_open=False, pending=False, slots_available=True,
+                         allow_secondary=True):
+    """Independent setups, V2.2 priority even on simultaneous opposition.
+    Keep native score80, own market/risk/quality rules and host symbol gates.
+    """
+    return evaluate_pair(
+        strategy,symbol,native_h1,native_m15,hunter_bars,hunter_context,
+        as_of=as_of,price=price,bid=bid,ask=ask,native_state=native_state,
+        hunter_state=hunter_state,position_open=position_open,pending=pending,
+        slots_available=slots_available,policy="FIRST_VALID",prefer="TH_V22",
+        native_min_score=EMA_MIN_SCORE,native_support_required=False,
+        native_entry_enabled=allow_secondary,
+    )
