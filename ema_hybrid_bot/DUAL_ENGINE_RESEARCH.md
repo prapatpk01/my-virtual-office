@@ -72,3 +72,14 @@ CL uses 30M/2H; BTC/SOL 15M/1H. All legacy positions retain their original
 entry metadata and exit manager. Primary risk uses existing quantized order
 sizing and execution-quality gates (so forward results may differ from the
 historical OHLC simulation). No LIVE execution; no stats reset.
+
+## PAPER promotion (owner approved)
+The shared PAPER account now routes PRIMARY_SELECTIVE, with TH score85 priority
+and EMA score80 plus strong matching TH support. Existing actual positions and
+account/journal are preserved. New fills carry DUAL_SELECTIVE_PAPER policy and
+immutable TH_V22 or EMA_V31B ownership. Both use the same terminal fixed R
+manager: TH ATR distance; EMA structural stop, adjusted targets from actual
+fill; 1.22R 70% TP1, BE+0.15R, 1.68R TP2. Host quote/spread/net RR/lot/margin
+checks remain active, TH retains its .20R cost cap. XAU remains entry-disabled.
+The old shadow ledger is retained separately; existing hypothetical positions
+run off, no new shadow entries, no transfers or merged stats. No LIVE execution.

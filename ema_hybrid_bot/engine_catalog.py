@@ -1,6 +1,6 @@
 """Only two candidate families for the next EMA Hybrid experiment.
 
-TH V2.2 is the PAPER entry primary, V3.1B is a veto and shadow candidate.
+TH V2.2 has PAPER priority; V3.1B is a selective entry and veto candidate.
 Legacy modules remain internal compatibility dependencies, not candidate engines.
 No arbitration, network, execution, state persistence or ledger reset here.
 """
@@ -15,7 +15,7 @@ class EngineSpec:
     role: str
 
 ENGINES=MappingProxyType({
-    'EMA_V31B':EngineSpec('EMA_V31B','EMA Hybrid V3.1B','VETO_AND_SHADOW'),
+    'EMA_V31B':EngineSpec('EMA_V31B','EMA Hybrid V3.1B','SELECTIVE_PAPER_AND_VETO'),
     'TH_V22':EngineSpec('TH_V22','Trend Hunter V2.2 Score85','PRIMARY_PAPER'),
 })
 ACTIVE_ENGINE='EMA_V31B'  # Native strategy facade only; host primary is TH_V22.

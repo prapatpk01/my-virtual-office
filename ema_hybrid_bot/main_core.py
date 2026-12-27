@@ -59,6 +59,8 @@ def _ohlcv_to_df(raw):
 
 def _setup_key_from_trigger(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "EMA_V31B" in t:
+        return "EMA_V31B"
     if "TH_V22" in t:
         return "TH_V22"
     if "SMC_ICT" in t:
@@ -79,6 +81,7 @@ def _setup_label_from_trigger(trigger: str) -> str:
     key = _setup_key_from_trigger(trigger)
     return {
         "TH_V22": "TREND HUNTER V2.2",
+        "EMA_V31B": "EMA V3.1B",
         "SMC_ICT": "SMC/ICT LIMIT ENTRY",
         "MA_CROSS": "MA CROSSOVER",
         "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY",
@@ -203,6 +206,8 @@ class Bot(base.Bot):
     def _engine_from_record(record: dict) -> str:
         """Resolve engine attribution from immutable entry trigger before optional metadata."""
         trigger = str(record.get("trigger") or "").upper()
+        if "EMA_V31B" in trigger or record.get("engine")=="EMA_V31B":
+            return "EMA_V31B"
         if "TH_V22" in trigger or record.get("engine")=="TH_V22":
             return "TH_V22"
         if "SMC_ICT" in trigger:
@@ -517,6 +522,9 @@ class Bot(base.Bot):
                            "engine":"UNKNOWN", "recovered":True, "best_price":entry,
                            "margin_usd":amount*entry/self.cfg.leverage,
                            "leverage":self.cfg.leverage, "notional_usd":amount*entry}
+                if pos.get("invalid_fill"):
+                    st["pos"]=pos
+                    continue
                 native_sl, native_tp = float(account.get("sl") or 0), float(account.get("tp") or 0)
                 sign = 1 if side=="long" else -1
                 # Recover the original persisted paper levels if an earlier
@@ -546,6 +554,8 @@ class Bot(base.Bot):
             entry = float(pos.get("entry") or 0.0)
             sl = float(pos.get("sl") or 0.0)
             if entry <= 0 or side not in ("long", "short"):
+                continue
+            if pos.get("invalid_fill"):
                 continue
             # Recover incomplete legacy PAPER risk plans immediately at startup,
             # not only when a user happens to request /stats.
@@ -586,6 +596,8 @@ class Bot(base.Bot):
 
     async def _manage(self, symbol: str, st: dict):
         pos = st.get("pos") or {}
+        if pos.get("invalid_fill") and self.cfg.paper:
+            return await self._close_market(symbol,st,"INVALID_FILL_RISK")
         side = str(pos.get("side") or "").lower()
         entry = float(pos.get("entry") or 0.0)
         risk = float(pos.get("risk") or 0.0)
@@ -615,11 +627,11 @@ class Bot(base.Bot):
         ticker = await self.client.fetch_ticker(symbol)
         price = float((ticker or {}).get("last") or 0.0)
         if price <= 0:
-            if pos.get("engine")=="TH_V22":return None
+            if pos.get("engine")=="TH_V22" or record_version(pos)=="DUAL_SELECTIVE_PAPER":return None
             return await super()._manage(symbol, st)
 
         # Sample excursion for new V2.2 positions only; no change to exit decisions.
-        if record_version(pos) in {"V2.2","V3.0","V3.1B","TH_V22_PRIMARY"} and risk > 0 and pos.get("mfe_r") is not None:
+        if record_version(pos) in {"V2.2","V3.0","V3.1B","TH_V22_PRIMARY","DUAL_SELECTIVE_PAPER"} and risk > 0 and pos.get("mfe_r") is not None:
             move = (price-entry)/risk * (1 if side == "long" else -1)
             mfe, mae = max(pos["mfe_r"], move), max(pos["mae_r"], -move)
             if mfe != pos["mfe_r"] or mae != pos["mae_r"]:
@@ -631,6 +643,7 @@ class Bot(base.Bot):
         # Only a target explicitly tagged from a confirmed 15M swing may close a position.
         # Legacy/fallback numeric TP values are not trusted as Liquidity/Swing targets.
         is_th = pos.get("engine") == "TH_V22"
+        fixed_dual = is_th or record_version(pos)=="DUAL_SELECTIVE_PAPER"
         is_ma_cross = trigger_tag.startswith("MA_CROSS|") or is_th
         # MA_CROSS risk is defined by the original structural stop, not a
         # mutable/stale cached risk value or the post-TP1 active stop.
@@ -723,7 +736,7 @@ class Bot(base.Bot):
                     pos["sl"] = lock_sl
                     pos["lock_stage"] = 1
                     pos["native_sl_synced_stage"] = 1 if synced else 0
-                    if is_th and self.cfg.paper:
+                    if fixed_dual and self.cfg.paper:
                         leg=self.client._paper_positions.get(f"{symbol}||{side}")
                         if leg is not None:
                             leg.update(sl=lock_sl,tp=tp2)
@@ -770,7 +783,7 @@ class Bot(base.Bot):
             f"SL={float(pos.get('sl') or 0):.8g} | TP1={'DONE' if pos.get('tp1_done') else f'{self.TP1_R:.1f}R'} | "
             f"TP2={tp2:.8g} (1.68R)"
         )
-        if is_th:
+        if fixed_dual:
             return None
         return await super()._manage(symbol, st)
 
@@ -1263,7 +1276,16 @@ class Bot(base.Bot):
         if self.tg.enabled:
             asyncio.create_task(self._command_loop())
             mode = "PAPER" if self.cfg.paper else "LIVE"
-            if getattr(self,"active_policy",None)=="TH_V22_PRIMARY":
+            if getattr(self,"active_policy",None)=="DUAL_SELECTIVE_PAPER":
+                await self.tg.send_text(
+                    f"EMA Hybrid DUAL SELECTIVE — {mode}\n"
+                    f"Balance {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f} x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"
+                    "TH V2.2 Score≥85 priority; EMA V3.1B Score≥80 + strong TH support; opposing veto\n"
+                    "BTC/SOL M15/H1; CL TH M30/H2, EMA M15/H1; XAU entry disabled\n"
+                    "SL: TH 1.8 ATR / EMA structural | TP1 1.22R 70% -> BE+0.15R | TP2 1.68R\n"
+                    "Both engines use shared PAPER account. /statsshadow historical runoff only."
+                )
+            elif getattr(self,"active_policy",None)=="TH_V22_PRIMARY":
                 await self.tg.send_text(
                     f"EMA Hybrid TH V2.2 PRIMARY — {mode} | V3.1B VETO\n"
                     f"Balance {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f} x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"

@@ -5,7 +5,7 @@ import pandas as pd
 from primary_selective import evaluate_primary_selective
 from trend_hunter_v22.core import Candle
 
-VERSION = "TH_V22_PRIMARY"
+VERSION = "DUAL_SELECTIVE_PAPER"
 SHADOW_FEE = .0007  # per-side fee + execution reserve; funding not modeled
 
 def root(symbol):
@@ -73,13 +73,13 @@ def scan_details(result, data, q, as_of):
     score=val(h,'quality_score',0)
     return (
         f"{stamp} | Px={num(px,4)} | Spread={(ask-bid)/px*10000:.2f}bps | CLOSED bars | TH={step}M/{ctx//60}H EMA=15M/1H",
-        f"V2.2 PRIMARY | Bias={side(hv.bias)} | Candidate={side(hv.candidate)} | Ready={flag(hv.ready)} | Reason={hs.get('reason','N/A')} | "
+        f"V2.2 PRIORITY | Bias={side(hv.bias)} | Candidate={side(hv.candidate)} | SupportStrong={flag(hv.strong)} | Ready={flag(hv.ready)} | Reason={hs.get('reason','N/A')} | "
         f"Context EMA21/55={val(h,'context_ema21',4)}/{val(h,'context_ema55',4)} | EMA9/30/50={val(h,'ema_fast',4)}/{val(h,'ema_exit',4)}/{val(h,'ema_signal',4)} | "
         f"ADX={val(h,'adx')}/{22 if step==30 else 18} | ATR={val(h,'atr',4)} | BOS={side(h.get('bos_direction'))} | "
         f"Pullback={flag(h.get('pullback_candidate'))} | Score={score}/85 | RSI={val(h,'rsi14')} | "
         f"CHOP={val(h,'chop')} | CostR={val(h,'cost_r',3)}/0.20 | DistATR={val(h,'ema30_distance_atr')}/0.90",
-        f"V3.1B VETO | Bias={side(nv.bias)} | Strong={flag(nv.strong)} | Ready={flag(nv.ready)} | EntryVote={side(nv.candidate)} | "
-        f"Status={n.get('arbitration','N/A')} | Trigger={n.get('trigger','N/A')} | Score={val(n,'score',0)}/{val(n,'threshold',0)} | "
+        f"V3.1B SELECTIVE/VETO | Bias={side(nv.bias)} | Strong={flag(nv.strong)} | Ready={flag(nv.ready)} | EntryVote={side(nv.candidate)} | "
+        f"Status={n.get('arbitration','N/A')} | Trigger={n.get('trigger','N/A')} | Score={val(n,'score',0)}/80 | SetupMin={val(n,'threshold',0)} | "
         f"WMA10/20={val(n,'wma10_1h',4)}/{val(n,'wma20_1h',4)} | EMA13={val(n,'ema13',4)} | "
         f"ADX={val(n,'adx')}/22 | CHOP={val(n,'chop')}/55 | DI+/-={val(n,'pdi')}/{val(n,'mdi')} | "
         f"ROC={val(n,'roc',3)}% | RVOL={val(n,'rvol')}x | Structure={n.get('structure','N/A')} | OB={flag(n.get('ob_near'))}",

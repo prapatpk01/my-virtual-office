@@ -30,6 +30,8 @@ def _env_bool(name: str, default: bool) -> bool:
 
 def _setup_key(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "EMA_V31B" in t:
+        return "EMA_V31B"
     if "TH_V22" in t:
         return "TH_V22"
     if "BESIGHT_DYN_EARLY_" in t:
@@ -56,6 +58,7 @@ def _setup_key(trigger: str) -> str:
 def _setup_label(trigger: str) -> str:
     return {
         "TH_V22": "TREND HUNTER V2.2",
+        "EMA_V31B": "EMA V3.1B",
         "D_DYNAMIC_EARLY": "D · DYNAMIC EARLY ENTRY",
         "A_EMA_CROSS": "A · EMA8/13 CROSS",
         "B_PULLBACK_RECLAIM": "B · PULLBACK RECLAIM/BOS",

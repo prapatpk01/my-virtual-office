@@ -40,8 +40,9 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.hunter=Decision(1800000000,'ENTER','LONG','PULLBACK','SIGNAL_CONFIRMED',Levels(100,99,101.22,101.68,100.15,.7,.3),{'atr':1/1.8,'quality_score':90})
         self.result=NS(decision=Arbitration('ENTER','TH_V22',1,'SOLO_PASS'),hunter_signal=self.hunter,hunter_status={'reason':'SIGNAL_CONFIRMED'},votes=(Vote('EMA_V31B',0,1,True),Vote('TH_V22',1,1,True)))
     async def enter(self):
-        with patch('primary_runtime.evaluate',return_value=self.result),patch('main_core.ema_build_entry_chart',return_value=None):
+        with patch('primary_runtime.evaluate',return_value=self.result) as evaluate,patch('main_core.ema_build_entry_chart',return_value=None):
             await self.bot._scan_primary(self.sym,self.st)
+            if evaluate.called:self.assertIs(evaluate.call_args.args[-1],True)
     async def test_entry_tp1_tp2_ledger_and_cooldown(self):
         await self.enter()
         p=self.st['pos'];self.assertEqual(p['engine'],'TH_V22');self.assertAlmostEqual(p['amount'],4.)
@@ -81,6 +82,83 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reloaded.data['closed'][0]['engine'],'EMA_V31B')
         self.assertEqual(self.bot.client._paper_balance['USDT'],300.)
         self.assertEqual(self.bot.ema_journal,[])
+    def ema_candidate(self,side=1,score=80,support=True):
+        self.result.decision=Arbitration('ENTER','EMA_V31B',side,'SOLO_PASS')
+        self.result.native_signal=NS(side=NS(value='long' if side==1 else 'short'),stop_loss=99.1 if side==1 else 100.9,atr15=1.)
+        self.result.native_status={'score':score,'trigger':'CROSS','event':'event-1','ema13':100.}
+        self.result.hunter_signal=None
+        self.result.hunter_status={'reason':'NO_VALID_TRIGGER'}
+        self.result.votes=(Vote('EMA_V31B',side,side,True),Vote('TH_V22',0,side,support))
+    async def test_ema_secondary_actual_paper_tp1_tp2(self):
+        self.ema_candidate()
+        await self.enter()
+        p=self.st['pos']
+        self.assertEqual(p['engine'],'EMA_V31B')
+        self.assertEqual(p['strategy_version'],pr.VERSION)
+        self.assertEqual(self.st['v31b']['consumed_event'],'event-1')
+        self.assertAlmostEqual(p['sl'],99.1);self.assertAlmostEqual(p['tp1_price'],101.098)
+        self.assertAlmostEqual(p['tp'],101.512)
+        self.assertEqual(self.bot._shadow.data['positions'],{})
+        # waiting before TP1 must not invoke inherited dynamic exit
+        with patch.object(main_core.base.Bot,'_manage',AsyncMock(side_effect=AssertionError('legacy exit'))) as old:
+            self.px=100.5;await main_core.Bot._manage(self.bot,self.sym,self.st)
+            old.assert_not_awaited()
+        self.px=101.15;await main_core.Bot._manage(self.bot,self.sym,self.st)
+        self.assertTrue(p['tp1_done']);self.assertAlmostEqual(p['amount'],1.2)
+        self.assertAlmostEqual(p['sl'],100.135)
+        self.assertAlmostEqual(self.bot.client._paper_positions[self.sym+'||long']['sl'],100.135)
+        self.px=101.6;await main_core.Bot._manage(self.bot,self.sym,self.st)
+        self.assertIsNone(self.st['pos']);self.assertEqual(len(self.bot.ema_journal),1)
+        self.assertEqual(self.bot.ema_journal[0]['engine'],'EMA_V31B')
+        self.assertEqual(self.bot.ema_journal[0]['strategy_version'],pr.VERSION)
+        self.assertEqual(self.bot.ema_journal[0]['exit_type'],'TP2')
+        self.assertGreater(self.bot._symbol_cooldown_remaining(self.sym),0)
+    async def test_ema_short_sl(self):
+        self.ema_candidate(side=-1)
+        await self.enter()
+        self.assertEqual(self.st['pos']['side'],'short')
+        self.px=101;await main_core.Bot._manage(self.bot,self.sym,self.st)
+        self.assertEqual(self.bot.ema_journal[0]['engine'],'EMA_V31B')
+        self.assertEqual(self.bot.ema_journal[0]['exit_type'],'SL')
+    async def test_ema_score_and_support_guards(self):
+        self.ema_candidate(score=79)
+        await self.enter();self.assertFalse(self.bot.client._paper_positions)
+        self.st.pop('primary_scan_ts',None)
+        self.ema_candidate(support=False)
+        await self.enter();self.assertFalse(self.bot.client._paper_positions)
+    async def test_ema_fill_keeps_original_structural_stop(self):
+        self.ema_candidate()
+        real=self.bot.client.create_order
+        async def drift(*args,**kwargs):
+            self.px=100.04
+            return await real(*args,**kwargs)
+        with patch.object(self.bot.client,'create_order',side_effect=drift):
+            await self.enter()
+        p=self.st['pos']
+        self.assertAlmostEqual(p['entry'],100.04);self.assertAlmostEqual(p['sl'],99.1)
+        self.assertAlmostEqual(p['tp'],100.04+1.68*.94)
+    async def test_ema_invalid_fill_closed_not_orphaned(self):
+        self.ema_candidate()
+        real=self.bot.client.create_order
+        async def drift(*args,**kwargs):
+            self.px=98.9
+            return await real(*args,**kwargs)
+        with patch.object(self.bot.client,'create_order',side_effect=drift):
+            await self.enter()
+        self.assertFalse(self.bot.client._paper_positions)
+        self.assertIsNone(self.st['pos'])
+        self.assertEqual(self.bot.ema_journal[0]['engine'],'EMA_V31B')
+    async def test_shadow_no_new_entries_after_promotion(self):
+        self.ema_candidate()
+        with patch('primary_runtime.evaluate',side_effect=AssertionError('shadow not allowed to scan')):
+            await self.bot._shadow_tick(self.sym)
+        self.assertFalse(self.bot._shadow.data['positions'])
+        self.bot._shadow.open(self.sym,'EMA_V31B',100,99,101.22,101.68,1,1800000000,'E')
+        self.px=101.8
+        await self.bot._shadow_tick(self.sym)
+        self.assertFalse(self.bot._shadow.data['positions'])
+        self.assertEqual(len(self.bot._shadow.data['closed']),1)
+        self.assertEqual(self.bot.client._paper_balance['USDT'],300.)
     async def test_cl_frame_route(self):
         m=object();h=object();self.bot._entry_frames=AsyncMock(return_value=(m,m,h,h))
         self.bot._frame=AsyncMock(side_effect=['CL30','CL2h'])
