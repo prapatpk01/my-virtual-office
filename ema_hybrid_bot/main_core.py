@@ -1295,7 +1295,7 @@ class Bot(base.Bot):
                     + ("TH V2.2 Score≥85 priority; EMA V3.1B Score≥80 + strong TH support; opposing veto\n"
                        if selective else "Independent entries: TH V2.2 Score≥85 priority; EMA V3.1B Score≥80; no mutual veto\n")
                     + "BTC/SOL M15/H1; CL TH M30/H2, EMA M15/H1\n"
-                    + ("XAU V1.1 H2/H1 | TP 1.35R single | risk 0.25% cap | separate MT5 signal-only\n" if getattr(self,"xau_paper_enabled",False) else "XAU entry disabled\n")
+                    + (f"XAU V1.1 {self._xau_profile_label()} | TP 1.35R single | risk 0.25% cap | separate MT5 signal-only\n" if getattr(self,"xau_paper_enabled",False) else "XAU entry disabled\n")
                     + "Cost cap 0.20R | one position per symbol\n"
                     "SL: TH 1.8 ATR / EMA structural | TP1 1.22R 70% -> BE+0.15R | TP2 1.68R\n"
                     "Engines share PAPER account. /statsshadow historical runoff only."

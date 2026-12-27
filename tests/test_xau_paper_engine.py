@@ -62,4 +62,34 @@ class XauTest(unittest.IsolatedAsyncioTestCase):
         self.p.update(sl=3580.,atr=8.);await self.enter();self.assertFalse(self.b.client._paper_positions)
     async def test_stale(self):
         self.now+=pd.Timedelta(minutes=6);await self.enter();self.assertFalse(self.b.client._paper_positions)
+    async def test_m15_profile_order_and_single_tp(self):
+        self.p.update(atr=60/4.5,profile=xp.M15_VERSION)
+        self.now=pd.Timestamp('2026-12-28T08:15Z')
+        with patch.dict(os.environ,{'EMA_XAU_PROFILE':'H4_H1_M15'}),patch('xau_paper_engine.evaluate_m15',return_value=('CANDIDATE',self.p,None)) as evaluate:
+            await self.b._scan_xau_paper(self.sym,self.st,self.now)
+            self.assertTrue(evaluate.called)
+        self.assertEqual(self.b._frame.await_count,2)
+        p=self.st['pos'];self.assertEqual(p['strategy_version'],xp.M15_VERSION)
+        self.assertEqual(p['entry_tf'],'15m');self.assertEqual(p['context_tf'],'4h/1h')
+        self.assertAlmostEqual(p['tp'],3681.);self.assertTrue(p['single_tp'])
+        self.assertLessEqual(p['amount']*(60+3600*.0014),.75000001)
+        self.px=3682.
+        with patch('accounting_v21.settle_funding',AsyncMock()):
+            await self.b._manage_xau_paper(self.sym,self.st)
+        self.assertEqual(self.b.ema_journal[0]['strategy_version'],xp.M15_VERSION)
+        self.assertEqual(self.b.ema_journal[0]['exit_type'],'TP_SINGLE')
+    def test_m15_max_stop_and_cost(self):
+        self.p.update(atr=60/4.5,profile=xp.M15_VERSION)
+        self.assertEqual(xp.executable(self.p,3600,3599.99,3600.01,.0006)[0],'PASS')
+        self.p.update(atr=10)
+        self.assertEqual(xp.executable(self.p,3600,3599.99,3600.01,.0006)[0],'STOP_RANGE')
+        self.p.update(atr=60/4.5)
+        self.assertEqual(xp.executable(self.p,3600,3590,3610,.0006)[0],'COST_GATE')
+    def test_m15_prepare_rejects_incomplete(self):
+        ix=pd.date_range('2026-12-01',periods=1300,freq='15min',tz='UTC')
+        d=pd.DataFrame(dict(open=100,high=101,low=99,close=100,volume=1),index=ix)
+        asof=ix[-1].floor('15min')
+        x=xp.prepare(d,asof,15)
+        self.assertIsNotNone(x);self.assertEqual(x.index[-1],asof)
+        self.assertIsNone(xp.prepare(d,asof+pd.Timedelta(minutes=30),15))
 if __name__=='__main__':unittest.main()

@@ -215,7 +215,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 ("Engines: TH V2.2 ≥85 (priority) | EMA V3.1B ≥80 + strong TH support | mutual veto | /statsshadow"
                  if pr.is_selective(self) else
                  "Engines: TH V2.2 ≥85 priority | EMA V3.1B ≥80 independent | FIRST_VALID no veto | /statsshadow")
-                + "\nXAU: V1.1 H2/H1 PAPER only | TP 1.35R | risk 0.25% cap | MT5 signal-only separate"
+                + "\nXAU: V1.1 "+self._xau_profile_label()+" PAPER only | TP 1.35R | risk 0.25% cap | MT5 signal-only separate"
             )
             return
 
@@ -581,14 +581,19 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             st["pos"]["ema_entry_alerted"]=True
             self._save_state()
 
+    def _xau_profile_label(self):
+        import xau_paper_engine as xp
+        return xp.profile_name(xp.m15_profile())
+
     async def _scan_xau_paper(self,symbol,st,now=None):
         """Third engine: XAU-USDT only; never touches the standalone MT5 signal worker."""
         if not (self.cfg.paper and self.client.paper and self.cfg.exchange_id=="bitget" and symbol=="XAU/USDT:USDT"):
             return
         import xau_paper_engine as xp
-        now=pd.Timestamp.now(tz="UTC") if now is None else now;asof=now.floor("1h")
+        m15=xp.m15_profile();profile=xp.profile_name(m15)
+        now=pd.Timestamp.now(tz="UTC") if now is None else now;asof=now.floor("15min" if m15 else "1h")
         def wait(reason):
-            self._view[symbol]=f"XAU V1.1 PAPER H2/H1 | {reason} | Slots={self._active_slot_count()}/{self.cfg.max_positions}"
+            self._view[symbol]=f"XAU V1.1 PAPER {profile} | {reason} | Slots={self._active_slot_count()}/{self.cfg.max_positions}"
             self._scan_note(symbol,self._view[symbol])
         if not xp.entry_session(asof) or (now-asof).total_seconds()>300:return wait("SESSION_OR_LATE")
         if st.get("pos") or st.get("pending") or self._active_slot_count()>=self.cfg.max_positions:return wait("POSITION_OR_SLOT_BLOCK")
@@ -606,14 +611,20 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if sum(float(r.get("open_ms") or 0)>=day for r in own)>=2 or sum(float(r.get("close_ms") or 0)>=day and float(r.get("net_pnl",r.get("pnl",0)) or 0)<0 for r in own)>=2:
             return wait("DAILY_LIMIT")
         try:
-            frame=await self._frame(symbol,"1h",60,limit=1000)
-            reason,p,d=xp.evaluate(frame,asof,cal.events)
+            if m15:
+                frame,h1=await asyncio.gather(self._frame(symbol,"15m",15,limit=1000),self._frame(symbol,"1h",60,limit=1000))
+                reason,p,d=xp.evaluate_m15(frame,h1,asof,cal.events)
+            else:
+                frame=await self._frame(symbol,"1h",60,limit=1000)
+                reason,p,d=xp.evaluate(frame,asof,cal.events)
         except Exception as exc:
             _LOG.warning("[XAU V1.1 PAPER | DATA] %s",type(exc).__name__)
             return wait("DATA_OR_INDICATOR_UNAVAILABLE")
-        if reason in ("WARMUP_OR_STALE_H1","H2_WARMUP","STALE_H2"):return wait(reason)
+        if reason in ("WARMUP_OR_STALE_H1","WARMUP_OR_STALE_M15","H2_WARMUP","STALE_H2","H4_WARMUP","STALE_H4","STALE_H1"):return wait(reason)
         st["xau_paper_scan_ts"]=int(asof.timestamp());self._save_state()
         if p is None:return wait(reason)
+        p["profile"]=xp.M15_VERSION if m15 else xp.ENGINE
+        _LOG.info("[XAU V1.1 | CANDIDATE] %s %s | ADX=%.2f CHOP=%.2f ATR=%.4f | reason=%s",profile,p["trigger"],p.get("adx",0),p.get("chop",0),p["atr"],reason)
         ticker=await self.client.fetch_ticker(symbol);quote=pr.quote(ticker)
         if not quote:return wait("INVALID_QUOTE")
         price,bid,ask=quote
@@ -643,20 +654,20 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             amount=qty,initial_amount=qty,margin_usd=qty*fill/self.cfg.leverage,leverage=self.cfg.leverage,notional_usd=qty*fill,
             opened_ms=int(time.time()*1000),exit_bar=None,best_price=fill,lock_stage=0,setup=p["trigger"],
             trigger="XAU_V11_PAPER|"+p["trigger"]+"|SINGLE_TP",strategy_id=xp.ENGINE,
-            engine=xp.ENGINE,strategy_version=xp.ENGINE,entry_trigger=p["trigger"],arbitration="XAU_ONLY",
-            entry_tf="1h",context_tf="2h",entry_diagnostics={**plan,"risk_cap_usd":cap},tp1_net_pnl=0.,tp1_gross_pnl=0.,
+            engine=xp.ENGINE,strategy_version=p["profile"],entry_trigger=p["trigger"],arbitration="XAU_ONLY",
+            entry_tf="15m" if m15 else "1h",context_tf="4h/1h" if m15 else "2h",entry_diagnostics={**plan,"risk_cap_usd":cap},tp1_net_pnl=0.,tp1_gross_pnl=0.,
             tp1_fees=0.,mfe_r=0.,mae_r=0.,invalid_fill=invalid)
         st["pos"].update(fill_metadata(order,fill,qty,self.cfg.leverage,self.cfg.exchange_id,self.cfg.fee_rate))
         self._save_state()
         leg=self.client._paper_positions.get(f"{symbol}||{side}")
         if leg is not None:leg.update(sl=sl,tp=tp);self._save_paper_account()
         if invalid:return await self._close_market(symbol,st,"INVALID_XAU_FILL")
-        _LOG.info("[XAU V1.1 PAPER | FILLED] %s H2/H1 %s Entry=%s SL=%s TP=%s CostR=%.3f RiskCapUSD=%.3f",
-                 side,p["trigger"],fill,sl,tp,plan["cost_r"],cap)
-        captext=f"🟢 XAU V1.1 — PAPER TRADE (Bitget)\n{side.upper()} | H2/H1 {p['trigger']}\nEntry {fill:,.2f} | SL {sl:,.2f} | TP {tp:,.2f} (1.35R single)\nCost {plan['cost_r']:.3f}R | risk cap ${cap:.2f} | margin ${qty*fill/self.cfg.leverage:.2f}\nSeparate from MT5 signal-only."
+        _LOG.info("[XAU V1.1 PAPER | FILLED] %s %s %s Entry=%s SL=%s TP=%s CostR=%.3f RiskCapUSD=%.3f",
+                 side,profile,p["trigger"],fill,sl,tp,plan["cost_r"],cap)
+        captext=f"🟢 XAU V1.1 — PAPER TRADE (Bitget)\n{side.upper()} | {profile} {p['trigger']}\nEntry {fill:,.2f} | SL {sl:,.2f} | TP {tp:,.2f} (1.35R single)\nCost {plan['cost_r']:.3f}R | risk cap ${cap:.2f} | margin ${qty*fill/self.cfg.leverage:.2f}\nSeparate from MT5 signal-only."
         try:
             from xau_challenge_signal import chart as render_chart
-            chart=render_chart(d,dict(p,entry=fill,sl=sl,tp=tp,venue="Bitget",chart_mode="XAUUSDT | Bitget | H1 CLOSED | PAPER"))
+            chart=render_chart(d,dict(p,entry=fill,sl=sl,tp=tp,venue="Bitget",chart_mode=f"XAUUSDT | Bitget | {'M15' if m15 else 'H1'} CLOSED | PAPER"))
         except Exception:chart=None
         try:
             delivered=await self.tg._send_photo(chart,captext) if chart else await self.tg.send_text(captext)
@@ -693,7 +704,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if not cal.known(now) or cal.blackout(now):return await self._close_market(symbol,st,"XAU_NEWS_GUARD")
         if (time.time()*1000-float(pos["opened_ms"]))>=xp.HOLD_HOURS*3600*1000 or (now.weekday()==4 and now.hour>=20) or now.weekday()==5:
             return await self._close_market(symbol,st,"XAU_TIME_EXIT")
-        self._view[symbol]=f"OPEN {side.upper()} | XAU V1.1 PAPER H2/H1 | Price={price:.2f} SL={sl:.2f} TP={tp:.2f} (1.35R)"
+        self._view[symbol]=f"OPEN {side.upper()} | XAU V1.1 PAPER {xp.profile_name(pos.get('strategy_version')==xp.M15_VERSION)} | Price={price:.2f} SL={sl:.2f} TP={tp:.2f} (1.35R)"
         self._save_state()
 
     async def _process(self,symbol):
@@ -1244,7 +1255,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def start(self):
         _LOG.info("[EMA HYBRID ROUTER] startup | %s | TH_V22 PRIORITY | EMA_V31B %s | mode=PAPER",
                   self.active_policy,"SELECTIVE" if pr.is_selective(self) else "INDEPENDENT")
-        _LOG.info("[EMA 3 ENGINE | XAU] enabled=%s | H2/H1 ADX>=22 CHOP<=55 | single TP=1.35R risk=0.25%% cost<=0.20R | PAPER only",self.xau_paper_enabled)
+        _LOG.info("[EMA 3 ENGINE | XAU] enabled=%s | %s | %s | single TP=1.35R risk=0.25%% cost<=0.20R | PAPER only",self.xau_paper_enabled,self._xau_profile_label(),"ADX>=20 CHOP<=58 SL=4.5ATR M15 max5" if self._xau_profile_label()=="H4/H1/M15" else "ADX>=22 CHOP<=55 SL=2.5ATR H1 max3")
         _LOG.info("[EMA STATS] layout=compact | /statsdetail=full journal analytics")
         return await super().start()
 
