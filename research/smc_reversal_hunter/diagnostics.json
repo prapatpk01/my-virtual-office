@@ -1,0 +1,63 @@
+[
+  {
+    "symbol": "BTCUSDT",
+    "counts": {
+      "30": {
+        "H4_DOW_DIRECTION": 10,
+        "DISPLACEMENT": 1,
+        "H4_PREMIUM_DISCOUNT": 1
+      },
+      "60": {
+        "H4_PREMIUM_DISCOUNT": 4,
+        "H4_DOW_DIRECTION": 20,
+        "DISPLACEMENT": 1
+      }
+    },
+    "median_hypothetical_cost_r": 0.33520354602191516
+  },
+  {
+    "symbol": "SOLUSDT",
+    "counts": {
+      "30": {
+        "H4_DOW_DIRECTION": 9,
+        "H4_PREMIUM_DISCOUNT": 1
+      },
+      "60": {
+        "H4_DOW_DIRECTION": 15,
+        "H4_PREMIUM_DISCOUNT": 3
+      }
+    },
+    "median_hypothetical_cost_r": 0.22053586744788628
+  },
+  {
+    "symbol": "XAUUSDT",
+    "counts": {
+      "30": {
+        "COMMODITY_SESSION": 1,
+        "H4_DOW_DIRECTION": 3
+      },
+      "60": {
+        "H4_PREMIUM_DISCOUNT": 2,
+        "COMMODITY_SESSION": 4,
+        "H4_DOW_DIRECTION": 5
+      }
+    },
+    "median_hypothetical_cost_r": 0.6871245370987203
+  },
+  {
+    "symbol": "CLUSDT",
+    "counts": {
+      "30": {
+        "COMMODITY_SESSION": 1,
+        "H4_DOW_DIRECTION": 8,
+        "DISPLACEMENT": 2
+      },
+      "60": {
+        "H4_DOW_DIRECTION": 13,
+        "COMMODITY_SESSION": 2,
+        "DISPLACEMENT": 2
+      }
+    },
+    "median_hypothetical_cost_r": 0.49894715128678707
+  }
+]
