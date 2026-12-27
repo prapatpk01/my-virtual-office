@@ -33,7 +33,7 @@ from trading.connectors.binance_conn import BinanceConnector
 from trading.adaptive_trading_bot import BE_LOCK_R, TP1_R, TP2_R, TradingBot
 from trading.indicator_engine import compute, ema
 from trading import aegis, aegis_v21, aegis_v22, adaptive_v92 as v92
-from trading import aegis_alert_chart, eia_calendar
+from trading import aegis_alert_chart, council_watch_chart, eia_calendar
 from trading.adaptive_simple_v93 import diagnose as simple_diagnose
 from trading.adaptive_simple_v93_bot import SimpleV93Bot, STYLE as SIMPLE_STYLE, asset as simple_asset
 
@@ -616,6 +616,18 @@ def simple_stats_text(trades,bots,prices,account,started_at=None):
     return "\n".join(lines)
 
 
+def signal_entry_text(order_type: str, payload: dict, paper: bool) -> str:
+    """Entry notification only: distinguish executed PAPER fill from watch."""
+    caption = trade_text(order_type, payload, paper)
+    try:
+        actual = float(payload.get("actual_entry_price", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        actual = 0.
+    if paper and math.isfinite(actual) and actual > 0:
+        return f"📈 SIGNAL ENTRY — PAPER FILL\n{caption}\nSimulated fill {actual:.6g} (entry reference shown above)."
+    return f"📈 SIGNAL ENTRY — {'PAPER accepted' if paper else 'accepted'}\n{caption}"
+
+
 def chart(candles, payload: dict, path: str) -> bool:
     """M5 entry chart for Telegram. EMA20 is visual context only."""
     try:
@@ -652,21 +664,27 @@ def chart(candles, payload: dict, path: str) -> bool:
 
     axis.plot(e20, label="M5 EMA20 (visual)", linewidth=1.2)
     levels = (
-        ("entry", "ENTRY"), ("sl", "SL"), ("tp1", "TP1"), ("tp2", "TP2"),
+        ("entry", "ENTRY REF"), ("sl", "SL"), ("tp1", "TP1"), ("tp2", "TP2"),
         ("ifvg_low", "ENTRY ZONE LOW"), ("ifvg_high", "ENTRY ZONE HIGH"),
         ("manipulation_low", "M5 MANIP LOW"), ("manipulation_high", "M5 MANIP HIGH"),
     )
-    if payload.get("style")==SIMPLE_STYLE:levels=(("entry","ENTRY"),("sl","SL"),("tp","TP"))
+    if payload.get("style")==SIMPLE_STYLE:levels=(("entry","ENTRY REF"),("sl","SL"),("tp","TP"))
     for key, label in levels:
         value = float(payload.get(key, 0) or 0)
         if value:
             axis.axhline(value, linestyle="--", linewidth=1.0, label=f"{label} {value:,.4f}")
-    entry = float(payload.get("entry", 0))
+    reference = float(payload.get("entry", 0))
+    actual = float(payload.get("actual_entry_price", 0) or 0)
+    has_fill = bool(math.isfinite(actual) and actual > 0)
+    entry = actual if has_fill else reference
+    if has_fill and actual != reference:
+        axis.axhline(actual, color="#f0b90b", linestyle="-", linewidth=1.2,
+                     label=f"PAPER FILL {actual:,.4f}")
     if entry > 0:
         axis.scatter(
             len(rows) - 1, entry,
             marker="^" if payload.get("direction") == "LONG" else "v",
-            s=120, zorder=6, label="ENTRY",
+            s=120, zorder=6, label="PAPER FILL" if has_fill else "ENTRY REF",
         )
     axis.legend(loc="best", fontsize=7)
     axis.grid(alpha=0.2)
@@ -677,6 +695,7 @@ def chart(candles, payload: dict, path: str) -> bool:
     )
     if payload.get("style")==SK_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | V9.3H-SK H1 PAPER")
     if payload.get("style")==SIMPLE_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Adaptive V9.3H-SK BTC Simple PAPER")
+    axis.set_title("SIGNAL ENTRY | "+("PAPER FILL | " if has_fill else "")+axis.get_title())
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -1354,6 +1373,18 @@ async def main() -> None:
                     else:
                         if os.path.exists(path):os.remove(path)
                         item.update(kind="text",text=item["caption"])
+                if item["kind"] == "council_watch_chart":
+                    path=f"/tmp/adaptive_council_watch_{uuid.uuid4().hex[:12]}.png"
+                    try:
+                        rendered=await asyncio.to_thread(council_watch_chart.render_chart,item,path)
+                    except Exception:
+                        logger.exception("[COUNCIL WATCH | CHART] render unavailable; text fallback")
+                        rendered=False
+                    if rendered and len(item["caption"])<=1024:
+                        item.update(kind="photo",path=path)
+                    else:
+                        if os.path.exists(path):os.remove(path)
+                        item.update(kind="text",text=item["caption"])
                 if item["kind"] == "photo":
                     result = await asyncio.to_thread(
                         telegram_api, "sendPhoto",
@@ -1410,6 +1441,20 @@ async def main() -> None:
         else:
             raise RuntimeError(f"Authenticated execution adapter is not configured for EXCHANGE={exchange_id}")
 
+    def queue_signal_entry(order_type, payload):
+        image_path=f"/tmp/adaptive_signal_entry_{uuid.uuid4().hex[:10]}.png"
+        caption=signal_entry_text(order_type,payload,paper)
+        try:
+            if chart(latest_candles.get(str(payload.get("symbol")),[]),payload,image_path) and len(caption)<=1024:
+                queue.put_nowait({"kind":"photo","path":image_path,"caption":caption})
+                return
+        except Exception:
+            logger.exception("[SIGNAL ENTRY | CHART] unavailable; text fallback")
+        if os.path.exists(image_path):
+            try:os.remove(image_path)
+            except OSError:pass
+        queue.put_nowait({"kind":"text","text":caption})
+
     def execute(order_type: str, payload: dict):
         # SL amendments are operational updates, not user-facing trade events.
         if order_type == "AMEND_SL":
@@ -1438,14 +1483,7 @@ async def main() -> None:
         # Notify only after paper acceptance / live exchange execution succeeds.
         if telegram_enabled:
             if order_type.startswith("OPEN_") and not payload.get("council_origin"):
-                image_path = f"/tmp/adaptive_smc_v8_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
-                if chart(latest_candles.get(str(payload.get("symbol")), []), payload, image_path):
-                    queue.put_nowait({
-                        "kind": "photo", "path": image_path,
-                        "caption": trade_text(order_type, payload, paper),
-                    })
-                else:
-                    queue.put_nowait({"kind": "text", "text": trade_text(order_type, payload, paper)})
+                queue_signal_entry(order_type,payload)
         return result
 
     def notify_close_event(event: dict | None) -> None:
@@ -1492,15 +1530,7 @@ async def main() -> None:
         if b and council_event:
             b.acknowledge_event(event)
             if not duplicate and telegram_enabled and event.get("event")=="OPEN":
-                image_path=f"/tmp/adaptive_council_{uuid.uuid4().hex[:10]}.png"
-                caption=trade_text("OPEN_"+event["direction"],event,paper)
-                try:
-                    if chart(latest_candles.get(event["symbol"],[]),event,image_path):
-                        queue.put_nowait({"kind":"photo","path":image_path,"caption":caption})
-                    else:queue.put_nowait({"kind":"text","text":caption})
-                except Exception:
-                    logger.exception("[COUNCIL] Chart failed after committed OPEN")
-                    queue.put_nowait({"kind":"text","text":caption})
+                queue_signal_entry("OPEN_"+event["direction"],event)
 
     def flush_council_events():
         # Recovery is idempotent across crashes between position, ledger and account writes.
@@ -2042,6 +2072,14 @@ async def main() -> None:
                 sk_rows=sk_history.snapshot(symbol)
         fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
         return await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip)
+    def queue_candidate_watch(symbol,base_close,ops,plans,vote,shock,fallback,*,emergency=None,checks=None,guard="N/A",shadow=False):
+        # Candidate/watch alerts are separate from actual entry fills and from
+        # position-only AEGIS alerts. The caller owns existing alert dedup.
+        item=council_watch_chart.make_message(symbol,tf_cache.get((symbol,"15m"),[]),int(base_close),
+            ops,plans,vote,shock,emergency=emergency,checks=checks,guard=guard,
+            shadow=shadow,fallback=fallback)
+        queue.put_nowait(item)
+
     async def council_scan(symbol,all5,base_close,price,shock,events,cooldown_until):
         try:
             async with council_lock:
@@ -2073,7 +2111,11 @@ async def main() -> None:
                     if len(council_alerted)>256:
                         for k,v in list(council_alerted.items()):
                             if ts-v>1800:council_alerted.pop(k,None)
-                    queue.put_nowait({"kind":"text","text":message})
+                    if review:
+                        queue.put_nowait({"kind":"text","text":message})
+                    else:
+                        queue_candidate_watch(symbol,base_close,ops,council_shadow.plans.get(symbol,{}),vote,shock,message,
+                            guard="NOT EVALUATED (shadow)",shadow=True)
         except asyncio.CancelledError:raise
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
@@ -2297,7 +2339,9 @@ async def main() -> None:
                                 key=(symbol,vote.side,vote.action,vote.reason);ts=time.time()
                                 if ts-council_alerted.get(key,0)>=1800:
                                     council_alerted[key]=ts
-                                    queue.put_nowait({"kind":"text","text":f"📡 COUNCIL PAPER | {symbol} {vote.side}\n{opinions}\n{vote.action} {vote.support}/3 | {vote.reason}\nAEGIS {shock.score}/100 (separate) | Guard {why}\nNo order placed."})
+                                    message=f"📡 COUNCIL PAPER | {symbol} {vote.side}\n{opinions}\n{vote.action} {vote.support}/3 | {vote.reason}\nAEGIS {shock.score}/100 (separate) | Guard {why}\nNo order placed."
+                                    queue_candidate_watch(symbol,base_close,ops,plans,vote,shock,message,
+                                        emergency=emergency,checks=checks,guard=why)
                             continue
                         except Exception as exc:
                             logger.exception("[COUNCIL PAPER | BLOCK] %s — no fallback entry; native protection retained",symbol)
