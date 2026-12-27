@@ -83,6 +83,19 @@ def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strateg
     return strategies
 
 
+_BASE_MAKE_TELEGRAM = run_bot._make_telegram
+
+
+def _make_telegram(config):
+    """Expose only the rendered strategy rules to the authenticated command handler."""
+    notifier = _BASE_MAKE_TELEGRAM(config)
+    if notifier is not None:
+        from trading.sentinel_logic import render_logic
+        report = render_logic(config)
+        notifier.get_logic_fn = lambda: report
+    return notifier
+
+
 # ---------------------------------------------------------------------------
 # Stable per-position V9 setup attribution.
 # ---------------------------------------------------------------------------
@@ -751,6 +764,7 @@ async def _sentinel_tick_hard_stop_first(self):
 
 run_bot.build_config = _build_config
 run_bot._make_strategies = _make_strategies
+run_bot._make_telegram = _make_telegram
 TradingBot._log_scan = _sentinel_log_scan
 TradingBot._resolve_strategy_inst = _sentinel_resolve_strategy
 TradingBot._execute_signal = _sentinel_execute_signal

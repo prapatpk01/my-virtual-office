@@ -14,6 +14,7 @@ Commands received (polling loop):
   /trades    — last 5 trades
   /balance   — balance & P&L
   /stats     — OKX post-fee statistics
+  /logic     — active strategy rules (read-only, when configured)
   /restats   — reset /stats baseline from now
   /start_bot — start the trading bot
   /stop_bot  — stop the trading bot
@@ -52,6 +53,7 @@ class TelegramNotifier:
         self.get_stats_fn = get_stats_fn
         self.get_okx_stats_fn = None   # async; set by the bot runner (real OKX stats)
         self.get_insights_fn = get_insights_fn
+        self.get_logic_fn = None  # read-only, configured by strategy runner
         self.start_bot_fn = start_bot_fn
         self.stop_bot_fn = stop_bot_fn
         self.min_confidence = min_confidence
@@ -684,12 +686,22 @@ class TelegramNotifier:
                 "/trades — last 5 trades\n"
                 "/balance — balance & P\\&L\n"
                 "/stats — OKX post-fee statistics\n"
+                "/logic — active strategy rules (read-only)\n"
                 "/restats — reset stats baseline from now\n"
                 "/insights — deep learning analysis & recommendations\n"
                 "/start\\_bot — start the bot\n"
                 "/stop\\_bot — stop the bot\n"
                 "/help — this message"
             )
+
+        elif cmd == "logic":
+            # The runner supplies a pure display callback; never query trading or
+            # account state, modify settings, or invoke an execution callback.
+            fn = getattr(self, "get_logic_fn", None)
+            if not callable(fn):
+                await self._send("Strategy logic summary unavailable for this runner.", parse_mode="")
+                return
+            await self._send(fn(), parse_mode="")
 
         elif cmd == "status":
             state = self.get_state_fn() if self.get_state_fn else {}
