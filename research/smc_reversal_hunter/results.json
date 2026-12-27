@@ -1,0 +1,332 @@
+{
+  "metadata": [
+    {
+      "symbol": "XAUUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 11,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 7,
+        "COMMODITY_SESSION": 4
+      }
+    },
+    {
+      "symbol": "CLUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 15,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 13,
+        "COMMODITY_SESSION": 2
+      }
+    },
+    {
+      "symbol": "SOLUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 16,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 16
+      }
+    },
+    {
+      "symbol": "BTCUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 21,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 21
+      }
+    }
+  ],
+  "summary": {
+    "60": {
+      "by_symbol": {
+        "XAUUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        },
+        "CLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        },
+        "SOLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        },
+        "BTCUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        }
+      },
+      "combined": {
+        "n": 0,
+        "wins": 0,
+        "losses": 0,
+        "wr": null,
+        "gross_r": 0,
+        "cost_r": 0,
+        "net_r": 0,
+        "pf": null,
+        "expectancy": null,
+        "dd_pct": 0,
+        "equity": 300.0,
+        "max_losses": 0
+      },
+      "open": {
+        "XAUUSDT": null,
+        "CLUSDT": null,
+        "SOLUSDT": null,
+        "BTCUSDT": null
+      }
+    },
+    "30": {
+      "by_symbol": {
+        "XAUUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        },
+        "CLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        },
+        "SOLUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        },
+        "BTCUSDT": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "wr": null,
+          "gross_r": 0,
+          "cost_r": 0,
+          "net_r": 0,
+          "pf": null,
+          "expectancy": null,
+          "dd_pct": 0,
+          "equity": 300.0,
+          "max_losses": 0
+        }
+      },
+      "combined": {
+        "n": 0,
+        "wins": 0,
+        "losses": 0,
+        "wr": null,
+        "gross_r": 0,
+        "cost_r": 0,
+        "net_r": 0,
+        "pf": null,
+        "expectancy": null,
+        "dd_pct": 0,
+        "equity": 300.0,
+        "max_losses": 0
+      },
+      "open": {
+        "XAUUSDT": null,
+        "CLUSDT": null,
+        "SOLUSDT": null,
+        "BTCUSDT": null
+      }
+    }
+  },
+  "detail": [
+    {
+      "symbol": "XAUUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 11,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 7,
+        "COMMODITY_SESSION": 4
+      },
+      "windows": {
+        "60": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        },
+        "30": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        }
+      }
+    },
+    {
+      "symbol": "CLUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 15,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 13,
+        "COMMODITY_SESSION": 2
+      },
+      "windows": {
+        "60": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        },
+        "30": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        }
+      }
+    },
+    {
+      "symbol": "SOLUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 16,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 16
+      },
+      "windows": {
+        "60": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        },
+        "30": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        }
+      }
+    },
+    {
+      "symbol": "BTCUSDT",
+      "rows": 24768,
+      "first": "2026-10-02T00:05:00+00:00",
+      "last": "2026-12-27T00:00:00+00:00",
+      "bars60": 17280,
+      "bars30": 8640,
+      "gap_count": 0,
+      "prefilter": 21,
+      "plans": 0,
+      "grades": {
+        "NO_FRESH_SETUP": 21
+      },
+      "windows": {
+        "60": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        },
+        "30": {
+          "trades": [],
+          "rejected": {},
+          "open": null
+        }
+      }
+    }
+  ]
+}
