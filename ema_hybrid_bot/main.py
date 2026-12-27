@@ -80,6 +80,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/stats — สรุปผลเทรดแบบกระชับ\n"
                 "/statsdetail — รายงานผลเทรดละเอียด\n"
                 "/statsshadow — ประวัติ Shadow เดิม (ไม่เปิดใหม่)\n"
+                "/xausignal — สถานะ XAUUSD Signal Only (แยกจาก EMA)\n"
                 "/diagnostics — สถิติเหตุผลบล็อกสัญญาณและ Telegram (24h)\n"
                 "/bitgetledger — ประวัติปิด Position บัญชี Bitget 7 วัน (read-only)\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
@@ -87,6 +88,11 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
                 "คำสั่งไม่ส่งออร์เดอร์จริง; /restats ล้างเฉพาะสถิติ PAPER"
             )
+            return
+
+        if cmd == "/xausignal":
+            scanner = getattr(self, "_xau_signal", None)
+            await self.tg.send_text(scanner.status() if scanner else "XAU CHALLENGE V1.1 SIGNAL ONLY — scanner unavailable; no orders")
             return
 
         if cmd == "/diagnostics":
@@ -1130,10 +1136,29 @@ async def _main():
             loop.add_signal_handler(sig, lambda: asyncio.ensure_future(bot.stop()))
         except (NotImplementedError, AttributeError):
             pass
-    await bot.start()
+    # Independent signal-only worker. Only outbound Telegram callbacks and its
+    # own alert dedup file are provided; no trading client or state is shared.
+    xau_task = None
     try:
+        try:
+            from xau_challenge_signal import Scanner
+            bot._xau_signal = Scanner(bot.cfg.state_dir, bot.tg.send_text, bot.tg._send_photo)
+        except Exception:
+            _LOG.warning("[XAU CHALLENGE SIGNAL ONLY] scanner unavailable; EMA unaffected")
+            bot._xau_signal = None
+        await bot.start()
+        if bot._xau_signal is not None:
+            xau_task = asyncio.create_task(bot._xau_signal.run_forever(), name="xau-signal-only")
         await bot.run_forever()
     finally:
+        if xau_task is not None:
+            xau_task.cancel()
+            try:
+                await xau_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                _LOG.warning("[XAU CHALLENGE SIGNAL ONLY] worker stopped")
         telemetry_task.cancel()
         try:
             await telemetry_task
