@@ -450,12 +450,16 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         nv=result.votes[0]
         reason=(result.hunter_status or {}).get("reason","WAIT")
         self._view[symbol]=f"DUAL PAPER | {d.action}:{d.reason} | TH={reason} | EMA bias={nv.bias} strong={nv.strong}"
+        # One physical log record per symbol/closed scan, so Railway keeps
+        # the two engine diagnostics and arbitration together in one row.
         try:
-            for line in pr.scan_details(result,data,q,as_of):
-                _LOG.info("[%s] [DUAL PAPER | SCAN] %s",symbol,line)
+            details=" || ".join(pr.scan_details(result,data,q,as_of))
         except Exception:
+            details="INDICATOR_DIAGNOSTICS_UNAVAILABLE"
             _LOG.exception("[%s] scan diagnostics unavailable; decision unchanged",symbol)
-        _LOG.info("[%s] [DUAL PAPER | DECISION] %s | Selected=%s | Side=%s | Slots=%s/%s",symbol,self._view[symbol],d.selected or "NONE",{1:"LONG",-1:"SHORT",0:"NEUTRAL"}.get(d.side,"N/A"),self._active_slot_count(),self.cfg.max_positions)
+        _LOG.info("[%s] [DUAL PAPER | SCAN] %s || [DUAL PAPER | DECISION] %s:%s | Selected=%s | Side=%s | Slots=%s/%s",
+                  symbol,details,d.action,d.reason,d.selected or "NONE",{1:"LONG",-1:"SHORT",0:"NEUTRAL"}.get(d.side,"N/A"),
+                  self._active_slot_count(),self.cfg.max_positions)
         ns=getattr(result,"native_signal",None)
         nst=getattr(result,"native_status",None) or {}
         hv=result.votes[1]

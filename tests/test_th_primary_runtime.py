@@ -170,8 +170,10 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.result.native_status={'adx':23.,'chop':53.,'score':73,'threshold':55,'rvol':1.3,'arbitration':'EMA_QUALITY_WAIT'}
         with self.assertLogs('precision_structure',level='INFO') as logs:
             await self.enter()
-        msg=' '.join(logs.output)
-        for token in ('ADX=17.40/18','Score=N/A/85','ADX=23.00/22','RVOL=1.30x','WAIT:NO_CANDIDATE'):
+        self.assertEqual(len(logs.output),1)
+        msg=logs.output[0]
+        self.assertNotIn('\n',msg)
+        for token in ('[DUAL PAPER | SCAN]','V2.2 PRIORITY','ADX=17.40/18','Score=N/A/85','V3.1B SELECTIVE/VETO','ADX=23.00/22','RVOL=1.30x','[DUAL PAPER | DECISION]','WAIT:NO_CANDIDATE'):
             self.assertIn(token,msg)
         self.assertFalse(self.bot.client._paper_positions)
         with self.assertNoLogs('precision_structure',level='INFO'):
