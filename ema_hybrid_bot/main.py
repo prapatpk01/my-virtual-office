@@ -215,6 +215,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 ("Engines: TH V2.2 ≥85 (priority) | EMA V3.1B ≥80 + strong TH support | mutual veto | /statsshadow"
                  if pr.is_selective(self) else
                  "Engines: TH V2.2 ≥85 priority | EMA V3.1B ≥80 independent | FIRST_VALID no veto | /statsshadow")
+                + "\nXAU: V1.1 H2/H1 PAPER only | TP 1.35R | risk 0.25% cap | MT5 signal-only separate"
             )
             return
 
@@ -254,6 +255,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                       reset["archived_journal_lines"], len(reset["archived_files"]))
         super().__init__()
         self.active_policy = pr.configured_version()
+        self.xau_paper_enabled = self.cfg.paper and self.cfg.exchange_id=="bitget" and os.getenv("EMA_XAU_PAPER_ENABLED","true").lower() in {"1","true","yes","on"}
         try:
             self._shadow = pr.ShadowLedger(os.path.join(self.cfg.state_dir, "ema_dual_shadow_v1.json"))
         except (ValueError,OSError,TypeError) as exc:
@@ -425,6 +427,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def _scan_primary(self, symbol, st):
         if not self.cfg.paper or not self.client.paper:
             raise RuntimeError("Dual selective requires PAPER")
+        if pr.root(symbol)=="XAU" and os.getenv("EMA_XAU_PAPER_ENABLED","true").lower() in {"1","true","yes","on"}:
+            return await self._scan_xau_paper(symbol,st)
         if pr.root(symbol) not in {"BTC", "SOL", "CL"}:
             self._view[symbol] = "TH V2.2: SYMBOL_DISABLED (XAU no validated setup)"
             self._scan_note(symbol,self._view[symbol])
@@ -526,8 +530,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         # Common executable spread/net RR; TH alone has its additional cost cap.
         rr,quality=execution_quality(ticker,entry,sl,side,self.cfg.fee_rate,trim/amount)
         spread=q[2]-q[1]
-        if quality=="PASS" and is_th and (2*self.cfg.fee_rate*entry+spread)/risk>.20:
-            quality="TH_COST_BLOCK"
+        # Common 0.20R cost gate: measured spread or minimum 2bp round-trip execution reserve.
+        common_cost=(2*self.cfg.fee_rate*entry+max(spread,.0002*entry))/risk
+        if quality=="PASS" and common_cost>.20:
+            quality="COMMON_COST_BLOCK"
         if quality!="PASS":
             _LOG.info("[%s] [DUAL PAPER | EXEC] BLOCK %s | NetRR=%s | CostR=%.3f",symbol,quality,pr._number(rr),(2*self.cfg.fee_rate*entry+spread)/risk)
             return
@@ -574,6 +580,121 @@ class Bot(EntryAlertGuardMixin, core.Bot):
         if delivered:
             st["pos"]["ema_entry_alerted"]=True
             self._save_state()
+
+    async def _scan_xau_paper(self,symbol,st,now=None):
+        """Third engine: XAU-USDT only; never touches the standalone MT5 signal worker."""
+        if not (self.cfg.paper and self.client.paper and self.cfg.exchange_id=="bitget" and symbol=="XAU/USDT:USDT"):
+            return
+        import xau_paper_engine as xp
+        now=pd.Timestamp.now(tz="UTC") if now is None else now;asof=now.floor("1h")
+        def wait(reason):
+            self._view[symbol]=f"XAU V1.1 PAPER H2/H1 | {reason} | Slots={self._active_slot_count()}/{self.cfg.max_positions}"
+            self._scan_note(symbol,self._view[symbol])
+        if not xp.entry_session(asof) or (now-asof).total_seconds()>300:return wait("SESSION_OR_LATE")
+        if st.get("pos") or st.get("pending") or self._active_slot_count()>=self.cfg.max_positions:return wait("POSITION_OR_SLOT_BLOCK")
+        if any(self.client._paper_positions.get(f"{symbol}||{leg}") for leg in ("long","short")):return wait("UNTRACKED_EXPOSURE")
+        if self._symbol_cooldown_remaining(symbol)>0:return wait("COOLDOWN")
+        if st.get("xau_paper_scan_ts")==int(asof.timestamp()):return
+        cal=getattr(self,"_xau_paper_calendar",None)
+        if cal is None:
+            cal=self._xau_paper_calendar=xp.Calendar()
+        cal.refresh(now)
+        if not cal.known(now):return wait("NEWS_CALENDAR_UNAVAILABLE")
+        if cal.blackout(now):return wait("USD_NEWS_BLACKOUT")
+        day=now.normalize().timestamp()*1000
+        own=[r for r in self.ema_journal if r.get("engine")==xp.ENGINE]
+        if sum(float(r.get("open_ms") or 0)>=day for r in own)>=2 or sum(float(r.get("close_ms") or 0)>=day and float(r.get("net_pnl",r.get("pnl",0)) or 0)<0 for r in own)>=2:
+            return wait("DAILY_LIMIT")
+        try:
+            frame=await self._frame(symbol,"1h",60,limit=1000)
+            reason,p,d=xp.evaluate(frame,asof,cal.events)
+        except Exception as exc:
+            _LOG.warning("[XAU V1.1 PAPER | DATA] %s",type(exc).__name__)
+            return wait("DATA_OR_INDICATOR_UNAVAILABLE")
+        if reason in ("WARMUP_OR_STALE_H1","H2_WARMUP","STALE_H2"):return wait(reason)
+        st["xau_paper_scan_ts"]=int(asof.timestamp());self._save_state()
+        if p is None:return wait(reason)
+        ticker=await self.client.fetch_ticker(symbol);quote=pr.quote(ticker)
+        if not quote:return wait("INVALID_QUOTE")
+        price,bid,ask=quote
+        reason,plan=xp.executable(p,price,bid,ask,self.cfg.fee_rate)
+        if plan is None:return wait(reason)
+        account=await account_snapshot(self)
+        equity=account.get("equity")
+        if equity is None or equity<=0:return wait("EQUITY_UNAVAILABLE")
+        risk=plan["risk"];sl=plan["sl"];tp=plan["tp"];side="long" if plan["side"]==1 else "short"
+        planned_unit_risk=risk*(1+plan["cost_r"])
+        cap=float(equity)*xp.RISK_PCT
+        desired=min(float(self.cfg.margin_per_position_usd)*float(self.cfg.leverage)/price,cap/planned_unit_risk)
+        amount=await entry_size(self,symbol,desired,price)
+        if amount<=0 or amount*planned_unit_risk>cap+1e-8:return wait("RISK_OR_MIN_LOT_BLOCK")
+        required=amount*price/self.cfg.leverage+amount*price*self.cfg.fee_rate
+        if account["available"] is None or account["available"]<required:return wait("MARGIN_BLOCK")
+        if not (self.cfg.paper and self.client.paper) or st.get("pos") or st.get("pending") or self._active_slot_count()>=self.cfg.max_positions:return
+        order=await self.client.create_order(symbol,"buy" if side=="long" else "sell",amount,pos_side=side,tp_price=tp,sl_price=sl)
+        fill=float(getattr(order,"avg_price",0) or getattr(order,"price",0) or price)
+        qty=float(getattr(order,"amount",0) or amount)
+        actual_risk=plan["side"]*(fill-sl)
+        reason,actual=xp.executable(p,fill,bid,ask,self.cfg.fee_rate)
+        invalid=actual is None or qty*actual_risk*(1+actual["cost_r"])>cap+1e-8
+        if actual is not None:tp=actual["tp"]
+        st["pos"]=dict(side=side,entry=fill,sl=sl,initial_sl=sl,tp=tp,risk=actual_risk,
+            risk_atr=p["atr"],risk_source="XAU_H1_STRUCTURE_ATR",single_tp=True,tp1_price=0.,tp2_rr=1.35,
+            amount=qty,initial_amount=qty,margin_usd=qty*fill/self.cfg.leverage,leverage=self.cfg.leverage,notional_usd=qty*fill,
+            opened_ms=int(time.time()*1000),exit_bar=None,best_price=fill,lock_stage=0,setup=p["trigger"],
+            trigger="XAU_V11_PAPER|"+p["trigger"]+"|SINGLE_TP",strategy_id=xp.ENGINE,
+            engine=xp.ENGINE,strategy_version=xp.ENGINE,entry_trigger=p["trigger"],arbitration="XAU_ONLY",
+            entry_tf="1h",context_tf="2h",entry_diagnostics={**plan,"risk_cap_usd":cap},tp1_net_pnl=0.,tp1_gross_pnl=0.,
+            tp1_fees=0.,mfe_r=0.,mae_r=0.,invalid_fill=invalid)
+        st["pos"].update(fill_metadata(order,fill,qty,self.cfg.leverage,self.cfg.exchange_id,self.cfg.fee_rate))
+        self._save_state()
+        leg=self.client._paper_positions.get(f"{symbol}||{side}")
+        if leg is not None:leg.update(sl=sl,tp=tp);self._save_paper_account()
+        if invalid:return await self._close_market(symbol,st,"INVALID_XAU_FILL")
+        _LOG.info("[XAU V1.1 PAPER | FILLED] %s H2/H1 %s Entry=%s SL=%s TP=%s CostR=%.3f RiskCapUSD=%.3f",
+                 side,p["trigger"],fill,sl,tp,plan["cost_r"],cap)
+        captext=f"🟢 XAU V1.1 — PAPER TRADE (Bitget)\n{side.upper()} | H2/H1 {p['trigger']}\nEntry {fill:,.2f} | SL {sl:,.2f} | TP {tp:,.2f} (1.35R single)\nCost {plan['cost_r']:.3f}R | risk cap ${cap:.2f} | margin ${qty*fill/self.cfg.leverage:.2f}\nSeparate from MT5 signal-only."
+        try:
+            from xau_challenge_signal import chart as render_chart
+            chart=render_chart(d,dict(p,entry=fill,sl=sl,tp=tp,venue="Bitget",chart_mode="XAUUSDT | Bitget | H1 CLOSED | PAPER"))
+        except Exception:chart=None
+        try:
+            delivered=await self.tg._send_photo(chart,captext) if chart else await self.tg.send_text(captext)
+        finally:
+            if chart:
+                try:os.unlink(chart)
+                except OSError:pass
+        if delivered:st["pos"]["ema_entry_alerted"]=True;self._save_state()
+
+    async def _manage_xau_paper(self,symbol,st):
+        import xau_paper_engine as xp
+        from accounting_v21 import settle_funding
+        if not(self.cfg.paper and self.client.paper):raise RuntimeError("XAU profile is PAPER-only")
+        pos=st.get("pos") or {};side=str(pos.get("side") or "")
+        if side not in ("long","short"):return
+        if pos.get("invalid_fill"):return await self._close_market(symbol,st,"INVALID_XAU_FILL")
+        size=await self.client.fetch_position_amount(symbol,side)
+        if size<=0:return await self._report_close(symbol,st)
+        ticker=await self.client.fetch_ticker(symbol);quote=pr.quote(ticker)
+        if not quote:return
+        price=quote[0];entry=float(pos["entry"]);sg=1 if side=="long" else -1
+        sl=float(pos["sl"]);tp=float(pos["tp"]);risk=float(pos["risk"])
+        if risk<=0 or sg*(entry-sl)<=0 or abs(tp-(entry+sg*1.35*risk))>1e-6*max(entry,1):
+            return await self._close_market(symbol,st,"INVALID_XAU_RISK_GEOMETRY")
+        pos["amount"]=size
+        move=sg*(price-entry)/risk;pos["mfe_r"]=max(float(pos.get("mfe_r",0)),move);pos["mae_r"]=max(float(pos.get("mae_r",0)),-move)
+        await settle_funding(self,symbol,pos)
+        if sg*(price-sl)<=0:return await self._close_market(symbol,st,"SL")
+        if sg*(price-tp)>=0:return await self._close_market(symbol,st,"TP_SINGLE")
+        now=pd.Timestamp.now(tz="UTC")
+        cal=getattr(self,"_xau_paper_calendar",None)
+        if cal is None:cal=self._xau_paper_calendar=xp.Calendar()
+        cal.refresh(now)
+        if not cal.known(now) or cal.blackout(now):return await self._close_market(symbol,st,"XAU_NEWS_GUARD")
+        if (time.time()*1000-float(pos["opened_ms"]))>=xp.HOLD_HOURS*3600*1000 or (now.weekday()==4 and now.hour>=20) or now.weekday()==5:
+            return await self._close_market(symbol,st,"XAU_TIME_EXIT")
+        self._view[symbol]=f"OPEN {side.upper()} | XAU V1.1 PAPER H2/H1 | Price={price:.2f} SL={sl:.2f} TP={tp:.2f} (1.35R)"
+        self._save_state()
 
     async def _process(self,symbol):
         # Always run host protection first; old shadow positions run off separately.
@@ -1086,6 +1207,8 @@ class Bot(EntryAlertGuardMixin, core.Bot):
             await self._manage_pending(symbol, st)
             return
         pos = st.get("pos") or {}
+        if pos.get("engine")=="XAU_V11_PAPER":
+            return await self._manage_xau_paper(symbol,st)
         side_txt = str(pos.get("side") or "").lower()
         health_frames = (None, None, None, None)
         if side_txt in {"long", "short"}:
@@ -1121,6 +1244,7 @@ class Bot(EntryAlertGuardMixin, core.Bot):
     async def start(self):
         _LOG.info("[EMA HYBRID ROUTER] startup | %s | TH_V22 PRIORITY | EMA_V31B %s | mode=PAPER",
                   self.active_policy,"SELECTIVE" if pr.is_selective(self) else "INDEPENDENT")
+        _LOG.info("[EMA 3 ENGINE | XAU] enabled=%s | H2/H1 ADX>=22 CHOP<=55 | single TP=1.35R risk=0.25%% cost<=0.20R | PAPER only",self.xau_paper_enabled)
         _LOG.info("[EMA STATS] layout=compact | /statsdetail=full journal analytics")
         return await super().start()
 

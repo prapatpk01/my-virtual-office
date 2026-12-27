@@ -203,7 +203,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         with self.assertNoLogs('precision_structure',level='INFO'):
             await self.enter()
     async def test_disabled_gate_dedup(self):
-        with self.assertLogs('precision_structure',level='INFO') as logs:
+        with patch.dict(os.environ,{'EMA_XAU_PAPER_ENABLED':'false'}),self.assertLogs('precision_structure',level='INFO') as logs:
             await self.bot._scan_primary('XAU/USDT:USDT',{})
             await self.bot._scan_primary('XAU/USDT:USDT',{})
         self.assertEqual(len(logs.output),1)

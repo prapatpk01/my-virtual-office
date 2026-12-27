@@ -59,6 +59,8 @@ def _ohlcv_to_df(raw):
 
 def _setup_key_from_trigger(trigger: str) -> str:
     t = str(trigger or "").upper()
+    if "XAU_V11_PAPER" in t:
+        return "XAU_V11_PAPER"
     if "EMA_V31B" in t:
         return "EMA_V31B"
     if "TH_V22" in t:
@@ -78,6 +80,8 @@ def _setup_key_from_trigger(trigger: str) -> str:
     return "LEGACY"
 
 def _setup_label_from_trigger(trigger: str) -> str:
+    if "XAU_V11_PAPER" in str(trigger).upper():
+        return "XAU V1.1 H4/H1 PAPER"
     key = _setup_key_from_trigger(trigger)
     return {
         "TH_V22": "TREND HUNTER V2.2",
@@ -206,6 +210,8 @@ class Bot(base.Bot):
     def _engine_from_record(record: dict) -> str:
         """Resolve engine attribution from immutable entry trigger before optional metadata."""
         trigger = str(record.get("trigger") or "").upper()
+        if "XAU_V11_PAPER" in trigger or record.get("engine")=="XAU_V11_PAPER":
+            return "XAU_V11_PAPER"
         if "EMA_V31B" in trigger or record.get("engine")=="EMA_V31B":
             return "EMA_V31B"
         if "TH_V22" in trigger or record.get("engine")=="TH_V22":
@@ -413,7 +419,9 @@ class Bot(base.Bot):
         setup = _setup_label_from_trigger(str(pos.get("trigger") or ""))
         side = str(pos.get("side") or "?").upper()
         pnl = float((row or {}).get("pnl") or 0.0)
-        if exit_reason == "TP2":
+        if exit_reason == "TP_SINGLE":
+            head = "🏁 XAU V1.1 PAPER — SINGLE TP 1.35R HIT"
+        elif exit_reason == "TP2":
             head = "🏁 *TP2 HIT — POSITION CLOSED*"
         elif exit_reason == "TP1_LOCK":
             head = "🔒 *TP1 LOCK HIT — POSITION CLOSED*"
@@ -428,8 +436,8 @@ class Bot(base.Bot):
             f"Setup Engine: `{setup}`\n"
             f"Trigger: `{str(pos.get('trigger') or '—')}`\n"
             f"Exit: `{exit_reason}` @ `{price:.8g}`\n"
-            f"{pnl_line}"
-            f"TP1 status: `{'DONE' if pos.get('tp1_done') else 'NOT HIT'}`"
+            f"{pnl_line}" +
+            ("Single TP 1.35R" if pos.get("single_tp") else f"TP1 status: `{'DONE' if pos.get('tp1_done') else 'NOT HIT'}`")
         )
         pos["ema_exit_alerted"] = True
 
@@ -525,6 +533,9 @@ class Bot(base.Bot):
                 if pos.get("invalid_fill"):
                     st["pos"]=pos
                     continue
+                if pos.get("engine")=="XAU_V11_PAPER":
+                    st["pos"]=pos
+                    continue
                 native_sl, native_tp = float(account.get("sl") or 0), float(account.get("tp") or 0)
                 sign = 1 if side=="long" else -1
                 # Recover the original persisted paper levels if an earlier
@@ -555,7 +566,7 @@ class Bot(base.Bot):
             sl = float(pos.get("sl") or 0.0)
             if entry <= 0 or side not in ("long", "short"):
                 continue
-            if pos.get("invalid_fill"):
+            if pos.get("invalid_fill") or pos.get("engine")=="XAU_V11_PAPER":
                 continue
             # Recover incomplete legacy PAPER risk plans immediately at startup,
             # not only when a user happens to request /stats.
@@ -789,7 +800,7 @@ class Bot(base.Bot):
 
     async def _recover_legacy_atr_levels(self, symbol: str, pos: dict) -> bool:
         """Assign a deterministic BeSight structural ATR stop/R plan to a legacy PAPER position."""
-        if not self.cfg.paper:
+        if not self.cfg.paper or pos.get("engine")=="XAU_V11_PAPER":
             return False
         entry = float(pos.get("entry") or 0.0)
         side_txt = str(pos.get("side") or "").lower()
@@ -1027,7 +1038,7 @@ class Bot(base.Bot):
                         f"Entry: {entry:.8g} | Now: {mark:.8g}" if mark > 0 else f"Entry: {entry:.8g} | Now: N/A",
                         f"PnL: ${unrealized:+.2f} (gross est.) | Held: {held}" if unrealized is not None else f"PnL: N/A | Held: {held}",
                         f"SL: {active_sl:.8g}{' (LOCK)' if tp1_done else ''}",
-                        f"TP1: {tp1:.8g} {'✅' if tp1_done else 'WAIT'} | TP2: {tp2:.8g}",
+                        (f"TP: {tp2:.8g} (1.35R single)" if pos.get("single_tp") else f"TP1: {tp1:.8g} {'✅' if tp1_done else 'WAIT'} | TP2: {tp2:.8g}"),
                         f"Size: {amount:.8g}",
                         "",
                     ])
@@ -1037,10 +1048,10 @@ class Bot(base.Bot):
                         f"   Entry: {entry:.8g} | Mark: {mark:.8g}" if mark > 0 else f"   Entry: {entry:.8g} | Mark: N/A",
                         f"   Unrealized PnL: {unrealized:+.4f} USDT (gross, estimate)" if unrealized is not None else "   Unrealized PnL: N/A (quote unavailable)",
                         f"   Active SL: {active_sl:.8g} | Initial SL: {initial_sl:.8g}",
-                        f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}",
+                        (f"   TP: {tp2:.8g} (1.35R single)" if pos.get("single_tp") else f"   TP1: {tp1:.8g} ({'DONE' if tp1_done else 'WAIT'}) | TP2: {tp2:.8g}"),
                         f"   Qty remaining: {amount:.8g} | Initial qty: {initial_amount:.8g} | Notional: ${notional:.2f}",
                         f"   Trigger: {trigger} | Arbitration: {str(pos.get('arbitration') or '—')}",
-                        f"   TP1 management: {tp1_status} | Trimmed qty: {val(pos, 'tp1_trimmed'):.8g}",
+                        ("   Single TP — no partial close" if pos.get("single_tp") else f"   TP1 management: {tp1_status} | Trimmed qty: {val(pos, 'tp1_trimmed'):.8g}"),
                     ])
             if pending:
                 pending_orders.append(f"{symbol.split('/')[0]} {str(pending.get('side') or '?').upper()} "
@@ -1279,13 +1290,15 @@ class Bot(base.Bot):
             if getattr(self,"active_policy",None) in {"DUAL_SELECTIVE_PAPER","DUAL_FIRST_VALID_PAPER"}:
                 selective=self.active_policy=="DUAL_SELECTIVE_PAPER"
                 await self.tg.send_text(
-                    f"EMA Hybrid {'DUAL SELECTIVE' if selective else 'DUAL FIRST VALID'} — {mode}\n"
+                    f"EMA Hybrid {'3 ENGINE FIRST VALID' if getattr(self,'xau_paper_enabled',False) and not selective else 'DUAL SELECTIVE' if selective else 'DUAL FIRST VALID'} — {mode}\n"
                     f"Balance {balance:.2f} USDT | Margin {self.cfg.margin_per_position_usd:.2f} x{self.cfg.leverage} | Max {self.cfg.max_positions}\n"
                     + ("TH V2.2 Score≥85 priority; EMA V3.1B Score≥80 + strong TH support; opposing veto\n"
                        if selective else "Independent entries: TH V2.2 Score≥85 priority; EMA V3.1B Score≥80; no mutual veto\n")
-                    + "BTC/SOL M15/H1; CL TH M30/H2, EMA M15/H1; XAU entry disabled\n"
+                    + "BTC/SOL M15/H1; CL TH M30/H2, EMA M15/H1\n"
+                    + ("XAU V1.1 H2/H1 | TP 1.35R single | risk 0.25% cap | separate MT5 signal-only\n" if getattr(self,"xau_paper_enabled",False) else "XAU entry disabled\n")
+                    + "Cost cap 0.20R | one position per symbol\n"
                     "SL: TH 1.8 ATR / EMA structural | TP1 1.22R 70% -> BE+0.15R | TP2 1.68R\n"
-                    "Both engines use shared PAPER account. /statsshadow historical runoff only."
+                    "Engines share PAPER account. /statsshadow historical runoff only."
                 )
             elif getattr(self,"active_policy",None)=="TH_V22_PRIMARY":
                 await self.tg.send_text(

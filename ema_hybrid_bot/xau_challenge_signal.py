@@ -338,10 +338,10 @@ def chart(d,p):
             ax.add_patch(Rectangle((i-.33,min(r.open,r.close)),.66,max(abs(r.close-r.open),.015),color=color))
         for col,color,label in (("e9","#f7b955","EMA9"),("e21","#60a5fa","EMA21"),("vwap","#c084fc","VWAP")):
             ax.plot(x,q[col],color=color,lw=1.1,label=label)
-        ax.axhspan(*p["fib"],color="#a78bfa",alpha=.13,label="Fib .382–.786")
+        if p.get("fib") is not None:ax.axhspan(*p["fib"],color="#a78bfa",alpha=.13,label="Fib .382–.786")
         for val,col,label in ((p["entry"],"#e2e8f0","ENTRY"),(p["sl"],"#ef5350","SL"),(p["tp"],"#16c784","TP 1.35R")):
             ax.axhline(val,color=col,ls="--",lw=1,label=f"{label} {val:.2f}")
-        ax.set_title(f"XAUUSD | {p['venue']} | M15 CLOSED | SIGNAL ONLY",color="white")
+        ax.set_title(p.get("chart_mode") or f"XAUUSD | {p['venue']} | M15 CLOSED | SIGNAL ONLY",color="white")
         ax.tick_params(colors="#cbd5e1");ax.grid(alpha=.15)
         ticks=list(range(0,len(q),10));ax.set_xticks(ticks,[q.index[i].strftime("%m/%d %H:%M") for i in ticks],rotation=25,ha="right")
         ax.legend(loc="best",fontsize=7,facecolor="#172337",labelcolor="white");fig.tight_layout()

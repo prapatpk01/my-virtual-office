@@ -1,0 +1,12 @@
+{
+  "source": "Forex Factory",
+  "validated_at": "2026-12-27T05:17:00Z",
+  "valid_from": "2026-12-27T00:00:00Z",
+  "valid_until": "2027-01-04T00:00:00Z",
+  "events": [
+    {
+      "name": "FOMC Meeting Minutes",
+      "time": "2026-12-30T19:00:00Z"
+    }
+  ]
+}

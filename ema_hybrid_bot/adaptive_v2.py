@@ -24,7 +24,7 @@ def paper_required():
 
 def record_version(record):
     version = str(record.get("strategy_version") or "").upper()
-    if version in {"V1", "V2", "V2.2", "V3.0", "V3.1B", "TH_V22_PRIMARY", "DUAL_SELECTIVE_PAPER", "DUAL_FIRST_VALID_PAPER"}:
+    if version in {"V1", "V2", "V2.2", "V3.0", "V3.1B", "TH_V22_PRIMARY", "DUAL_SELECTIVE_PAPER", "DUAL_FIRST_VALID_PAPER", "XAU_V11_PAPER"}:
         return version
     trigger = str(record.get("trigger") or "").upper()
     if "|V3.1B|" in trigger:
