@@ -1092,6 +1092,70 @@ def bitget_readonly_account_diagnostic() -> None:
         exchange.close()
 
 
+def strategy_logic_text(symbols, paper, council_active, max_positions, leverage, margin,
+                        risk_usdt, starting_balance, exchange_id, quality_by_symbol=None) -> str:
+    """Read-only description of the configured strategy; never makes a trade decision."""
+    from trading.adaptive_trading_bot import BASE_QUALITY, LOSS_QUALITY, LOSS_PAUSE_MIN
+    from trading.adaptive_hybrid_v93s import RULES as strict_rules
+    from trading.adaptive_simple_v93 import BTC_PROFILE
+    from trading.adaptive_sk_quality import TP1_R as sk_tp1, TP2_R as sk_tp2
+
+    profile = v92.active_profile()
+    sol, xau = SK_RULES["SOL"], SK_RULES["XAU"]
+    cl_cost = rule_for("CL")["cost_r"]
+    q = quality_by_symbol or {}
+    routes = {
+        "BTC": "Simple / Simple / SMC84",
+        "SOL": "Special K / Strict SMC92 / SMC84",
+        "XAU": "Special K / Strict SMC92 / SMC84",
+        "CL": "Strict SMC92 / Strict SMC92 / SMC84",
+    }
+    lines = [
+        "🧠 ADAPTIVE COUNCIL — STRATEGY LOGIC",
+        f"Mode: {'PAPER' if paper else 'UNSUPPORTED'} | {str(exchange_id).upper()} | Council {'ACTIVE' if council_active else 'SHADOW ONLY'}",
+        f"Symbols: {', '.join(symbols)}",
+        "",
+        "1️⃣ COUNCIL · candidate / vote / veto",
+        "V9.3H-SK → V9.3S → V8.4 (origin priority among candidates).",
+        "Closed M5 review; entries require a fresh setup from at least one version and a matching 2/3 direction vote. Opposing candidates or clear strong conflict veto.",
+        "Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation.",
+        "Candidate owns original SL/TP, not a blended stop.",
+        "" if council_active else "Council is advisory only in current mode; flat entries follow V9.3H-SK routing.",
+        "2️⃣ ENGINE ROUTES · H-SK / 9.3S / 8.4",
+        *[f"{simple_asset(symbol)}: {routes.get(simple_asset(symbol), 'Unsupported / no configured hybrid route')}" for symbol in symbols],
+        "",
+        "Simple (BTC): H4 EMA20/50 + close alignment; M15 EMA9/21 pullback and previous-bar BOS, RVOL ≥1.10, displacement/no-chase; M5 shock check.",
+        f"SL max({BTC_PROFILE['sl_atr_1h']:g} H1 ATR, 0.25% price), skip >3%; NetRR ≥1.10; TP {BTC_PROFILE['tp_r']:g}R single. Context/time exits: 48h or 12h without 0.5R follow-through.",
+        "",
+        "H1 Special K (SOL/XAU): H4 EMA20/50 + price alignment; SK/signal direction and fresh EMA8/13 momentum or pullback/reclaim. H1 ADX>18, CHOP<55 base quality.",
+        f"SOL ADX≥{sol['adx']:g} CHOP≤{sol['chop']:g}, Cost≤{sol['cost_r']:.2f}R; XAU RVOL≥{xau['rvol']:.2f}, Cost≤{xau['cost_r']:.2f}R.",
+        f"SL 1.5 H1 ATR; TP1 {sk_tp1:g}R 50% then BE; TP2 {sk_tp2:g}R.",
+        "",
+        "Strict SMC92 (9.3S SOL/XAU/CL; H-SK CL): H1 WMA10/20 + RSI/SMA, M15 structure, M5 AMD and sweep/MSS + IFVG zone and micro BOS/retest.",
+        f"Profile {profile.name}: Q≥{profile.quality_min:g} (SOL≥{strict_rules['SOL']['quality']:g}, also streak filter), zone≤12 bars, chase≤{profile.chase_atr:g} M5 ATR, NetRR≥{profile.min_net_rr:.2f}. CL Cost≤{cl_cost:.2f}R (H-SK) / {strict_rules['CL']['cost_r']:.2f}R (9.3S).",
+        f"SL structure 0.25–3% of price; TP1 {profile.tp1_r:g}R 50% → cost-aware BE lock; TP2 {profile.tp2_r:g}R. Closed-bar structure invalidation can exit.",
+        "",
+        "V8.4 SMC84: H1 WMA10/20 + RSI/SMA; M15 structure + EMA20/ADX; M5 liquidity sweep/MSS, IFVG, BOS and retest/rejection. RSI, MACD, ADX, Bollinger score; KDJ veto.",
+        "SL structure 0.25–3% of price, Cost≤0.15R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R.",
+        f"SMC quality base {BASE_QUALITY:g}; 2 losses in last 3 → {LOSS_QUALITY:g}; 3 losses → pause {LOSS_PAUSE_MIN}m. Current Q by symbol: " + (", ".join(f"{simple_asset(symbol)} {q[symbol]:g}" for symbol in symbols if symbol in q) or "N/A"),
+        "",
+        "3️⃣ AEGIS V2.2 · separate guard, NOT a voter",
+        "Hard veto: stale M5, scheduled event -10/+30m, critical cooldown, shock≥80, opposite shock≥60, news + shock≥40.",
+        "CRITICAL: 15m cooldown then 2 stable closed M5. ELEVATED: origin + another independent family must pass extra M15/H1/M5 evidence.",
+        "Position health: hard SL/TP first; two consecutive independent 2/3 opposing reviews → reduce 50% once. Unanimous / confirmed adverse critical with independent majority / repeated opposition after reduction → EXIT.",
+        "AEGIS alone does not close Council positions; legacy positions retain their own exits. /aegis shows live guard/feed status.",
+        "",
+        "4️⃣ PORTFOLIO · PAPER only",
+        f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
+        f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped.",
+        "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m.",
+        "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
+        "",
+        "/logic is read-only · no order, account, risk or stats changes.",
+    ]
+    return "\n".join(lines)
+
+
 async def main() -> None:
     paper = env_bool("PAPER_TRADING", True) or os.getenv("TRADING_MODE", "").lower() == "paper"
     if not paper or os.getenv("TRADING_MODE","").strip().lower()=="live" or env_bool("BITGET_LIVE_ARMED",False):raise RuntimeError("Adaptive Council is PAPER-only; LIVE disabled")
@@ -1564,6 +1628,7 @@ async def main() -> None:
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
+                        "/logic — กลยุทธ์ 3 Engines, Council, AEGIS, Entry/SL/TP และ Risk (read-only)",
                         "/councilstats /statssk — สถิติแยก Council origin PAPER",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
@@ -1583,6 +1648,20 @@ async def main() -> None:
                         "คำสั่งรายงานเป็นการอ่านข้อมูล ไม่เปลี่ยน Logic หรือคำสั่งซื้อขาย",
                     ])
                     queue.put_nowait({"kind": "text", "text": help_text})
+                elif command == "/logic":
+                    report = strategy_logic_text(
+                        symbols, paper, council_active, max_positions, leverage, margin,
+                        risk_usdt, float(paper_account["starting_balance"]), exchange_id,
+                        {symbol: bot._required_quality() for symbol, bot in bots.items()},
+                    )
+                    chunk = ""
+                    for line in report.splitlines():
+                        if chunk and len(chunk) + len(line) + 1 > 3500:
+                            queue.put_nowait({"kind": "text", "text": chunk})
+                            chunk = ""
+                        chunk += ("\n" if chunk else "") + line
+                    if chunk:
+                        queue.put_nowait({"kind": "text", "text": chunk})
                 elif command in {"/balance", "/rebalance"}:
                     try:
                         report = await asyncio.to_thread(bitget_real_balance_text, paper, command == "/rebalance")
@@ -1807,7 +1886,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — PAPER\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
