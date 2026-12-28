@@ -16,6 +16,7 @@ from decimal import Decimal
 from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, armed, positive, PRODUCT
 from live_readiness import audit, log_report, configured_symbols
 from live_protection import stop_for, plan_side, STOP_TYPES
+from live_leverage_sync import requested as sync_requested, run_sync
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -318,6 +319,8 @@ async def run(core):
             ('LIVE PILOT ARMED | BTC only | one entry attempt total' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
         LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max %s',mode,1 if pilot else 4)
+        if not demo and not is_armed and persistent and sync_requested():
+            await run_sync(t,LOG)
         runner=Runner(t,core) if is_armed else None
         if runner:await t.ex.load_markets()
         last_audit = 0.0

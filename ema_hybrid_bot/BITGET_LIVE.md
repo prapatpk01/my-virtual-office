@@ -83,3 +83,14 @@ verified after three snapshots, the runtime records the known owned leg and
 attempts one emergency full-leg close. That close can fail; uncertain results
 are retained and not retried. If a fresh read cannot verify the exact position,
 or reveals foreign exposure/orders, manual intervention remains required.
+
+## One-time account leverage sync (operator requested)
+
+A maintenance-only flag `EMA_SYNC_LEVERAGE_X20=SOL_CL_ONCE_20261228` verifies
+the account is flat, unarmed, persistent, Cross/Hedge and has the required
+permissions. It changes only SOLUSDT and CLUSDT to x20 using Bitget's cross
+leverage endpoint, only when the contract's published minimum/maximum allow
+x20. It persists the attempt before mutation and reads back the account
+setting, never retrying a failed/ambiguous POST. This maintenance flag does
+not arm trading. BTC already at x20 is unchanged; XAU remains paper-only.
+Disable the flag after reviewing the outcome.
