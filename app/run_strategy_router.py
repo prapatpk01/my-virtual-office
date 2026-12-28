@@ -60,7 +60,12 @@ def _build_config() -> dict:
     if config.get("exchange") != "bitget" or not config.get("futures") or not config.get("hedge_mode"):
         raise RuntimeError("Sentinel Structure requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
     if not config.get("paper"):
-        raise RuntimeError("Sentinel V5.3 is PAPER-only; live trading is not enabled")
+        if os.getenv("PAPER_TRADING","").strip().lower() != "false":
+            raise RuntimeError("Explicit PAPER_TRADING=false required")
+        config["max_positions"] = min(2, int(config.get("max_positions", 2)))
+        config["leverage"] = min(20, int(config.get("leverage", 20)))
+        logger.info("Sentinel V5.3 LIVE requested | separate Bitget lifecycle")
+        return config
     config["max_positions"] = min(2, int(config.get("max_positions", 2)))
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     from trading.sentinel_log_format import label, symbol_short
@@ -790,7 +795,7 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.info(
-    "[SENTINEL V%s | BOOT] Quad Donchian + EMA/Fib + SMC Hunter + Hybrid Regime V1.1 | PAPER only | existing positions preserved",
+    "[SENTINEL V%s | BOOT] Quad Donchian + EMA/Fib + SMC Hunter + Hybrid Regime V1.1 | separate PAPER/LIVE books",
     SentinelV53PaperStrategy.VERSION.removeprefix("MOMENTUM"),
 )
 
