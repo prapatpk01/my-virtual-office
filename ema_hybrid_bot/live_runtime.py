@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from decimal import Decimal
 
-from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, armed, positive, PRODUCT
+from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, armed, positive, PRODUCT
 from live_readiness import audit, log_report, configured_symbols
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
@@ -39,7 +39,7 @@ class Runner:
         if (os.getenv('LEVERAGE','20')!='20' or float(os.getenv('FIXED_MARGIN_USDT','20'))!=20 or os.getenv('MAX_POSITIONS','4')!='4'):
             raise ValueError('LIVE risk configuration mismatch')
         self.pilot=pilot_requested(transport.env) and not demo_requested(transport.env)
-        self.symbols = ('BTC/USDT:USDT',) if self.pilot else configured_symbols()
+        self.symbols = pilot_symbols(transport.env) if self.pilot else configured_symbols()
         if len(self.symbols) != len(set(self.symbols)):
             raise ValueError('duplicate symbols')
 
@@ -126,7 +126,7 @@ class Runner:
 
     async def scan(self, s, snap):
         if getattr(self,'pilot',False):
-            if s!='BTC/USDT:USDT' or self.data.get('pilot_attempted') or self.data['positions'] or self.data['closed']:
+            if not pilot_can_open(self.data,self.t.env,s):
                 return
         if s in self.data['positions'] or len(self.data['positions'])>=4: return
         if pr.root(s)=='CL' and not fx_entry_session(preopen_hours=0).entries_allowed: return
@@ -160,7 +160,7 @@ class Runner:
         if quality!='PASS' or (2*FEE*entry+max(q[2]-q[1],.0002*entry))/risk>.2:return
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s in self.data['positions'] or len(self.data['positions'])>=4:return
-        if getattr(self,'pilot',False) and (self.data.get('pilot_attempted') or self.data['positions'] or self.data['closed']):return
+        if getattr(self,'pilot',False) and not pilot_can_open(self.data,self.t.env,s):return
         if fresh['balance']['cross_available'] is None or fresh['balance']['cross_available']<Decimal('21'):return
         permissions=await self.t.permissions()
         if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
@@ -193,6 +193,7 @@ class Runner:
                         self.check_leg(row,p)
             if not stop_ok:
                 p['emergency_exit']=True
+                self.data['pilot_halted']=True
                 self.data['positions'][s]=p
                 self.t.commit()
                 LOG.error('[LIVE PILOT] initial stop unverified; attempting owned-leg emergency exit')
@@ -326,7 +327,7 @@ async def run(core):
             LOG.warning('[EMA BITGET] arming blocked: persistent Railway volume not verified')
         pilot=pilot_requested() and not demo
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
-            ('LIVE PILOT ARMED | BTC only | one entry attempt total' if pilot else 'LIVE ARMED EXPERIMENTAL')
+            ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | one attempt per asset | max one open' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
         LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max %s',mode,1 if pilot else 4)
         if not demo and not is_armed and persistent and sync_requested():
@@ -337,6 +338,7 @@ async def run(core):
             runner.telegram=tg
             await t.ex.load_markets()
         last_audit = 0.0
+        readiness = {}
         while True:
             try:
                 async with asyncio.timeout(90):
@@ -346,7 +348,7 @@ async def run(core):
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
                     tg.update(snap)
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
-                        readiness=await audit(t,snap,persistent,dict(os.environ,SYMBOLS='BTC/USDT:USDT') if pilot else os.environ)
+                        readiness=await audit(t,snap,persistent,dict(os.environ,SYMBOLS=','.join(pilot_symbols())) if pilot else os.environ)
                         log_report(LOG,readiness);tg.update(snap,readiness)
                         last_audit=time.monotonic()
                     if runner:
@@ -355,11 +357,13 @@ async def run(core):
                                 runner.confirm_lock(snap)
                             else:raise RuntimeError('unresolved intent')
                         runner.reconcile(snap)
-                        if pilot and ledger.data.get('pilot_attempted') and not ledger.data['positions']:
-                            LOG.info('[LIVE PILOT] entry attempt consumed; new entries locked; manual review required')
+                        if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):
+                            LOG.info('[LIVE PILOT] no remaining eligible attempts; new entries locked; manual review required')
                         for s,p in list(ledger.data['positions'].items()):
                             await runner.manage(s,p,await t.snapshot())
                         for s in runner.symbols:
+                            if pilot and not readiness.get('readiness_ok'):
+                                break
                             if ledger.data['pending'] is not None:break
                             await runner.scan(s,snap)
             except asyncio.CancelledError:raise

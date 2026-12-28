@@ -26,6 +26,35 @@ def pilot_requested(env=os.environ):
             and env.get('EMA_BITGET_DEMO_VALIDATION','').strip().lower()!='true')
 
 
+PILOT_MARKETS = {'BTCUSDT':'BTC/USDT:USDT','SOLUSDT':'SOL/USDT:USDT','CLUSDT':'CL/USDT:USDT'}
+
+def pilot_symbols(env=os.environ):
+    scope=env.get('EMA_LIVE_PILOT_SCOPE','BTC_ONLY').strip().upper()
+    if scope=='BTC_ONLY':return (PILOT_MARKETS['BTCUSDT'],)
+    if scope=='ALL_ELIGIBLE':
+        configured=env.get('SYMBOLS',','.join(PILOT_MARKETS.values())).split(',')
+        return tuple(s for s in PILOT_MARKETS.values() if s in [x.strip() for x in configured])
+    return ()
+
+def pilot_used(state):
+    markets=state.get('pilot_attempted_markets',[])
+    if not isinstance(markets,list) or any(m not in PILOT_MARKETS for m in markets):
+        raise ValueError('invalid pilot attempt ledger')
+    return set(markets) | ({'BTCUSDT'} if state.get('pilot_attempted') and not markets else set())
+
+def pilot_can_open(state,env,symbol):
+    allowed=pilot_symbols(env)
+    market=next((m for m,s in PILOT_MARKETS.items() if s==symbol),None)
+    used=pilot_used(state)
+    if (symbol not in allowed or market in used or state['pending'] is not None
+        or state['positions'] or state.get('pilot_halted')):
+        return False
+    # Any prior close not attributed to an already consumed pilot blocks rollout.
+    for row in state['closed']:
+        if row.get('market') not in used or row.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT':
+            return False
+    return True
+
 def armed(env=os.environ):
     return (live_requested(env) and env.get('BITGET_LIVE_ARMED', '').strip().lower() == 'true'
             and env.get('BITGET_DEMO', '').strip().lower() == 'false'
@@ -35,7 +64,7 @@ def armed(env=os.environ):
             and env.get('EMA_BITGET_DEMO_VALIDATION','').strip().lower()!='true'
             and ((env.get('EMA_LIVE_EXECUTION_VALIDATED', '').strip().lower() == 'true'
                   and env.get('EMA_LIVE_PILOT','').strip().lower()!='true')
-                 or pilot_requested(env)))
+                 or (pilot_requested(env) and bool(pilot_symbols(env)))))
 
 
 def positive(x):
@@ -161,27 +190,29 @@ class Transport:
         return payload(await getattr(self.ex, method)(args))
 
     def enforce_pilot(self,method,args,intent):
-        # Defense in depth at the mutation boundary. Persist the single attempt
-        # together with its intent before the network request.
+        # Persist one attempt per allowed market, at most one open leg globally.
         state=self.ledger.data
-        if args.get('symbol')!='BTCUSDT':
-            raise RuntimeError('pilot permits BTC only')
+        market=args.get('symbol')
+        symbol=PILOT_MARKETS.get(market)
+        if symbol not in pilot_symbols(self.env):
+            raise RuntimeError('pilot market not allowed')
         kind=intent.get('kind')
         if kind=='open':
             if (method!='privateMixPostV2MixOrderPlaceOrder' or args.get('tradeSide')!='open'
-                or state.get('pilot_attempted') or state['positions'] or state['closed']):
-                raise RuntimeError('pilot single-entry limit')
+                or not pilot_can_open(state,self.env,symbol)):
+                raise RuntimeError('pilot entry limit')
+            state['pilot_attempted_markets']=sorted(pilot_used(state)|{market})
             state['pilot_attempted']=True
         elif kind in ('close','lock'):
-            p=state['positions'].get('BTC/USDT:USDT')
-            if not state.get('pilot_attempted') or not p or p.get('market')!='BTCUSDT':
+            p=state['positions'].get(symbol)
+            if market not in pilot_used(state) or not p or p.get('market')!=market:
                 raise RuntimeError('pilot requires owned position')
             if kind=='close':
                 if (method!='privateMixPostV2MixOrderPlaceOrder' or args.get('tradeSide')!='close'
                     or args.get('side')!=('buy' if p['side']=='long' else 'sell')
                     or positive(args['size'])>positive(p['qty'])):
                     raise RuntimeError('pilot close exceeds owned leg')
-            elif method!='privateMixPostV2MixOrderModifyTpslOrder':
+            elif method!='privateMixPostV2MixOrderModifyTpslOrder' or intent.get('symbol')!=symbol:
                 raise RuntimeError('pilot lock method not allowed')
         else:raise RuntimeError('pilot mutation not allowed')
 

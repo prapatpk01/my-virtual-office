@@ -9,6 +9,7 @@ import time
 from decimal import Decimal
 import aiohttp
 from telegram_poll_monitor import TelegramPollMonitor
+from bitget_live import pilot_used
 
 LOG=logging.getLogger('ema_live_telegram')
 
@@ -120,7 +121,7 @@ class LiveTelegram:
         result=[prefix,'Bitget API: connected',f'Read-only preflight: {status}',
                 f"Open positions: {len(snap['positions'])} | Pending orders: {len(snap['orders'])}",
                 f"Pending mutation: {'YES' if state.get('pending') else 'NO'}",
-                f"Pilot entry used: {'YES' if state.get('pilot_attempted') else 'NO'}",
+                f"Pilot attempts used: {', '.join(sorted(pilot_used(state))) or 'None'}",
                 f"Telegram polling: {self.poll.status()}"]
         for s,x in r.get('symbols',{}).items():
             result.append(f"{s.split('/')[0]}: x{x.get('leverage','?')} | {'OK' if x.get('ready') else 'BLOCK'}")

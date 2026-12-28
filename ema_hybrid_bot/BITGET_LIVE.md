@@ -89,6 +89,17 @@ attempts one emergency full-leg close. That close can fail; uncertain results
 are retained and not retried. If a fresh read cannot verify the exact position,
 or reveals foreign exposure/orders, manual intervention remains required.
 
+### Multi-market pilot scope
+
+The opt-in `EMA_LIVE_PILOT_SCOPE=ALL_ELIGIBLE` extends the same protection
+to configured BTC, SOL and CL. XAU remains PAPER-only. With the explicit scope,
+each selected market may consume just one open attempt, with only one owned
+position at a time across all markets. A pending mutation blocks all writes;
+an emergency stop failure halts further new entries across the entire pilot.
+Previously consumed BTC attempts remain consumed. No automatic test orders,
+no replay/reset, no change to $20 margin, x20, or TP/SL logic. The legacy
+scope (unset or BTC_ONLY) remains BTC only.
+
 ## One-time account leverage sync (operator requested)
 
 A maintenance-only flag `EMA_SYNC_LEVERAGE_X20=SOL_CL_ONCE_20261228` verifies
