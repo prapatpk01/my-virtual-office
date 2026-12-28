@@ -26,3 +26,9 @@ No automatic recovery of ambiguous intents, adoption of foreign positions,
 fees/funding aggregation, or Telegram commands in this experimental mode.
 Use the Bitget account UI to inspect exposure before any operator recovery.
 Never clear the state directory or switch back to PAPER while live positions remain.
+
+The runtime now audits account settings per configured BTC/SOL/CL symbol,
+API permission metadata, minimum available cross margin, flat-account state and
+persistent volume every five minutes. These are signed GETs only and log
+booleans rather than credentials or account identifiers. A preflight PASS
+does not certify order execution or native protection.

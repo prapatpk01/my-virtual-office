@@ -107,6 +107,15 @@ class Transport:
     async def account(self, market_id):
         return payload(await self.ex.privateMixGetV2MixAccountAccount(dict(symbol=market_id, productType=PRODUCT, marginCoin='USDT')))
 
+    async def permissions(self):
+        """Classic account API metadata; never return UID or whitelist."""
+        a = payload(await self.ex.privateSpotGetV2SpotAccountInfo({}))
+        permissions = a.get('authorities')
+        if not isinstance(permissions, list) or any(not isinstance(x, str) for x in permissions):
+            raise ValueError('unknown API permission schema')
+        return dict(order_write='coow' in permissions, position_write='cpow' in permissions,
+                    withdrawal_write='wwow' in permissions)
+
     @staticmethod
     def check_account(account):
         if (account.get('marginMode') != 'crossed' or account.get('posMode') != 'hedge_mode'

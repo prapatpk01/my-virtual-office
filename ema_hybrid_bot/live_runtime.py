@@ -14,6 +14,7 @@ import pandas as pd
 from decimal import Decimal
 
 from bitget_live import Ledger, Transport, armed, positive, PRODUCT
+from live_readiness import audit, log_report, configured_symbols
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -34,8 +35,7 @@ class Runner:
             raise ValueError('LIVE requires current EMA V3.1B')
         if (os.getenv('LEVERAGE','20')!='20' or float(os.getenv('FIXED_MARGIN_USDT','20'))!=20 or os.getenv('MAX_POSITIONS','4')!='4'):
             raise ValueError('LIVE risk configuration mismatch')
-        self.symbols = [s for s in os.getenv('SYMBOLS','BTC/USDT:USDT,SOL/USDT:USDT,CL/USDT:USDT').split(',')
-                        if s in ('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT')]
+        self.symbols = configured_symbols()
         if len(self.symbols) != len(set(self.symbols)):
             raise ValueError('duplicate symbols')
 
@@ -224,6 +224,7 @@ async def run(core):
         LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max 4', 'LIVE ARMED EXPERIMENTAL' if is_armed else 'LIVE STANDBY GET ONLY')
         runner=Runner(t,core) if is_armed else None
         if runner:await t.ex.load_markets()
+        last_audit = 0.0
         while True:
             try:
                 async with asyncio.timeout(90):
@@ -231,6 +232,9 @@ async def run(core):
                     LOG.info('[EMA BITGET] %s GET OK | funded=%s | positions=%d | orders=%d | plans=%d | pending_intent=%s',
                         'ARMED' if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
+                    if time.monotonic()-last_audit >= 300 or last_audit == 0:
+                        log_report(LOG,await audit(t,snap,persistent))
+                        last_audit=time.monotonic()
                     if runner:
                         if ledger.data['pending'] is not None:raise RuntimeError('unresolved intent')
                         runner.reconcile(snap)
