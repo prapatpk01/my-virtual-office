@@ -125,6 +125,9 @@ class LiveTelegram:
                 f"Telegram polling: {self.poll.status()}"]
         for s,x in r.get('symbols',{}).items():
             result.append(f"{s.split('/')[0]}: x{x.get('leverage','?')} | {'OK' if x.get('ready') else 'BLOCK'}")
+        result.append(f"Runtime configuration: {r.get('runtime_config','N/A')}")
+        xau=r.get('xau_probe') or {}
+        if xau:result.append(f"XAU: x{xau.get('leverage','?')} | {'READ-ONLY READY' if xau.get('ready') else 'READ-ONLY BLOCK'} | PAPER only")
         if 'STANDBY' in mode:result.append('No real orders will be sent in standby.')
         return '\n'.join(result)+stale
 

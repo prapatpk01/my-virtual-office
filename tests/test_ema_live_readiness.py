@@ -4,7 +4,7 @@ from pathlib import Path
 from decimal import Decimal
 from unittest.mock import AsyncMock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ema_hybrid_bot'))
-from live_readiness import audit, configured_symbols
+from live_readiness import audit, configured_symbols, audit_xau
 from bitget_live import Transport
 
 class Readiness(unittest.IsolatedAsyncioTestCase):
@@ -42,6 +42,14 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
     async def test_insufficient_margin(self):
         self.snap['balance']['cross_available']=Decimal('10')
         self.assertFalse((await audit(self.t,self.snap,True,{}))['readiness_ok'])
+    async def test_xau_probe_is_read_only(self):
+        from unittest.mock import Mock
+        self.ex.load_markets=AsyncMock(return_value={'XAU/USDT:USDT':{'active':True,'linear':True,'swap':True,'settle':'USDT'}})
+        self.assertTrue((await audit_xau(self.t,Mock()))['ready'])
+        self.ex.privateMixGetV2MixAccountAccount.return_value['data']['crossedMarginLeverage']='10'
+        r=await audit_xau(self.t,Mock())
+        self.assertFalse(r['ready'])
+        self.assertEqual(r['leverage'],'10')
     def test_scope(self):
         self.assertEqual(configured_symbols({'SYMBOLS':' XAU/USDT:USDT,BTC/USDT:USDT, SOL/USDT:USDT'}),('BTC/USDT:USDT','SOL/USDT:USDT'))
 

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'hma_bot'))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ema_hybrid_bot'))
 from bitget_live import Ledger,Transport,armed,pilot_requested,pilot_symbols,pilot_used,pilot_can_open
 
@@ -57,6 +58,13 @@ class PilotTest(unittest.IsolatedAsyncioTestCase):
         with patch('bitget_live.asyncio.sleep',new=AsyncMock()):await self.t.order('BTCUSDT','long','close','.004','oid')
         self.ex.privateMixPostV2MixOrderPlaceOrder.assert_awaited_once()
 
+    def test_startup_risk_config(self):
+        from live_runtime import validate_risk_config,StartupBlock
+        for slots in ('1','2','3','4'):
+            validate_risk_config(dict(LEVERAGE='20.0',MARGIN_PER_POSITION_USD='20.00',MAX_POSITIONS=slots),True)
+        for env,code in [({'LEVERAGE':'10'},'LEVERAGE_NOT_X20'),({'MARGIN_PER_POSITION_USD':'25'},'MARGIN_PER_POSITION_NOT_20'),({'MAX_POSITIONS':'5'},'MAX_POSITIONS_INVALID'),({'MAX_POSITIONS':'bad'},'RISK_CONFIG_NOT_NUMERIC')]:
+            with self.assertRaisesRegex(StartupBlock,code):validate_risk_config(env,True)
+        with self.assertRaisesRegex(StartupBlock,'MAX_POSITIONS_INVALID'):validate_risk_config({'MAX_POSITIONS':'2'},False)
     def test_scope_opt_in(self):
         wide=dict(ENV,EMA_LIVE_PILOT_SCOPE='ALL_ELIGIBLE')
         self.assertEqual(pilot_symbols(wide),('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT'))

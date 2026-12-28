@@ -2,6 +2,7 @@
 from __future__ import annotations
 from decimal import Decimal
 import os
+import asyncio
 from bitget_live import positive
 
 SYMBOLS=('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT')
@@ -66,3 +67,23 @@ def log_report(logger,result):
             x['ready'],x.get('error','GET_OK'))
     logger.info('[EMA LIVE READINESS] read_only_preflight=%s | execution_validation=NOT_PROVEN_BY_GET',
                 'PASS' if result['readiness_ok'] else 'BLOCK')
+
+
+async def audit_xau(t,logger):
+    # Independent read-only contract probe, not part of executable pilot gating.
+    result=dict(ready=False)
+    try:
+        async with asyncio.timeout(15):
+            row=await t.account('XAUUSDT')
+            result.update(mode_summary(row))
+            markets=await t.ex.load_markets()
+            market=markets.get('XAU/USDT:USDT') or {}
+            result['contract_active']=bool(market.get('active') is True and market.get('swap')
+                                  and market.get('linear') and market.get('settle')=='USDT')
+            try:t.check_account(row);result['ready']=result['contract_active']
+            except (ValueError,TypeError):pass
+    except Exception as exc:result['error']=type(exc).__name__
+    logger.info('[EMA XAU READ ONLY] account=%s/%s x%s | active_contract=%s | x20_ready=%s | execution=PAPER_ONLY | %s',
+                result.get('margin','UNKNOWN'),result.get('position','UNKNOWN'),result.get('leverage','UNKNOWN'),
+                result.get('contract_active','UNKNOWN'),result['ready'],result.get('error','GET_OK'))
+    return result

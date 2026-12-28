@@ -14,7 +14,7 @@ import pandas as pd
 from decimal import Decimal
 
 from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, armed, positive, PRODUCT
-from live_readiness import audit, log_report, configured_symbols
+from live_readiness import audit, log_report, configured_symbols, audit_xau
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
@@ -27,21 +27,35 @@ LOG = logging.getLogger('ema_bitget_live')
 FEE = .0006
 
 
+class StartupBlock(ValueError):
+    # Fixed diagnostic code, never includes environment values or secrets.
+    pass
+
+def validate_risk_config(env, pilot):
+    try:
+        if Decimal(env.get('LEVERAGE','20'))!=20:raise StartupBlock('LEVERAGE_NOT_X20')
+        if Decimal(env.get('MARGIN_PER_POSITION_USD','20'))!=20:raise StartupBlock('MARGIN_PER_POSITION_NOT_20')
+        if Decimal(env.get('FIXED_MARGIN_USDT','20'))!=20:raise StartupBlock('FIXED_MARGIN_NOT_20')
+        slots=Decimal(env.get('MAX_POSITIONS','4'))
+        if (slots not in (1,2,3,4) if pilot else slots!=4):raise StartupBlock('MAX_POSITIONS_INVALID')
+    except ArithmeticError as exc:raise StartupBlock('RISK_CONFIG_NOT_NUMERIC') from exc
+
 class Runner:
     def __init__(self, transport, core):
         self.t = transport
         self.data = transport.ledger.data
         self.core = core
-        self.strat = core.EMAHybridProStrategy()
-        self.active_policy = pr.configured_version()
-        if self.strat.strategy_version != 'V3.1B':
-            raise ValueError('LIVE requires current EMA V3.1B')
-        if (os.getenv('LEVERAGE','20')!='20' or float(os.getenv('FIXED_MARGIN_USDT','20'))!=20 or os.getenv('MAX_POSITIONS','4')!='4'):
-            raise ValueError('LIVE risk configuration mismatch')
         self.pilot=pilot_requested(transport.env) and not demo_requested(transport.env)
+        validate_risk_config(transport.env,self.pilot)
+        try:self.strat=core.EMAHybridProStrategy()
+        except ValueError as exc:raise StartupBlock('STRATEGY_INIT_INVALID') from exc
+        try:self.active_policy=pr.configured_version()
+        except ValueError as exc:raise StartupBlock('DUAL_POLICY_INVALID') from exc
+        if self.strat.strategy_version != 'V3.1B':
+            raise StartupBlock('STRATEGY_VERSION_NOT_V31B')
         self.symbols = pilot_symbols(transport.env) if self.pilot else configured_symbols()
         if len(self.symbols) != len(set(self.symbols)):
-            raise ValueError('duplicate symbols')
+            raise StartupBlock('DUPLICATE_SYMBOLS')
 
     async def _frame(self, symbol, tf, minutes, limit=300):
         raw = await self.t.ex.fetch_ohlcv(symbol, tf, limit=limit)
@@ -333,10 +347,24 @@ async def run(core):
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
         tg=LiveTelegram(ledger,mode);tg.start()
-        runner=Runner(t,core) if is_armed else None
-        if runner:
-            runner.telegram=tg
-            await t.ex.load_markets()
+        runner=None
+        runtime_config='NOT_REQUESTED'
+        if is_armed or pilot:
+            try:
+                candidate=Runner(t,core)
+                await t.ex.load_markets()
+                for symbol in candidate.symbols:candidate.market(symbol)
+                runtime_config='PASS'
+                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=%s | markets=%s',candidate.strat.strategy_version,','.join(candidate.symbols))
+                if is_armed:
+                    runner=candidate
+                    runner.telegram=tg
+            except Exception as exc:
+                runtime_config=str(exc) if isinstance(exc,StartupBlock) else type(exc).__name__
+                LOG.error('[EMA LIVE RUNTIME] config=BLOCK | %s | no new orders',runtime_config)
+                if is_armed:
+                    tg.mode='LIVE STARTUP BLOCKED'
+                    tg.error(runtime_config)
         last_audit = 0.0
         readiness = {}
         while True:
@@ -349,7 +377,10 @@ async def run(core):
                     tg.update(snap)
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
                         readiness=await audit(t,snap,persistent,dict(os.environ,SYMBOLS=','.join(pilot_symbols())) if pilot else os.environ)
-                        log_report(LOG,readiness);tg.update(snap,readiness)
+                        log_report(LOG,readiness)
+                        readiness['runtime_config']=runtime_config
+                        readiness['xau_probe']=await audit_xau(t,LOG)
+                        tg.update(snap,readiness)
                         last_audit=time.monotonic()
                     if runner:
                         if ledger.data['pending'] is not None:
@@ -373,8 +404,11 @@ async def run(core):
             await asyncio.sleep(20 if is_armed else 60)
     except asyncio.CancelledError:raise
     except Exception as exc:
-        LOG.error('[EMA BITGET] startup blocked: %s; no orders sent',type(exc).__name__)
-        if tg:tg.error(type(exc).__name__)
+        code=str(exc) if isinstance(exc,StartupBlock) else type(exc).__name__
+        LOG.error('[EMA BITGET] startup blocked: %s; no orders sent',code)
+        if tg:
+            tg.mode='LIVE STARTUP BLOCKED'
+            tg.error(code)
         while True:await asyncio.sleep(60)
     finally:
         if tg:await tg.close()
