@@ -99,7 +99,7 @@ def context(base,sym,variant='baseline'):
 def allowed_session(sym,t):
     # match existing bots' commodity early-open window: Sun 18 UTC to Fri 22 UTC
     return sym in ('BTCUSDT','SOLUSDT') or t.weekday()<4 or (t.weekday()==4 and t.hour<22) or (t.weekday()==6 and t.hour>=18)
-def signals(base,sym,mins,volume,ctx,variant='baseline',costcap=.20):
+def signals(base,sym,mins,volume,ctx,variant='baseline',costcap=.20,min_room=1.5):
     e=feats(resample(base,mins)).join(ctx.reindex(resample(base,mins).index,method='ffill'))
     records={};pending=None;counts={};labels={}
     def count(k):counts[k]=counts.get(k,0)+1
@@ -122,7 +122,7 @@ def signals(base,sym,mins,volume,ctx,variant='baseline',costcap=.20):
         target=2.2
         if kind=='RANGE':
             room=sg*((r.zhi if sg==1 else r.zlo)-r.close)/dist
-            if room<1.5:count('ROOM');return
+            if room<min_room:count('ROOM');return
             target=min(target,room)
         records[t]=dict(side=sg,sl=sl,signal=r.close,atr=a,mode=kind,tp2r=target,zoneid=int(r.zoneid),room=r.zhi if sg==1 else r.zlo)
         count('SIGNALS_'+kind)
