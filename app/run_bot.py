@@ -59,6 +59,31 @@ logging.basicConfig(
 logger = logging.getLogger("adaptive_v9_3h_sk")
 
 
+class LegacyPositionLogCadence(logging.Filter):
+    """Coalesce identical legacy-position notices only; all other warnings pass."""
+    def __init__(self):
+        super().__init__()
+        self.last = {}
+
+    def filter(self, record):
+        try:
+            if record.levelno != logging.WARNING or not isinstance(record.msg,str) or not record.msg.startswith("[LIVE LEGACY POSITION] "):
+                return True
+            # Symbol, margin mode and leverage are already logged; no new reads.
+            args=record.args
+            if not isinstance(args,tuple) or len(args)!=3:return True
+            symbol=str(args[0])
+            current=(int(record.created)//1800,record.getMessage())
+            if self.last.get(symbol)==current:return False
+            self.last[symbol]=current
+            return True
+        except Exception:
+            return True
+
+
+logger.addFilter(LegacyPositionLogCadence())
+
+
 def env_bool(key: str, default: bool = False) -> bool:
     value = os.getenv(key)
     return default if value is None else value.lower() in ("1", "true", "yes", "on")
@@ -2240,6 +2265,7 @@ async def main() -> None:
         lambda: {"openPositions": sum(1 for item in bots.values() if item.position_open)}
     ))
 
+    last_system_status_bucket = None
     try:
         while not stop.is_set():
             try:
@@ -2250,6 +2276,12 @@ async def main() -> None:
             await poll_commands()
             await sync_closed_history()
             now_utc = datetime.now(timezone.utc)
+            # Presentation only: existing closed-M5 scan and position monitor unchanged.
+            bucket = int(time.time())//1800
+            if last_system_status_bucket != bucket:
+                last_system_status_bucket = bucket
+                logger.info("[ADAPTIVE | SYSTEM STATUS 30M] %s | Council=%s | Open=%d | Symbols=%d | Scan=M5 | Position monitor=%ss | reconcile/SL/TP checks unchanged",
+                            mode_text,"ACTIVE" if council_active else "SHADOW",sum(1 for item in bots.values() if item.position_open),len(symbols),position_monitor_interval)
 
             for symbol in symbols:
                 if symbol in disabled:
