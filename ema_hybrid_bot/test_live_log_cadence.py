@@ -9,13 +9,13 @@ class T(unittest.TestCase):
   r=logging.LogRecord('test',level,'',0,msg,(),None);r.created=at;return self.f.filter(r)
  def test_interval(self):
   m='[EMA BITGET] PILOT GET OK | funded=True | positions=0'
-  self.assertTrue(self.call(m));self.assertFalse(self.call(m,920));self.assertTrue(self.call(m,1800))
+  self.assertTrue(self.call(m));self.assertFalse(self.call(m,920));self.assertFalse(self.call(m,1799));self.assertTrue(self.call(m,1800))
  def test_transition(self):
   m='[EMA BITGET] PILOT GET OK | funded=True | positions='
   self.assertTrue(self.call(m+'0'));self.assertTrue(self.call(m+'1',920))
  def test_lock(self):
   m='[LIVE PILOT] no remaining eligible attempts; new entries locked; manual review required'
-  self.assertTrue(self.call(m));self.assertFalse(self.call(m,920));self.assertTrue(self.call(m,1800))
+  self.assertTrue(self.call(m));self.assertFalse(self.call(m,920));self.assertFalse(self.call(m,1799));self.assertTrue(self.call(m,1800))
  def test_scan_and_error(self):
   for level in (logging.INFO,logging.WARNING,logging.ERROR):
    self.assertTrue(self.call('[LIVE SCAN] XAU WAIT',920,level))
