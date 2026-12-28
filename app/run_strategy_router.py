@@ -93,7 +93,7 @@ def _make_telegram(config):
     notifier = _BASE_MAKE_TELEGRAM(config)
     if notifier is not None:
         from trading.sentinel_logic import render_logic
-        report = render_logic(config)
+        report = render_logic(config) + "\n\n🧪 HYBRID REGIME V1.1 (SHADOW PAPER)\nH1 ADX / EMA50–200 + M15 Fib pullback or range sweep. Single TP 1.50R; fixed modeled risk $1.50; cost caps BTC .20R, SOL .25R, XAU/CL .35R. Separate simulated journal; no account positions or orders."
         notifier.get_logic_fn = lambda: report
     return notifier
 
