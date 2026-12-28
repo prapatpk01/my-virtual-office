@@ -57,7 +57,7 @@ class RoutineLogCadence(logging.Filter):
                 key = 'xau_contract'
             else:
                 return True
-            bucket=int(record.created)//900
+            bucket=int(record.created)//1800
             previous=self.last.get(key)
             if previous == (bucket,msg):
                 return False
@@ -222,6 +222,75 @@ class Runner:
         if any(r.get('planType') not in STOP_TYPES or (r.get('symbol'),plan_side(r)) not in expected for r in snap['protection']):
             raise ValueError('foreign protection plan')
 
+    @staticmethod
+    def _display_number(value):
+        return pr._number(value,4)
+
+    def position_health_log(self,snap):
+        """Display-only health on fresh private GET snapshots, every 5m."""
+        bucket=int(time.time())//300
+        if getattr(self,'_health_bucket',None)==bucket:return
+        self._health_bucket=bucket
+        for s,p in self.data['positions'].items():
+            try:
+                row=self.positions(snap).get((p['market'],p['side']))
+                if row is None:continue
+                mark=row.get('markPrice')
+                pnl=row.get('unrealizedPL',row.get('unrealizedPnl'))
+                try:self.stop(snap,p);sl_state='VERIFIED'
+                except Exception:sl_state='UNVERIFIED'
+                from monitoring_v221 import position_risk
+                try:
+                    score,label,buffer=position_risk(p['side'],float(p['entry']),float(mark),float(p['risk']),float(p['sl']),'UNKNOWN')
+                except (ValueError,TypeError,ArithmeticError):score,label,buffer=None,'UNKNOWN',None
+                fmt=self._display_number
+                LOG.info('[EMA LIVE | HEALTH 5M] %s %s | Engine=%s | Mark=%s | Fill=%s | Qty=%s | uPnL=%s USDT | SL=%s %s | TP1=%s | TP2=%s | Risk proximity=%s/100 %s | SL buffer=%s R | diagnostic only',
+                         s,p['side'].upper(),p.get('engine','N/A'),fmt(mark),fmt(p.get('entry')),fmt(row.get('total')),fmt(pnl),fmt(p.get('sl')),sl_state,
+                         'N/A' if p.get('single_tp') else fmt(p.get('tp1')),fmt(p.get('tp2')),fmt(score),label,fmt(buffer))
+            except Exception as exc:LOG.warning('[EMA LIVE | HEALTH 5M] %s unavailable %s',s,type(exc).__name__)
+
+    async def locked_scan_preview(self,asof):
+        """Market-data-only scan; a fresh strategy and copied diagnostic state.
+        Called only while entry is locked and there are no owned positions.
+        Never calls scan(), order(), reconcile(), ledger.save() or mutate().
+        """
+        from types import SimpleNamespace
+        from copy import deepcopy
+        view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
+        for s in self.symbols:
+            try:
+                async with asyncio.timeout(15):
+                    if s==live_xau.SYMBOL:
+                        xp=live_xau.xp
+                        m15=xp.m15_profile()
+                        stamp=pd.Timestamp(asof,unit='s',tz='UTC')
+                        if not m15 and asof%3600!=0:continue
+                        if not xp.entry_session(stamp):
+                            LOG.info('[EMA LIVE | PREVIEW] %s | XAU %s | SESSION_CLOSED | ENTRY LOCKED | NO ORDER',s,xp.profile_name(m15));continue
+                        cal=xp.Calendar()
+                        if m15:
+                            a,b=await asyncio.gather(self._frame(s,'15m',15,1000),self._frame(s,'1h',60,1000))
+                            reason,plan,frame=xp.evaluate_m15(a,b,stamp,cal.events)
+                        else:
+                            a=await self._frame(s,'1h',60,1000)
+                            reason,plan,frame=xp.evaluate(a,stamp,cal.events)
+                        q={} if frame is None or not len(frame) else frame.iloc[-1].to_dict()
+                        f=self._display_number
+                        if not cal.known(stamp):reason='CALENDAR_UNVERIFIED / '+reason
+                        LOG.info('[EMA LIVE | PREVIEW] %s | XAU %s | CLOSED %s | %s | Price=%s EMA9/21=%s/%s VWAP=%s ATR=%s ADX=%s CHOP=%s | ENTRY LOCKED | NO ORDER',
+                                 s,xp.profile_name(m15),stamp,reason,f(q.get('close')),f(q.get('e9')),f(q.get('e21')),f(q.get('vwap')),f(q.get('atr')),f(q.get('adx')),f(q.get('chop')))
+                        continue
+                    data=await pr.frames(self,s)
+                    ticker=await self.t.ex.fetch_ticker(s)
+                    q=pr.quote(ticker)
+                    if q is None:
+                        LOG.info('[EMA LIVE | PREVIEW] %s | QUOTE_UNAVAILABLE | ENTRY LOCKED | NO ORDER',s);continue
+                    result=pr.evaluate(view,s,data,ticker,asof,deepcopy(self.data['states'].get(s,{})),True)
+                    details=pr.scan_details(result,data,q,asof,pr.is_selective(view))
+                    LOG.info('[EMA LIVE | PREVIEW 15M] %s | %s | ENTRY LOCKED | NO ORDER',s,' || '.join(details))
+            except asyncio.CancelledError:raise
+            except Exception as exc:LOG.warning('[EMA LIVE | PREVIEW] %s unavailable %s | NO ORDER',s,type(exc).__name__)
+
     async def scan(self, s, snap):
         if s==live_xau.SYMBOL:return await live_xau.scan(self,s,snap)
         if getattr(self,'pilot',False):
@@ -238,6 +307,8 @@ class Runner:
         st['scan']=asof; self.t.ledger.save()
         d=result.decision
         LOG.info('[LIVE SCAN] %s %s:%s %s',s,d.action,d.reason,d.selected)
+        try:LOG.info('[EMA LIVE | SCAN 15M] %s | %s | Decision=%s:%s Selected=%s',s,' || '.join(pr.scan_details(result,data,q,asof,pr.is_selective(self))),d.action,d.reason,d.selected)
+        except Exception as exc:LOG.warning('[EMA LIVE | SCAN DETAILS] %s unavailable %s',s,type(exc).__name__)
         if d.action!='ENTER' or d.side not in (-1,1):return
         side='long' if d.side==1 else 'short'; entry=q[2] if side=='long' else q[1]
         if d.selected=='TH_V22':
@@ -446,7 +517,7 @@ class Runner:
 
 
 async def run(core):
-    ledger=None;t=None;tg=None
+    ledger=None;t=None;tg=None;preview_task=None;preview_bucket=None
     try:
         demo=demo_requested()
         ledger=Ledger(os.environ.get('STATE_DIR','state'),demo=demo)
@@ -518,8 +589,15 @@ async def run(core):
                                 continue
                             else:raise RuntimeError('unresolved intent')
                         runner.reconcile(snap)
+                        runner.position_health_log(snap)
                         if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):
                             LOG.info('[LIVE PILOT] no remaining eligible attempts; new entries locked; manual review required')
+                            # A separate read-only task, once per closed 15m boundary.
+                            # No extra monitor task while a position or pending intent exists.
+                            bucket=int(time.time())//900
+                            if ledger.data.get('pilot_halted') and ledger.data['pending'] is None and (preview_task is None or preview_task.done()) and preview_bucket!=bucket:
+                                preview_bucket=bucket
+                                preview_task=asyncio.create_task(runner.locked_scan_preview(bucket*900))
                         for s in list(ledger.data['positions']):
                             fresh=await t.snapshot();runner.reconcile(fresh)
                             p=ledger.data['positions'].get(s)
@@ -547,6 +625,8 @@ async def run(core):
             tg.error(code)
         while True:await asyncio.sleep(60)
     finally:
+        if preview_task is not None:
+            preview_task.cancel();await asyncio.gather(preview_task,return_exceptions=True)
         if tg:await tg.close()
         if t:await t.ex.close()
         if ledger:ledger.close()
