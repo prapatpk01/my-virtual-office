@@ -23,7 +23,12 @@ uncertain mutation preserves a durable pending intent and halts writes. A native
 stop is the fallback, not a guarantee of execution price. The actual exchange
 may reject attached SL or modify-plan arguments; integration is not yet verified.
 No automatic recovery of ambiguous intents, adoption of foreign positions,
-fees/funding aggregation, or Telegram commands in this experimental mode.
+or fees/funding aggregation in this experimental mode.
+LIVE Telegram uses the existing service token/chat and a separate nonblocking
+sender and poller. /help, /status, /mode, /livecheck, /balance, /positions and
+/stats are read-only; no Telegram trade/reset commands. Startup status is sent
+after the first preflight, and confirmed position events are notified. LIVE
+statistics are separate from PAPER; net PnL is not yet reconciled.
 Use the Bitget account UI to inspect exposure before any operator recovery.
 Never clear the state directory or switch back to PAPER while live positions remain.
 

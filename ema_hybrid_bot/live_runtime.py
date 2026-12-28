@@ -17,6 +17,7 @@ from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_
 from live_readiness import audit, log_report, configured_symbols
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
+from live_telegram import LiveTelegram
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -86,6 +87,10 @@ class Runner:
     def stop(self, snap, p, **kwargs):
         return stop_for(snap['protection'],p,**kwargs)
 
+    def alert(self,text):
+        tg=getattr(self,'telegram',None)
+        if tg:tg.notify(f'{tg.mode}\n{text}')
+
     def check_leg(self, row, p):
         if (positive(row['total'])!=positive(p['qty']) or row.get('marginMode')!='crossed'
                 or row.get('posMode')!='hedge_mode' or positive(row['leverage'])!=20):
@@ -102,6 +107,7 @@ class Runner:
                 del self.data['positions'][s]
                 self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
                 self.t.ledger.save()
+                self.alert(f'🔴 EMA HYBRID — exchange position flat\n{s} {p["side"].upper()}\nExit reason and net PnL pending exchange history')
                 continue
             self.check_leg(row,p)
             if p.get('emergency_exit') and getattr(self,'pilot',False):
@@ -190,6 +196,7 @@ class Runner:
                 self.data['positions'][s]=p
                 self.t.commit()
                 LOG.error('[LIVE PILOT] initial stop unverified; attempting owned-leg emergency exit')
+                self.alert(f'⚠️ EMA HYBRID — {s} SL not verified; attempting emergency exit')
                 await self.emergency_close(s,p)
                 return
         else:self.stop(after,p)
@@ -197,6 +204,7 @@ class Runner:
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
         else:st.setdefault('v31b',{})['consumed_event']=ns['event']
         self.t.commit();LOG.info('[LIVE FILLED] %s %s actual qty=%s entry=%s SL=%s',s,side,filled,fill,sl)
+        self.alert(f'🟢 EMA HYBRID — ENTRY {s} {side.upper()}\nEngine: {d.selected} | Qty: {filled}\nFill: {fill} | SL: {sl} (verified)\nTP1: {tp1:.6g} | TP2: {tp2:.6g}')
 
     async def finish_lock(self,s,p,snap):
         """Resume only a known TP1 fill. Never cancel an existing stop."""
@@ -233,6 +241,7 @@ class Runner:
         p.pop('pretrim_qty',None)
         self.t.commit()
         LOG.info('[LIVE TP1] %s BE lock exchange verified=%s',pending['symbol'],p['sl'])
+        self.alert(f'🎯 EMA HYBRID — TP1 locked\n{pending["symbol"]} | Remaining {p["qty"]} | SL {p["sl"]} (verified)')
 
     async def emergency_close(self,s,p):
         # One close attempt only, and only after exact owned leg confirmation
@@ -261,6 +270,7 @@ class Runner:
         self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
         self.t.commit()
         LOG.error('[LIVE PILOT] emergency exit confirmed; new entries locked')
+        self.alert(f'⚠️ EMA HYBRID — emergency exit confirmed\n{s} | New entries blocked')
 
     async def manage(self,s,p,snap):
         if p.get('emergency_exit'):
@@ -289,7 +299,7 @@ class Runner:
             if row is not None:raise ValueError('close reconciliation failed')
             self.data['closed'].append(dict(p,closed_at=int(time.time()),reason='TP2',net_pnl=None))
             del self.data['positions'][s];self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
-            self.t.commit();return
+            self.t.commit();self.alert(f'🎯 EMA HYBRID — TP2 closed\n{s} | Qty {actual} | Fill {fill}\nNet PnL pending reconciliation');return
         if row is None or positive(row['total'])!=remaining:raise ValueError('partial reconciliation failed')
         p['qty']=str(remaining);p['trimmed']=True;p['needs_lock']=True;p['pretrim_qty']=str(qty)
         self.check_leg(row,p)
@@ -301,7 +311,7 @@ class Runner:
 
 
 async def run(core):
-    ledger=None;t=None
+    ledger=None;t=None;tg=None
     try:
         demo=demo_requested()
         ledger=Ledger(os.environ.get('STATE_DIR','state'),demo=demo)
@@ -321,8 +331,11 @@ async def run(core):
         LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max %s',mode,1 if pilot else 4)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
+        tg=LiveTelegram(ledger,mode);tg.start()
         runner=Runner(t,core) if is_armed else None
-        if runner:await t.ex.load_markets()
+        if runner:
+            runner.telegram=tg
+            await t.ex.load_markets()
         last_audit = 0.0
         while True:
             try:
@@ -331,8 +344,10 @@ async def run(core):
                     LOG.info('[EMA BITGET] %s GET OK | funded=%s | positions=%d | orders=%d | plans=%d | pending_intent=%s',
                         ('DEMO' if demo else ('PILOT' if pilot else 'ARMED')) if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
+                    tg.update(snap)
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
-                        log_report(LOG,await audit(t,snap,persistent,dict(os.environ,SYMBOLS='BTC/USDT:USDT') if pilot else os.environ))
+                        readiness=await audit(t,snap,persistent,dict(os.environ,SYMBOLS='BTC/USDT:USDT') if pilot else os.environ)
+                        log_report(LOG,readiness);tg.update(snap,readiness)
                         last_audit=time.monotonic()
                     if runner:
                         if ledger.data['pending'] is not None:
@@ -350,11 +365,14 @@ async def run(core):
             except asyncio.CancelledError:raise
             except Exception as exc:
                 LOG.warning('[EMA BITGET] HALT cycle | %s | pending_intent=%s; no blind retry',type(exc).__name__,bool(ledger.data['pending']))
+                tg.error(type(exc).__name__)
             await asyncio.sleep(20 if is_armed else 60)
     except asyncio.CancelledError:raise
     except Exception as exc:
         LOG.error('[EMA BITGET] startup blocked: %s; no orders sent',type(exc).__name__)
+        if tg:tg.error(type(exc).__name__)
         while True:await asyncio.sleep(60)
     finally:
+        if tg:await tg.close()
         if t:await t.ex.close()
         if ledger:ledger.close()
