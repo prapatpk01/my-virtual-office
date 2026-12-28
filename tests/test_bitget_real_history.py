@@ -23,7 +23,7 @@ def orig(**kw):
     row={"positionId":"p1","marginCoin":"USDT","symbol":"BTCUSDT","holdSide":"long","openAvgPrice":"50000","closeAvgPrice":"51000","closeTotalPos":"0.001","pnl":"1","netProfit":"0.9","openFee":"-0.04","closeFee":"-0.04","totalFunding":"-0.02","ctime":str(NOW-10000),"utime":str(NOW-1000)}
     row.update(kw);return row
 class Tests(unittest.IsolatedAsyncioTestCase):
-    async def read(self,kind,f,env=ENV):return await h.read(kind,env,factory=f.factory,now_ms=NOW)
+    async def read(self,kind,f,env=ENV,**kwargs):return await h.read(kind,env,factory=f.factory,now_ms=NOW,**kwargs)
     async def test_closed_actual_net_not_recomputed(self):
         f=Fake({h.SPEC["closed"][0]:page("list",[orig(),orig(positionId="p2",netProfit="-0.4")])})
         r=await self.read("history",f);s=h.render(r,"TEST")
@@ -68,7 +68,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         for env in ({**ENV,"PAPER_TRADING":"false"},{**ENV,"BITGET_LIVE_ARMED":"true"},{**ENV,"BITGET_DEMO":"invalid"}):
             r=await self.read("history",f,env);self.assertIn("error",r);self.assertIsNone(f.cfg)
         f=Fake({h.SPEC["closed"][0]:page("list",[])})
-        r=await self.read("history",f,{**ENV,"BITGET_DEMO":"true"});self.assertEqual(r["mode"],"DEMO");self.assertEqual(f.cfg["headers"],{"paptrading":"1"})
+        r=await self.read("history",f,{**ENV,"BITGET_DEMO":"true"},target="demo");self.assertEqual(r["mode"],"DEMO");self.assertEqual(f.cfg["headers"],{"paptrading":"1"})
+        f=Fake({h.SPEC["closed"][0]:page("list",[])})
+        r=await self.read("history",f,{**ENV,"BITGET_DEMO":"true"});self.assertEqual(r["mode"],"REAL");self.assertNotIn("headers",f.cfg)
     async def test_out_of_window_rejected(self):
         f=Fake({h.SPEC["closed"][0]:page("list",[orig(utime=str(NOW+1))])})
         self.assertEqual((await self.read("history",f))["sections"]["closed"]["status"],"unavailable")

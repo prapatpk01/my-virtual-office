@@ -103,7 +103,9 @@ async def _section(exchange,name,start,end):
         cursors.add(nxt);cursor=nxt
     return {"status":"incomplete","rows":rows}
 
-async def read(kind,env=None,*,factory=None,now_ms=None,deadline=18):
+async def read(kind,env=None,*,factory=None,now_ms=None,deadline=18,target="real"):
+    """REAL reports explicitly target REAL GETs, independent of the bot demo execution flag.
+    Demo reads require an explicit target="demo" and a configured demo flag. No fallback."""
     env=os.environ if env is None else env
     if kind not in GROUPS:raise ValueError("unknown report")
     end=int(now_ms if now_ms is not None else time.time()*1000);start=end-DAYS*86400000
@@ -117,12 +119,13 @@ async def read(kind,env=None,*,factory=None,now_ms=None,deadline=18):
     if env.get("TRADING_MODE","").strip().lower()=="live":return blocked("PAPER mode required")
     if env.get("BITGET_PRODUCT_TYPE",PRODUCT).strip().upper()!=PRODUCT:return blocked("Classic USDT-FUTURES only")
     if demo not in TRUE|FALSE:return blocked("invalid demo flag")
-    result["mode"]="DEMO" if demo in TRUE else "REAL"
+    if target not in {"real","demo"} or (target=="demo" and demo not in TRUE):return blocked("invalid explicit report target")
+    result["mode"]="DEMO" if target=="demo" else "REAL"
     creds=[env.get(k,"").strip() for k in KEYS]
     if not all(creds):return blocked("credentials not configured")
     exchange=None
     try:
-        exchange=(factory or _factory)({"apiKey":creds[0],"secret":creds[1],"password":creds[2],"verbose":False,"enableRateLimit":True,"timeout":4000,"options":{"defaultType":"swap","defaultSubType":"linear"},**({"headers":{"paptrading":"1"}} if demo in TRUE else {})})
+        exchange=(factory or _factory)({"apiKey":creds[0],"secret":creds[1],"password":creds[2],"verbose":False,"enableRateLimit":True,"timeout":4000,"options":{"defaultType":"swap","defaultSubType":"linear"},**({"headers":{"paptrading":"1"}} if target=="demo" else {})})
         async with asyncio.timeout(deadline):
             for section in GROUPS[kind]:
                 try:
@@ -196,7 +199,7 @@ def render(r,bot):
                 lines.append(f"{sym} {safe(x.get('planType'))} | {safe(x.get('planStatus'))} | Trigger {nfmt(x.get('triggerPrice'))} | qty {nfmt(x.get('size'))}")
         if count>8:lines.append("Showing latest 8 rows only.")
     if r["kind"]=="check":lines.append("Flat verified for queried account; this does not prove order permission or LIVE readiness." if flat_verified(r) else "NOT verified flat · open/unknown exposure.")
-    lines.append("Account of configured key; includes manual/other API trades. API source ≠ this bot. Not merged with PAPER. No order sent.")
+    lines.append("Account of configured key; explicit report target independent of execution flag. Includes manual/other API trades. API source ≠ this bot. Not merged with PAPER. No order sent.")
     return "\n".join(lines)
 
 def chunks(text,limit=3400):
