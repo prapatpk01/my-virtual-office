@@ -32,6 +32,7 @@ class LiveTelegram:
         self.session_factory=session_factory
         self.poll=TelegramPollMonitor(self,session_factory=session_factory)
         self.queue=asyncio.Queue(maxsize=64)
+        self.chart_queue=asyncio.Queue(maxsize=12)
         self.tasks=[];self.snapshot=None;self.readiness=None
         self.snapshot_at=0.;self.started_at=time.time()
         self.started_notice=False;self.stats_checked=False;self.last_error=None
@@ -43,7 +44,7 @@ class LiveTelegram:
     def start(self):
         if not self.enabled:
             LOG.warning('[EMA LIVE TG] DISABLED missing token/chat configuration');return
-        self.tasks=[asyncio.create_task(self.sender()),asyncio.create_task(self.commands())]
+        self.tasks=[asyncio.create_task(self.sender()),asyncio.create_task(self.commands()),asyncio.create_task(self.chart_sender())]
         LOG.info('[EMA LIVE TG] workers started')
 
     async def close(self):
@@ -56,6 +57,35 @@ class LiveTelegram:
         if not self.enabled:return
         try:self.queue.put_nowait(str(text)[:3900])
         except asyncio.QueueFull:LOG.warning('[EMA LIVE TG] notification queue full')
+
+    def notify_chart(self,frame,symbol,pos,event,tf,exit_price=None):
+        # A separate bounded queue: rendering/network never block order handling
+        # or the ordinary text-alert sender. No exchange calls from this worker.
+        if not self.enabled:return
+        try:
+            self.chart_queue.put_nowait((frame.copy(),symbol,dict(pos),event,tf,exit_price))
+        except Exception as exc:LOG.warning('[EMA LIVE TG] CHART QUEUE SKIP %s',type(exc).__name__)
+
+    async def chart_sender(self):
+        from live_trade_chart import render,caption
+        while True:
+            args=await self.chart_queue.get()
+            try:
+                png=await asyncio.to_thread(render,*args)
+                text=caption(*args[1:])
+                form=aiohttp.FormData()
+                form.add_field('chat_id',self.chat_id)
+                form.add_field('caption',text[:1024])
+                form.add_field('photo',png,filename='ema_live_chart.png',content_type='image/png')
+                async with self.session_factory() as session:
+                    async with session.post(f'https://api.telegram.org/bot{self.token}/sendPhoto',
+                                            data=form,timeout=aiohttp.ClientTimeout(total=12)) as response:
+                        if response.status!=200 or (await response.json()).get('ok') is not True:
+                            raise RuntimeError('photo not accepted')
+                LOG.info('[EMA LIVE TG] CHART SEND OK')
+            except asyncio.CancelledError:raise
+            except Exception as exc:LOG.warning('[EMA LIVE TG] CHART SEND FAILED %s; text unaffected',type(exc).__name__)
+            finally:self.chart_queue.task_done()
 
     async def send(self,text):
         try:
