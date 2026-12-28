@@ -1,0 +1,3 @@
+# EMA XAU read-only protection evidence replay
+
+Offline only. The example uses the previously verified historical stop price/quantity/side; pending snapshots are synthetic and not reconstructed from the missing real entry-time response. The existing strict validator is preserved. Classifies an absent/unavailable snapshot separately from a contradictory position or stop; accepts only exact verified evidence. Eleven tests pass. No network, credentials, exchange calls, waiting in the trading process, order placement, position closure, lock change, or runtime integration. No live certification. Run `python -m unittest -v test_observation.py` here.
