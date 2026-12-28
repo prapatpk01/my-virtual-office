@@ -72,7 +72,7 @@ class PositionMonitor:
                             _price(payload.get("sl")),_price(payload.get("tp1")),payload.get("tp1_status","N/A"),("CHANDELIER" if module in ("DONCHIAN_MOMENTUM","EMA_FIB_PULLBACK") else _price(payload.get("tp2"))),
                             health.get("regime","WAIT_DATA"),health.get("risk","N/A"),health.get("fit","N/A"),health.get("progress","N/A"),health.get("decision","WAIT_DATA"))
                 return
-            strategy = strategy.replace("SentinelV9(", "SentinelV5.2(" if health.get("model")=="MOMENTUM5.2" or module=="EMA_FIB_PULLBACK" else "SentinelV5.1(" if module in ("DONCHIAN_MOMENTUM","EMA_FIB_PULLBACK") else "SentinelStructure(")
+            strategy = strategy.replace("SentinelV9(", "SentinelV5.3(" if health.get("model")=="MOMENTUM5.3" or module=="SMC_HUNTER_V12" else "SentinelV5.2(" if health.get("model")=="MOMENTUM5.2" or module=="EMA_FIB_PULLBACK" else "SentinelV5.1(" if module in ("DONCHIAN_MOMENTUM","EMA_FIB_PULLBACK") else "SentinelStructure(")
         lines = [f"[{event}] {symbol} | {strategy}"]
         if event == "ENTRY":
             lines += [

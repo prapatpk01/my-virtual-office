@@ -51,8 +51,19 @@ def v52_watch_payload(q,reason):
         return dict(status="MODULE WATCH",rows=[dict(module=v51cfg.FIB_MODULE,side=f["regime"].lower(),missing=[f["reason"]],values=f)],plan=None,version=v51cfg.ACTIVE_VERSION)
     return None
 
+def v53_watch_payload(q,reason):
+    if reason=="HARD_VETO_WAIT_NEXT_BAR":
+        rows=[dict(module=m,side=q.get(k+"_candidate"),missing=["OPPOSING_CANDIDATE"],values=q.get(k) or {})
+              for m,k in ((v51cfg.MODULE,"donchian"),(v51cfg.FIB_MODULE,"fib"),(v51cfg.HUNTER_MODULE,"hunter"))
+              if q.get(k+"_candidate") in ("long","short")]
+        return dict(status="CANDIDATE VETO WAIT",rows=rows,plan=None,version=v51cfg.TRI_VERSION) if len({r["side"] for r in rows})>1 else None
+    p=v52_watch_payload(q,reason)
+    if p:p["version"]=v51cfg.TRI_VERSION
+    return p
+
 def v52_caption(symbol,price,q,payload):
-    lines=[f"👀 SENTINEL V5.2 — PAPER {payload['status']}",f"{symbol_short(symbol)} | Price {_fmt(price)}"]
+    version="V5.3" if payload.get("version")==v51cfg.TRI_VERSION else "V5.2"
+    lines=[f"👀 SENTINEL {version} — PAPER {payload['status']}",f"{symbol_short(symbol)} | Price {_fmt(price)}"]
     for r in payload["rows"]:
         v=r.get("values") or {}
         module=MODULE_SHORT.get(r["module"],r["module"]).replace("_"," ")
@@ -61,6 +72,9 @@ def v52_caption(symbol,price,q,payload):
             lines.extend([f"1H bias: {v.get('regime','N/A')} | M15 EMA10/50/200: {_fmt(v.get('ema10'))} / {_fmt(v.get('ema50'))} / {_fmt(v.get('ema200'))}",
                 f"Fib 61.8–78.6%: {_fmt(v.get('fib_low'))}–{_fmt(v.get('fib_high'))}",
                 f"Retest: {'PASS' if v.get('retest') else 'WAIT'} | EMA10 reclaim: {'PASS' if v.get('reclaim') else 'WAIT'}"])
+        elif r["module"]==v51cfg.HUNTER_MODULE:
+            lines.extend([f"M5 SMC {v.get('zone','N/A')} | H1/M15 {v.get('h1','N/A')}/{v.get('m15','N/A')}",
+                          f"Sweep {_fmt(v.get('sweep'))} | Fib 38.2–78.6% {_fmt(v.get('fib_low'))}–{_fmt(v.get('fib_high'))}"])
         elif r["module"]==v51cfg.MODULE:
             lines.extend([f"4H bias: {v.get('context','N/A')} | H1 Donchian 24H: {_fmt(v.get('channel_low'))}–{_fmt(v.get('channel_high'))}",
                           f"ADX H1 {_fmt(v.get('adx'),'.1f')} | RVOL H1 {_fmt(v.get('rvol'),'.2f')}"])
@@ -123,7 +137,7 @@ def render_watch(candles,symbol,q,payload):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     full=_to_dataframe(candles);df=full.tail(80)
-    timeframe = "1H" if payload.get("version")==v51cfg.VERSION or (payload.get("version")==v51cfg.ACTIVE_VERSION and all(r["module"]==v51cfg.MODULE for r in payload["rows"])) else "15M"
+    timeframe = "5M" if any(r["module"]==v51cfg.HUNTER_MODULE for r in payload["rows"]) else "1H" if payload.get("version")==v51cfg.VERSION or (payload.get("version") in v51cfg.DUAL_TRI_VERSIONS and all(r["module"]==v51cfg.MODULE for r in payload["rows"])) else "15M"
     level_rows=[];zones=[];plots=[];handles=[]
     def line(key,val,color):
         try: val=float(val)
@@ -149,8 +163,15 @@ def render_watch(candles,symbol,q,payload):
             if lo is not None and hi is not None and math.isfinite(float(lo)) and math.isfinite(float(hi)) and 0<float(lo)<float(hi):
                 zones.append((float(lo),float(hi),f'Current Fib 0.618–0.786 ({format_price(lo)}–{format_price(hi)})'))
                 line('Fib low',lo,'#c084fc');line('Fib high',hi,'#c084fc')
+        elif module==v51cfg.HUNTER_MODULE:
+            lo,hi=v.get("fib_low"),v.get("fib_high")
+            if lo is not None and hi is not None and 0<float(lo)<float(hi):
+                zones.append((float(lo),float(hi),"Hunter Fib 0.382–0.786"))
+                line("Fib low",lo,"#c084fc");line("Fib high",hi,"#c084fc")
+            line("Sweep",v.get("sweep"),"#fbbf24")
+            line("HTF zone low",v.get("zone_low"),"#38bdf8");line("HTF zone high",v.get("zone_high"),"#38bdf8")
         elif module==v51cfg.MODULE:
-            # On a mixed M15 chart, these are H1 context levels, not M15 bands.
+            # On a mixed M15/M5 chart, these are H1 context levels, not M15 bands.
             if timeframe!="1H":
                 line('H1 Donchian high',v.get('channel_high'),'#38bdf8')
                 line('H1 Donchian low',v.get('channel_low'),'#a78bfa')
@@ -205,7 +226,7 @@ def notify_watch(bot,strategy,signal,price):
     version=getattr(strategy,'VERSION','')
     if version not in ('STRUCTURE3.2',*v51cfg.MOMENTUM_VERSIONS) or getattr(strategy,'_open_position',None): return
     q=(signal.metadata or {}).get('quant') or {}; reason=(signal.metadata or {}).get('hold_reason')
-    p=v52_watch_payload(q,reason) if version==v51cfg.ACTIVE_VERSION else v51_watch_payload(q,reason) if version==v51cfg.VERSION else watch_payload(q,reason)
+    p=v53_watch_payload(q,reason) if version==v51cfg.TRI_VERSION else v52_watch_payload(q,reason) if version==v51cfg.ACTIVE_VERSION else v51_watch_payload(q,reason) if version==v51cfg.VERSION else watch_payload(q,reason)
     if not p: return
     bar=getattr(strategy,'quant_bar',None)
     if bar is None: return
@@ -215,8 +236,8 @@ def notify_watch(bot,strategy,signal,price):
     # once every 3 bars. A confirmed entry does not wait for a WATCH alert.
     if last and (bar==last[0] or (p['status'] in ('MODULE WATCH','SETUP WATCH') and bar-last[0]<3*900000) or (last[1]==sig and bar-last[0]<3*900000)): return
     strategy._sentinel_last_watch=(bar,sig)
-    text=v52_caption(strategy.symbol,price,q,p) if version==v51cfg.ACTIVE_VERSION else v51_caption(strategy.symbol,price,q,p) if version==v51cfg.VERSION else caption(strategy.symbol,price,q,p)
-    try: chart=render_watch(getattr(strategy,'_latest_1h' if version==v51cfg.VERSION or (version==v51cfg.ACTIVE_VERSION and all(r['module']==v51cfg.MODULE for r in p['rows'])) else '_latest_15m',[]),strategy.symbol,q,p)
+    text=v52_caption(strategy.symbol,price,q,p) if version in v51cfg.DUAL_TRI_VERSIONS else v51_caption(strategy.symbol,price,q,p) if version==v51cfg.VERSION else caption(strategy.symbol,price,q,p)
+    try: chart=render_watch(getattr(strategy,'_latest_5m' if any(r['module']==v51cfg.HUNTER_MODULE for r in p['rows']) else '_latest_1h' if version==v51cfg.VERSION or (version in v51cfg.DUAL_TRI_VERSIONS and all(r['module']==v51cfg.MODULE for r in p['rows'])) else '_latest_15m',[]),strategy.symbol,q,p)
     except Exception as exc:
         logger.warning('[%s | WATCH] chart fallback %s: %s',label(version),strategy.symbol,exc);chart=None
     if chart: bot.telegram.notify_photo(chart,text)

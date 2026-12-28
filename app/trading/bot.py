@@ -129,6 +129,8 @@ class TradingBot:
                             len(self._sig._paper_positions), len(self._sig._outcomes), len(self._sig._fired),
                             len(self._sig._pending), self.risk.max_open_positions,
                             self.risk.max_positions_per_symbol, self.risk.max_drawdown_pct * 100)
+            if all(getattr(st,"VERSION",None)==v51cfg.TRI_VERSION for st in strategies):
+                logger.info("[SENTINEL V5.3 PAPER ACCOUNT] preserved start=%.2f cash=%.2f positions=%d closes=%d; no reset",self._sig.stats_start_balance,self._sig.paper_balance,len(self._sig._paper_positions),len(self._sig._outcomes))
             self.risk.update_peak(float(self._sig._stats_epoch.get("peak_cash", self._sig.stats_start_balance)))
             self._sync_sentinel_paper_connector()
 
@@ -880,7 +882,8 @@ class TradingBot:
             try:
                 _tf    = os.getenv("CANDLE_TF", "15m")
                 _limit = int(os.getenv("CANDLE_LIMIT", "300"))
-                dual=getattr(strategy,"VERSION",None)==v51cfg.ACTIVE_VERSION
+                tri=getattr(strategy,"VERSION",None)==v51cfg.TRI_VERSION
+                dual=getattr(strategy,"VERSION",None) in v51cfg.DUAL_TRI_VERSIONS
                 if dual and len(strategy._history_cache.get("15m",[]))<203:_limit=max(_limit,600)
                 candles = await self.connector.fetch_ohlcv(strategy.symbol, timeframe=_tf, limit=_limit)
                 if dual and candles:candles=strategy.merge_history("15m",candles,600)
@@ -905,16 +908,20 @@ class TradingBot:
                 _mtf_specs = [(t, 100) for t in (("1h","4h") if getattr(strategy,"VERSION",None) in v51cfg.MOMENTUM_VERSIONS else ("1h",) if hasattr(strategy,"quant_module") else ("1h", "4h")) if t != _base_tf]
                 # Only fetch 5m when this strategy actually uses 5m execution.
                 # TrendConfirm V4 uses the 15m base candles directly.
-                if _base_tf != "5m" and (getattr(strategy, "entry_tf", "") == "5m" or (hasattr(strategy,"quant_module") and strategy._open_position and not strategy.quant_module)):
+                if tri:
+                    _mtf_specs.append(("5m",300 if len(strategy._history_cache.get("5m",[]))<299 else 40))
+                elif _base_tf != "5m" and (getattr(strategy, "entry_tf", "") == "5m" or (hasattr(strategy,"quant_module") and strategy._open_position and not strategy.quant_module)):
                     _mtf_specs.append(("5m", 200))
                 for tf, _lim in _mtf_specs:
                     try:
                         if dual and tf=="1h" and len(strategy._history_cache.get("1h",[]))<202:_lim=420
+                        if tri and tf=="4h" and len(strategy._history_cache.get("4h",[]))<151:_lim=160
                         mtf_candles[tf] = await self.connector.fetch_ohlcv(
                             strategy.symbol, timeframe=tf, limit=_lim
                         )
                         if dual and tf in ("1h","4h") and mtf_candles[tf]:
-                            mtf_candles[tf]=strategy.merge_history(tf,mtf_candles[tf],420 if tf=="1h" else 100)
+                            mtf_candles[tf]=strategy.merge_history(tf,mtf_candles[tf],420 if tf=="1h" else 160 if tri else 100)
+                        if tri and tf=="5m" and mtf_candles[tf]:mtf_candles[tf]=strategy.merge_history(tf,mtf_candles[tf],300)
                     except Exception:
                         pass
 
@@ -1823,8 +1830,9 @@ class TradingBot:
             trim = float(meta.get("tp1_close_pct") or 0)
             v3 = meta.get("version") in STRUCTURE_VERSIONS
             v51 = meta.get("version") in v51cfg.MOMENTUM_VERSIONS
-            valid_modules = v51cfg.RUNNER_MODULES if meta.get("version")==v51cfg.ACTIVE_VERSION else (v51cfg.MODULE,) if v51 else V3_MODULES if v3 else QUANT_MODULES
-            if module not in valid_modules or ((v51 or v3 or module==QUANT_MODULES[1]) and
+            fixed_hunter = meta.get("version")==v51cfg.TRI_VERSION and module==v51cfg.HUNTER_MODULE
+            valid_modules = v51cfg.TRI_MODULES if meta.get("version")==v51cfg.TRI_VERSION else v51cfg.RUNNER_MODULES if meta.get("version")==v51cfg.ACTIVE_VERSION else (v51cfg.MODULE,) if v51 else V3_MODULES if v3 else QUANT_MODULES
+            if module not in valid_modules or (fixed_hunter and (candidate.get("symbol")!=sym or trim!=0 or meta.get("tp1_price") is not None)) or (not fixed_hunter and (v51 or v3 or module==QUANT_MODULES[1]) and
                     (trim!=EXPANSION_TRIM or not meta.get("tp1_price"))):
                 reject("INVALID_QUANT_PLAN"); return
             if v51:
@@ -1833,7 +1841,7 @@ class TradingBot:
                                           last_exit_ms=getattr(self._resolve_strategy_inst(strategy_name),"_last_exit_ms",0)):
                     reject("MOMENTUM_PLAN_EXPIRED_OR_INVALID");return
             rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee,trim=trim)
-            if rr < (v51cfg.MIN_NET_RR if v51 else MIN_NET_RR if v3 else min_net_rr(module)):
+            if rr < (0.000001 if fixed_hunter else v51cfg.MIN_NET_RR if v51 else MIN_NET_RR if v3 else min_net_rr(module)):
                 reject("NET_RR"); return
             try:
                 snapshot = await build_paper_snapshot(self)
@@ -1905,8 +1913,10 @@ class TradingBot:
             leverage = min(20, int(conn_lev or env_lev))
             sizing_mode = "quant_risk"
             risk_per_unit = abs(price-sl_p)
-            amount = risk_size(price,sl_p,equity_balance,quote_balance,leverage,fee=fee)
-            sizing_label = "quant risk <=0.5% equity; margin <=$20; cost reserve inclusive"
+            # Hunter uses its frozen half-risk; keep the same inclusive-cost
+            # sizing and independent $20 margin cap (do not halve margin cap).
+            amount = risk_size(price,sl_p,equity_balance*.5 if fixed_hunter else equity_balance,quote_balance,leverage,fee=fee)
+            sizing_label = f"quant risk <={'0.25' if fixed_hunter else '0.5'}% equity; margin <=$20; cost reserve inclusive"
         elif fixed_margin > 0:
             sizing_mode = "fixed_margin"
             notional_target = fixed_margin * (leverage if is_futures else 1)
@@ -2218,9 +2228,13 @@ class TradingBot:
                         _chart_context = []
                         if quant and meta.get("version") in v51cfg.MOMENTUM_VERSIONS:
                             q=meta.get("quant") or {}
-                            if meta.get("selected_strategy")==v51cfg.FIB_MODULE:
+                            if meta.get("selected_strategy")==v51cfg.HUNTER_MODULE:
+                                h=q.get("hunter") or {}
+                                _chart_context=[f"V5.3 SMC HUNTER | 5M | H1 {h.get('h1')} / M15 {h.get('m15')}",f"Fib {h.get('fib_low')}–{h.get('fib_high')} | SMC {h.get('zone')}", "Fixed TP 1.35R / no runner"]
+                                chart_candles=getattr(strategy_inst,"_latest_5m",None) or chart_candles
+                            elif meta.get("selected_strategy")==v51cfg.FIB_MODULE:
                                 f=q.get("fib") or {}
-                                _chart_context=[f"V5.2 EMA/FIB | 1H {f.get('regime')}",f"Fib zone {f.get('fib_low')}–{f.get('fib_high')} | Cost/R {q.get('cost_r')}", "15M CLOSED / CHANDELIER 22/3 RUNNER"]
+                                _chart_context=[f"{meta.get('version','').replace('MOMENTUM','V')} EMA/FIB | 1H {f.get('regime')}",f"Fib zone {f.get('fib_low')}–{f.get('fib_high')} | Cost/R {q.get('cost_r')}", "15M CLOSED / CHANDELIER 22/3 RUNNER"]
                                 chart_candles=getattr(strategy_inst,"_latest_15m",None) or chart_candles
                             else:
                                 _chart_context=[f"{meta.get('version','').replace('MOMENTUM','V')} DONCHIAN 24H | 4H {q.get('regime')}",
@@ -2246,16 +2260,16 @@ class TradingBot:
                                 f"15M STRUCTURE: {_chart_analysis.get('structure', 'N/A')}  |  "
                                 f"5M EXECUTION: CLOSED CANDLES",
                             ]
-                        if quant and meta.get("version")==v51cfg.ACTIVE_VERSION:
+                        if quant and meta.get("version") in v51cfg.DUAL_TRI_VERSIONS:
                             # Presentation only: match the selected engine/timeframe.
                             from .sentinel_watch import render_watch
                             module=meta.get("selected_strategy")
                             q=meta.get("quant") or {}
-                            values=q.get("fib" if module==v51cfg.FIB_MODULE else "donchian") or {}
+                            values=q.get("hunter" if module==v51cfg.HUNTER_MODULE else "fib" if module==v51cfg.FIB_MODULE else "donchian") or {}
                             chart_path=render_watch(chart_candles,sym,q,dict(
-                                status="ENTRY SIGNAL",version=v51cfg.ACTIVE_VERSION,
+                                status="ENTRY SIGNAL",version=meta.get("version"),
                                 rows=[dict(module=module,side=direction,values=values)],
-                                plan=dict(entry=_chart_entry,sl=_chart_sl,tp1=_chart_tp1,tp=None)))
+                                plan=dict(entry=_chart_entry,sl=_chart_sl,tp1=_chart_tp1,tp=tp_p if module==v51cfg.HUNTER_MODULE else None)))
                         else:
                             chart_path = render_entry_chart(
                                 chart_candles, sym, direction, _chart_entry,

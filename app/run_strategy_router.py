@@ -23,8 +23,9 @@ from trading.strategies.sentinel_quant_strategy import SentinelQuantStrategy, QU
 from trading.strategies.sentinel_structure_strategy import SentinelStructureStrategy, V3_MODULES, ALL_PILOT_MODULES
 from trading.strategies.sentinel_v51_runtime import SentinelV51PaperStrategy
 from trading.strategies.sentinel_v52_runtime import SentinelV52PaperStrategy
+from trading.strategies.sentinel_v53_runtime import SentinelV53PaperStrategy
 from trading import sentinel_v51_config as v51cfg
-ALL_PILOT_MODULES = (*ALL_PILOT_MODULES, *v51cfg.RUNNER_MODULES, v51cfg.LEGACY_FIXED_MODULE)
+ALL_PILOT_MODULES = (*ALL_PILOT_MODULES, *v51cfg.TRI_MODULES, v51cfg.LEGACY_FIXED_MODULE)
 
 logger = logging.getLogger("run_strategy_router")
 
@@ -51,7 +52,7 @@ def _build_config() -> dict:
     legacy_symbols = _env_symbols("SIMPLE_PRECISION_SYMBOLS", config.get("symbols") or [])
     config["symbols"] = _env_symbols("SENTINEL_SYMBOLS", legacy_symbols)
     config["strategy_mode"] = "simple_precision"
-    config["sentinel_display_version"] = SentinelV52PaperStrategy.VERSION
+    config["sentinel_display_version"] = SentinelV53PaperStrategy.VERSION
     config["fx_sleep_commodities_only"] = True
     config["candle_tf"] = "15m"
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
@@ -59,25 +60,26 @@ def _build_config() -> dict:
     if config.get("exchange") != "bitget" or not config.get("futures") or not config.get("hedge_mode"):
         raise RuntimeError("Sentinel Structure requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
     if not config.get("paper"):
-        raise RuntimeError("Sentinel V5.2 is PAPER-only; live trading is not enabled")
+        raise RuntimeError("Sentinel V5.3 is PAPER-only; live trading is not enabled")
     config["max_positions"] = min(2, int(config.get("max_positions", 2)))
     config["leverage"] = min(20, int(config.get("leverage", 20)))
     from trading.sentinel_log_format import label, symbol_short
-    banner = label(SentinelV52PaperStrategy.VERSION)
-    logger.info("[%s | CONFIG] PAPER | Symbols=%s | Entry=15M/1H closed | Context=1H/4H",
+    banner = label(SentinelV53PaperStrategy.VERSION)
+    logger.info("[%s | CONFIG] PAPER | Symbols=%s | Entry=5M/15M/1H closed | Context=15M/1H/4H",
                 banner, ", ".join(symbol_short(sym) for sym in config["symbols"]))
     logger.info("[%s | ENGINE] H1 Donchian 24 breakout + 4H EMA20 context | ADX14>=20 OR RVOL>=1.15 (H1) | 90s entry window", banner)
     logger.info("[%s | ENGINE] M15 EMA10/50/200 + Fibonacci 0.618–0.786 + H1 EMA20/50 | Cost<=0.20R | Opposing candidates VETO",banner)
-    logger.info("[%s | RISK] TP1=1.50R/50%% | Runner=Chandelier22/3 (no hard TP2) | BE+0.15R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
+    logger.info("[%s | ENGINE] SMC HUNTER V1.2 ALL SYMBOLS | M5 Sweep/MSS/Fib 0.382–0.786 + rejection | H1/M15 Dow | H4/H1 zones | SL 3–5ATR | cost<=0.25R | fixed TP1.35R | risk<=0.25%% | PAPER",banner)
+    logger.info("[%s | RISK] Native runner TP1=1.50R/50%% | Chandelier22/3 (no hard TP2) | BE+0.15R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
                 banner, config["max_positions"], config["leverage"])
     logger.info("[%s | TIME RULE] Exit after 48h if current R < 0.5 before TP1 | Post-close symbol cooldown %dm",
                 banner, v51cfg.POST_CLOSE_COOLDOWN_MINUTES)
-    logger.info("[%s | CADENCE] Scan=15M/1H | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
+    logger.info("[%s | CADENCE] Scan=5M/15M/1H | Execute=%ds | Health=5M | Heartbeat=30M", banner, config["interval"])
     return config
 
 
 def _make_strategies(symbols: list[str], config: dict) -> list[SentinelV9Strategy]:
-    strategies = [SentinelV52PaperStrategy(symbol) for symbol in symbols]
+    strategies = [SentinelV53PaperStrategy(symbol) for symbol in symbols]
     if not strategies:
         raise RuntimeError("SENTINEL_SYMBOLS/SIMPLE_PRECISION_SYMBOLS/SYMBOLS is empty")
     return strategies
@@ -220,9 +222,9 @@ def _sentinel_log_scan(self, symbol, strategy_name, price, signal):
         plan = getattr(inst, "quant_plan", None) or {}
         module = meta.get("selected_strategy") or getattr(inst,"quant_module",None) or plan.get("module") or "NONE"
         candidate = signal.type.value.upper() != "HOLD"
-        kind = "SIGNAL" if candidate else "1H SCAN" if meta.get("version")==v51cfg.VERSION else "15M SCAN"
+        kind = "SIGNAL" if candidate else "5M SCAN" if meta.get("version")==v51cfg.TRI_VERSION else "1H SCAN" if meta.get("version")==v51cfg.VERSION else "15M SCAN"
         bar = getattr(inst,"quant_bar",None)
-        closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+900000)/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
+        closed_at = time.strftime("%H:%M UTC", time.gmtime((bar+(v51cfg.M5 if meta.get("version")==v51cfg.TRI_VERSION else 900000))/1000)) if bar is not None and q.get("regime") not in ("WAIT_DATA","WARMUP") else "N/A"
         reason = meta.get("hold_reason") or signal.reason
         if meta.get("version") in (SentinelStructureStrategy.VERSION, *v51cfg.MOMENTUM_VERSIONS):
             from trading.sentinel_log_format import scan
@@ -540,8 +542,12 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
     if "SentinelV9" in str(strategy or "") or "SentinelV9" in text:
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
+        if module==v51cfg.HUNTER_MODULE:
+            text=text.replace("🎯 TP2 :", "🎯 TP :").replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)","🏁 V5.3 SMC Hunter Exit: fixed TP 1.35R / 100%; hard SL, no partial or runner")
+            if ctx:text+="\n"+"\n".join(_context_lines(ctx))
+            return _humanize_strategy_text(text).replace("SentinelStructure(","SentinelV5.3(")
         if module in v51cfg.RUNNER_MODULES:
-            vers="V5.2" if ctx.get("quant_version")==v51cfg.ACTIVE_VERSION else "V5.1"
+            vers="V5.3" if ctx.get("quant_version")==v51cfg.TRI_VERSION else "V5.2" if ctx.get("quant_version")==v51cfg.ACTIVE_VERSION else "V5.1"
             engine="EMA/Fib M15" if module==v51cfg.FIB_MODULE else "Donchian 24H"
             exit_text = (f"{vers} {engine} | TP1 1.50R trim50% | BE+0.15R | Chandelier 22/3 runner | "
                          f"No fixed TP2 | Time exit 48h / Cooldown {v51cfg.POST_CLOSE_COOLDOWN_MINUTES}m")
@@ -606,14 +612,14 @@ def _sentinel_notify_trade_closed(self, symbol: str, outcome: dict, stats: dict)
     if outcome.get("paper_mode") is not True and fill.get("net_pnl") is not None:
         pnl_usd = float(fill.get("net_pnl") or 0.0)
     sign = "+" if pnl_usd >= 0 else "-"
-    from trading.sentinel_stats import is_v51_trade, is_v52_trade, entry_version_label
-    active_entry = is_v52_trade(outcome) or is_v51_trade(outcome)
-    vers="V5.2" if is_v52_trade(outcome) else "V5.1"
+    from trading.sentinel_stats import is_v51_trade, is_v52_trade, is_v53_trade, entry_version_label
+    active_entry = is_v53_trade(outcome) or is_v52_trade(outcome) or is_v51_trade(outcome)
+    vers="V5.3" if is_v53_trade(outcome) else "V5.2" if is_v52_trade(outcome) else "V5.1"
     display=strategy.replace("SentinelV9(",f"Sentinel{vers}(") if active_entry else _humanize_strategy_text(strategy)
     lines = [
         f"{result_emoji} *{label}*",
         f"`{symbol}` {side} · `{display}`",
-        f"Entry version: {entry_version_label(outcome)} · " + (f"{vers} performance" if active_entry else "Legacy / not counted in V5.1 or V5.2"),
+        f"Entry version: {entry_version_label(outcome)} · " + (f"{vers} performance" if active_entry else "Legacy / not counted in V5.1–V5.3"),
         f"Entry `{entry:,.4f}` → Exit `{exit_px:,.4f}`",
         f"💵 Net P&L `{sign}${abs(pnl_usd):,.4f}` | `{pnl_r:+.2f}R`",
     ]
@@ -659,7 +665,7 @@ _ORIGINAL_NOTIFY_BOT_STARTED = TelegramNotifier.notify_bot_started
 
 def _multi_notify_bot_started(self, paper: bool, strategies: list[str], symbols: list[str]):
     display = [
-        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelV5.2(\1)", str(name))
+        re.sub(r"^SentinelV9\((.*)\)$", r"SentinelV5.3(\1)", str(name))
         for name in strategies
     ]
     return _ORIGINAL_NOTIFY_BOT_STARTED(self, paper, display, symbols)
@@ -779,8 +785,8 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.info(
-    "[SENTINEL V%s | BOOT] Dual Donchian + EMA/Fib + Chandelier | PAPER only | existing positions preserved",
-    SentinelV52PaperStrategy.VERSION.removeprefix("MOMENTUM"),
+    "[SENTINEL V%s | BOOT] Tri Donchian + EMA/Fib + SMC Hunter | PAPER only | existing positions preserved",
+    SentinelV53PaperStrategy.VERSION.removeprefix("MOMENTUM"),
 )
 
 

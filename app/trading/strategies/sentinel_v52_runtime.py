@@ -16,9 +16,12 @@ def entry_at_open(c,price):
 
 def validate_execution(meta,direction,price,now_ms,*,last_exit_ms=0):
     if meta.get('version')==cfg.VERSION:return validate_v51(meta,direction,price,now_ms,last_exit_ms=last_exit_ms)
+    if meta.get('version')==cfg.TRI_VERSION and meta.get('selected_strategy')==cfg.HUNTER_MODULE:
+        from .sentinel_v53_runtime import validate_hunter_execution
+        return validate_hunter_execution(meta,direction,price,now_ms,last_exit_ms=last_exit_ms)
     try:
         c=meta['v51_candidate']
-        if meta.get('version')!=cfg.ACTIVE_VERSION or c.get('module') not in cfg.RUNNER_MODULES or meta.get('selected_strategy')!=c['module'] or c['side']!=direction:return False
+        if meta.get('version') not in cfg.DUAL_TRI_VERSIONS or c.get('module') not in cfg.RUNNER_MODULES or meta.get('selected_strategy')!=c['module'] or c['side']!=direction:return False
         tf=v5.HOUR if c['module']==cfg.MODULE else TF
         if int(c['ts'])%tf or not 0<=now_ms-int(c['ts'])<=cfg.ENTRY_WINDOW_MS or not post_close_eligible(last_exit_ms,int(c['ts'])):return False
         if meta.get('veto')!='PASS' or not entry_at_open(c,float(price))[0]:return False

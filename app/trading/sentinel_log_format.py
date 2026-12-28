@@ -12,6 +12,7 @@ MODULE_SHORT = {
     "FIB_TRENDLINE_PROFILE": "FIB/VP",
     v51cfg.MODULE: "DONCHIAN",
     v51cfg.FIB_MODULE: "EMA/FIB",
+    v51cfg.HUNTER_MODULE: "SMC HUNTER",
 }
 
 
@@ -53,12 +54,16 @@ def _counts(counts):
 
 
 def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module):
-    if str(version)==v51cfg.ACTIVE_VERSION:
+    if str(version) in v51cfg.DUAL_TRI_VERSIONS:
         d=q.get("donchian") or {};f=q.get("fib") or {}
         parts=[f"[{label(version)} | {kind}] {symbol_short(symbol)} {closed_at}",f"{signal_type}: {reason}",f"Px={_value(price,'.6g')}",
             f"DONCHIAN={d.get('reason','WAIT_DATA')} 4H={d.get('context','N/A')} ToHigh={_value(d.get('long_gap_atr'))}ATR ToLow={_value(d.get('short_gap_atr'))}ATR ADX={_value(d.get('adx'))} RVOL={_value(d.get('rvol'))}",
             f"EMA/FIB={f.get('reason','WAIT_DATA')} 1H={f.get('regime','N/A')} EMA10/50/200={_value(f.get('ema10'),'.6g')}/{_value(f.get('ema50'),'.6g')}/{_value(f.get('ema200'),'.6g')} FIB={_value(f.get('fib_low'),'.6g')}-{_value(f.get('fib_high'),'.6g')} Retest={f.get('retest','N/A')} Reclaim={f.get('reclaim','N/A')} CostR={_value(f.get('cost_r',q.get('cost_r')))}/0.20 History={f.get('bars15','N/A')}/{f.get('bars1h','N/A')}",
             f"VETO={q.get('veto','WAIT')} Selected={q.get('selected_module') or 'NONE'} | RR={_value(q.get('net_rr'))} | TP1=1.5R runner=Chandelier22/3"]
+        if str(version)==v51cfg.TRI_VERSION:
+            h=q.get("hunter") or {}
+            parts.insert(-1,f"SMC HUNTER={h.get('reason','WAIT_DATA')} H1/M15={h.get('h1','N/A')}/{h.get('m15','N/A')} Zone={h.get('zone','N/A')} Fib={_value(h.get('fib_low'),'.6g')}-{_value(h.get('fib_high'),'.6g')} CostR={_value(h.get('cost_r'))}/0.25 History={h.get('bars5','N/A')}/{h.get('bars4h','N/A')}")
+            parts[-1]=f"VETO={q.get('veto','WAIT')} Selected={q.get('selected_module') or 'NONE'} | RR={_value(q.get('net_rr'))} | Hunter fixed TP=1.35R; Native TP1=1.5R runner=Chandelier22/3"
         if reason=="POST_EXIT_COOLDOWN":parts.append(f"CooldownRemaining={q.get('cooldown_remaining_min','N/A')}m")
         return " | ".join(parts)
     if str(version)==v51cfg.VERSION:
@@ -129,8 +134,8 @@ def activity(version, counts, rejects):
 
 
 def stats(version, snapshot):
-    p=snapshot["momentum_v52_view" if version==v51cfg.ACTIVE_VERSION else "momentum_v51_view" if version==v51cfg.VERSION else "structure_v3_view"]
-    series="V5.2" if version==v51cfg.ACTIVE_VERSION else "V5.1" if version==v51cfg.VERSION else "V3 series"
+    p=snapshot["momentum_v53_view" if version==v51cfg.TRI_VERSION else "momentum_v52_view" if version==v51cfg.ACTIVE_VERSION else "momentum_v51_view" if version==v51cfg.VERSION else "structure_v3_view"]
+    series="V5.3" if version==v51cfg.TRI_VERSION else "V5.2" if version==v51cfg.ACTIVE_VERSION else "V5.1" if version==v51cfg.VERSION else "V3 series"
     report = (f"[{label(version)} | STATS] PAPER {series} | "
               f"Closed={p['trades']} | W/L/BE={p['wins']}/{p['losses']}/{p['breakeven']} | "
               f"Net={p['net_pnl']:+.2f} USDT | Open(account)={snapshot['open_positions']}")

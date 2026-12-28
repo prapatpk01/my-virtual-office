@@ -61,11 +61,12 @@ def symbol_name(row):
 
 
 ACTIVE_MODULES = ("BB_TRENDLINE", "OB_STRUCTURE_VWAP", "FIB_TRENDLINE_PROFILE")
-MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT") + ACTIVE_MODULES + (*v51cfg.RUNNER_MODULES,v51cfg.LEGACY_FIXED_MODULE)
+MODULES = ("MEAN_REVERSION", "VOLATILITY_EXPANSION", "TREND", "RANGE", "BREAKOUT", "SMC_ICT") + ACTIVE_MODULES + (*v51cfg.TRI_MODULES,v51cfg.LEGACY_FIXED_MODULE)
 MODULE_LABELS = dict(zip(ACTIVE_MODULES, ("BB + Trendline", "OB + Structure + VWAP", "Fib + Trendline + VP")))
 
 MODULE_LABELS[v51cfg.MODULE]="Donchian Momentum / RVOL or ADX"
 MODULE_LABELS[v51cfg.FIB_MODULE]="EMA 10/50/200 + Fibonacci 0.618–0.786"
+MODULE_LABELS[v51cfg.HUNTER_MODULE]="SMC Reversal Hunter V1.2 / M5"
 MODULE_LABELS[v51cfg.LEGACY_FIXED_MODULE]="Legacy EMA Structure (exit only)"
 
 def module_name(row):
@@ -83,8 +84,13 @@ def is_v51_trade(row):
 def is_v52_trade(row):
     return row.get("quant_version")==v51cfg.ACTIVE_VERSION and module_name(row) in v51cfg.RUNNER_MODULES
 
+def is_v53_trade(row):
+    return row.get("quant_version")==v51cfg.TRI_VERSION and module_name(row) in v51cfg.TRI_MODULES
+
 def entry_version_label(row):
     version = row.get("quant_version")
+    if is_v53_trade(row):
+        return "V5.3 TRI-STRATEGY"
     if is_v52_trade(row):
         return "V5.2 Dual Engine"
     if is_v51_trade(row):
@@ -154,8 +160,10 @@ def apply_paper_stats_window(snapshot, reset_at=None):
     }
     v51 = [r for r in rows if is_v51_trade(r)]
     v52 = [r for r in rows if is_v52_trade(r)]
+    v53 = [r for r in rows if is_v53_trade(r)]
+    active53=snapshot.get("active_version")==v51cfg.TRI_VERSION
     active52=snapshot.get("active_version")==v51cfg.ACTIVE_VERSION
-    prior = [r for r in rows if not (is_v52_trade(r) if active52 else is_v51_trade(r))]
+    prior = [r for r in rows if not (is_v53_trade(r) if active53 else is_v52_trade(r) if active52 else is_v51_trade(r))]
     # This is a strict partition of the same filtered PAPER round trips.
     # Prior strategies and unattributed records are never re-labelled V5.1.
     out["prior_strategy_view"] = {
@@ -180,6 +188,14 @@ def apply_paper_stats_window(snapshot, reset_at=None):
         "per_symbol":group(v52,symbol_name),"last5":list(reversed(v52[-5:])),
         "tp1":sum(r.get("tp1_hit") is True for r in v52),"tp1_unknown":sum(r.get("tp1_hit") is None for r in v52),
         "exit_counts":{k:sum(exit_kind(r)==k for r in v52) for k in ("tp2","target","sl","locked_sl","runner","adaptive","quant_time","reconcile","other")},
+    }
+    out["momentum_v53_view"] = {
+        **metrics(v53),
+        "by_strategy": group(v53, lambda r: str(r.get("strategy") or "UNKNOWN")),
+        "by_module": {**{m:metrics([]) for m in v51cfg.TRI_MODULES}, **group(v53,module_name)},
+        "per_symbol":group(v53,symbol_name),"last5":list(reversed(v53[-5:])),
+        "tp1":sum(r.get("tp1_hit") is True for r in v53),"tp1_unknown":sum(r.get("tp1_hit") is None for r in v53),
+        "exit_counts":{k:sum(exit_kind(r)==k for r in v53) for k in ("tp2","target","sl","locked_sl","runner","adaptive","quant_time","reconcile","other")},
     }
     out.update(
         since=reset_at or (min((r["ts"] for r in rows+signals), default=None) or 0)/1000,
@@ -264,10 +280,11 @@ async def build_paper_snapshot(bot):
 
 def render_paper_stats(s):
     line = "――――――――――――――"
+    v53=s.get("active_version")==v51cfg.TRI_VERSION
     v52=s.get("active_version")==v51cfg.ACTIVE_VERSION
     v51=s.get("active_version") in v51cfg.MOMENTUM_VERSIONS
-    vers="V5.2" if v52 else "V5.1"
-    perf = s["momentum_v52_view" if v52 else "momentum_v51_view" if v51 else "structure_v3_view"]
+    vers="V5.3" if v53 else "V5.2" if v52 else "V5.1"
+    perf = s["momentum_v53_view" if v53 else "momentum_v52_view" if v52 else "momentum_v51_view" if v51 else "structure_v3_view"]
     def fmt(v, spec=".2f"):
         return "N/A" if v is None else format(v,spec)
     def pct(v):
@@ -289,17 +306,19 @@ def render_paper_stats(s):
         icon = "🟢" if p["side"] in ("buy","long") else "🔴"
         hit = "N/A" if p["tp1"] is None else "✅" if p["tp1_hit"] is True else "WAIT" if p["tp1_hit"] is False else "N/A"
         held = "N/A" if not p["ts"] else f"{max(0,(time.time()-p['ts']/1000)/3600):.1f}h"
-        pname=str(p['strategy']).replace("SentinelV9(","SentinelV5.2(" if is_v52_trade(p) else "SentinelV5.1(") if (is_v51_trade(p) or is_v52_trade(p)) else p['strategy']
+        pname=str(p['strategy']).replace("SentinelV9(","SentinelV5.3(" if is_v53_trade(p) else "SentinelV5.2(" if is_v52_trade(p) else "SentinelV5.1(") if (is_v51_trade(p) or is_v52_trade(p) or is_v53_trade(p)) else p['strategy']
         lines += [f"{icon} {p['symbol']} {p['side'].upper()}", f"Strategy: {pname}",
                   f"Module: {MODULE_LABELS.get(p['module'], p['module'])}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
                   f"Size  : {fmt(p['amount'],'.8g')} | PnL : {usd(p['upnl'],True)}",
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
-                  f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
-                  f"Runner: Chandelier 22/3 | Held: {held}" if p["module"] in v51cfg.RUNNER_MODULES else f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
+                  "TP1   : N/A (single TP)" if p["module"]==v51cfg.HUNTER_MODULE else f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
+                  f"Runner: Chandelier 22/3 | Held: {held}" if p["module"] in v51cfg.RUNNER_MODULES else f"TP    : {fmt(number(p['tp2']),',.8g')} | Held: {held}" if p["module"]==v51cfg.HUNTER_MODULE else f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
         if v51:
-            scope = "active" if (is_v52_trade(p) if v52 else is_v51_trade(p)) else f"legacy / excluded from {vers}"
+            scope = "active" if (is_v53_trade(p) if v53 else is_v52_trade(p) if v52 else is_v51_trade(p)) else f"legacy / excluded from {vers}"
             lines.append(f"Entry version: {entry_version_label(p)} ({scope})")
-        if p["module"] in v51cfg.RUNNER_MODULES:
+        if p["module"]==v51cfg.HUNTER_MODULE:
+            lines.append("Exit: fixed TP 1.35R / 100%; hard SL, no runner")
+        elif p["module"] in v51cfg.RUNNER_MODULES:
             lines.append("Exit: TP1 1.50R / 50% | BE+0.15R | Chandelier runner (no fixed TP2)")
         elif p["module"] in ("VOLATILITY_EXPANSION","BB_TRENDLINE","OB_STRUCTURE_VWAP","FIB_TRENDLINE_PROFILE",v51cfg.LEGACY_FIXED_MODULE):
             trim = number(p.get("tp1_close_pct"),.30)
