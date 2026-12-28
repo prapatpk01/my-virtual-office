@@ -70,6 +70,11 @@ class PilotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pilot_symbols(wide),('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT'))
         self.assertFalse(armed(dict(ENV,EMA_LIVE_PILOT_SCOPE='typo')))
         self.assertEqual(pilot_symbols(dict(wide,SYMBOLS='SOL/USDT:USDT,XAU/USDT:USDT')),('SOL/USDT:USDT',))
+    def test_xau_explicit_opt_in(self):
+        e=dict(ENV,EMA_LIVE_PILOT_SCOPE='ALL_ELIGIBLE',EMA_XAU_LIVE_PILOT='true')
+        self.assertIn('XAU/USDT:USDT',pilot_symbols(e))
+        self.assertTrue(pilot_can_open(self.ledger.data,e,'XAU/USDT:USDT'))
+        self.assertFalse(pilot_can_open(self.ledger.data,dict(e,EMA_XAU_LIVE_PILOT='false'),'XAU/USDT:USDT'))
     async def test_multi_market_serial_attempts(self):
         self.t.env=dict(ENV,EMA_LIVE_PILOT_SCOPE='ALL_ELIGIBLE')
         for market,symbol in [('BTCUSDT','BTC/USDT:USDT'),('SOLUSDT','SOL/USDT:USDT'),('CLUSDT','CL/USDT:USDT')]:

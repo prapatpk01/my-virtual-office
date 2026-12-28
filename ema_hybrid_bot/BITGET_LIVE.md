@@ -110,3 +110,17 @@ x20. It persists the attempt before mutation and reads back the account
 setting, never retrying a failed/ambiguous POST. This maintenance flag does
 not arm trading. BTC already at x20 is unchanged; XAU remains paper-only.
 Disable the flag after reviewing the outcome.
+
+## XAU V1.1 opt-in pilot
+
+XAU is separate from the existing TH/EMA entries. `EMA_XAU_LIVE_PILOT=true`
+adds it to ALL_ELIGIBLE only after an active normal USDT perpetual contract,
+verified crossed hedge leverage x20, and the original XAU calendar, session,
+risk and cost gates. The single TP remains 1.35R, maximum $20 margin with
+the original 0.25% equity planned risk cap; minimum lot may block entries.
+A single entry attempt per symbol and one owned position overall still apply.
+XAU native SL is verified; invalid fills trigger the existing bounded emergency
+close. No chart or funding-inclusive net PnL. Do not disable the scope while
+an XAU position or an unresolved pending intent exists.
+The separate maintenance token `XAU_ONCE_20261228` checks public leverage
+limits and account flatness before a one-time XAU-only setting change.

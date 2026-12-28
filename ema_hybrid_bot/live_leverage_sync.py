@@ -8,11 +8,12 @@ from bitget_live import PRODUCT, positive, live_requested, payload, demo_request
 TARGET='20'
 FLAG='EMA_SYNC_LEVERAGE_X20'
 TOKEN='SOL_CL_ONCE_20261228'
+XAU_TOKEN='XAU_ONCE_20261228'
 SYMBOLS=('SOLUSDT','CLUSDT')
 EXPOSURE=('positions','orders','trigger','trailing','protection')
 
 def requested(env=os.environ):
-    return (env.get(FLAG)==TOKEN and live_requested(env)
+    return (env.get(FLAG) in (TOKEN,XAU_TOKEN) and live_requested(env)
             and env.get('EXCHANGE_ID','').lower().strip()=='bitget'
             and env.get('BITGET_DEMO','false').lower().strip()=='false'
             and env.get('BITGET_LIVE_ARMED','').lower().strip()!='true'
@@ -40,7 +41,7 @@ async def run_sync(t, logger):
     except Exception as exc:
         logger.warning('[EMA LEVERAGE SYNC] BLOCK %s',type(exc).__name__);return
     state=t.ledger.data.setdefault('leverage_sync_v1',{})
-    for symbol in SYMBOLS:
+    for symbol in (('XAUUSDT',) if t.env.get(FLAG)==XAU_TOKEN else SYMBOLS):
         try:
             row=await t.account(symbol)
             before=verify_mode(row)

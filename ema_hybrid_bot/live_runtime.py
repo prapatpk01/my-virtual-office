@@ -18,6 +18,7 @@ from live_readiness import audit, log_report, configured_symbols, audit_xau
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
+import live_xau
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -139,6 +140,7 @@ class Runner:
             raise ValueError('foreign protection plan')
 
     async def scan(self, s, snap):
+        if s==live_xau.SYMBOL:return await live_xau.scan(self,s,snap)
         if getattr(self,'pilot',False):
             if not pilot_can_open(self.data,self.t.env,s):
                 return
@@ -290,6 +292,7 @@ class Runner:
     async def manage(self,s,p,snap):
         if p.get('emergency_exit'):
             return await self.emergency_close(s,p)
+        if p.get('engine')==live_xau.ENGINE:return await live_xau.manage(self,s,p,snap)
         if p.get('needs_lock'):
             return await self.finish_lock(s,p,snap)
         ticker=await self.t.ex.fetch_ticker(s);q=pr.quote(ticker)
@@ -343,7 +346,7 @@ async def run(core):
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
             ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | one attempt per asset | max one open' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
-        LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max %s',mode,1 if pilot else 4)
+        LOG.info('[EMA BITGET] %s | XAU pilot=%s | x20 / $20 max margin / max %s',mode,live_xau.SYMBOL in pilot_symbols(),1 if pilot else 4)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
         tg=LiveTelegram(ledger,mode);tg.start()
@@ -393,7 +396,7 @@ async def run(core):
                         for s,p in list(ledger.data['positions'].items()):
                             await runner.manage(s,p,await t.snapshot())
                         for s in runner.symbols:
-                            if pilot and not readiness.get('readiness_ok'):
+                            if pilot and (not readiness.get('readiness_ok') or (s==live_xau.SYMBOL and not readiness.get('xau_probe',{}).get('ready'))):
                                 break
                             if ledger.data['pending'] is not None:break
                             await runner.scan(s,snap)

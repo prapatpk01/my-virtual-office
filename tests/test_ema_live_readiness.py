@@ -45,6 +45,7 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
     async def test_xau_probe_is_read_only(self):
         from unittest.mock import Mock
         self.ex.load_markets=AsyncMock(return_value={'XAU/USDT:USDT':{'active':True,'linear':True,'swap':True,'settle':'USDT'}})
+        self.ex.publicMixGetV2MixMarketContracts=AsyncMock(return_value={'code':'00000','data':[{'symbol':'XAUUSDT','minLever':'1','maxLever':'50','symbolStatus':'normal'}]})
         self.assertTrue((await audit_xau(self.t,Mock()))['ready'])
         self.ex.privateMixGetV2MixAccountAccount.return_value['data']['crossedMarginLeverage']='10'
         r=await audit_xau(self.t,Mock())

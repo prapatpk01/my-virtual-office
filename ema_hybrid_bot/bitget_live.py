@@ -26,14 +26,18 @@ def pilot_requested(env=os.environ):
             and env.get('EMA_BITGET_DEMO_VALIDATION','').strip().lower()!='true')
 
 
-PILOT_MARKETS = {'BTCUSDT':'BTC/USDT:USDT','SOLUSDT':'SOL/USDT:USDT','CLUSDT':'CL/USDT:USDT'}
+PILOT_MARKETS = {'BTCUSDT':'BTC/USDT:USDT','SOLUSDT':'SOL/USDT:USDT','CLUSDT':'CL/USDT:USDT','XAUUSDT':'XAU/USDT:USDT'}
+
+def xau_pilot_enabled(env=os.environ):
+    return env.get('EMA_XAU_LIVE_PILOT','').strip().lower()=='true' and pilot_requested(env)
 
 def pilot_symbols(env=os.environ):
     scope=env.get('EMA_LIVE_PILOT_SCOPE','BTC_ONLY').strip().upper()
     if scope=='BTC_ONLY':return (PILOT_MARKETS['BTCUSDT'],)
     if scope=='ALL_ELIGIBLE':
         configured=env.get('SYMBOLS',','.join(PILOT_MARKETS.values())).split(',')
-        return tuple(s for s in PILOT_MARKETS.values() if s in [x.strip() for x in configured])
+        return tuple(s for s in PILOT_MARKETS.values() if s in [x.strip() for x in configured]
+                     and (s!=PILOT_MARKETS['XAUUSDT'] or xau_pilot_enabled(env)))
     return ()
 
 def pilot_used(state):

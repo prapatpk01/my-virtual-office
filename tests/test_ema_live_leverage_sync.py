@@ -37,6 +37,13 @@ class TestSync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.l.data['leverage_sync_v1']['SOLUSDT']['status'],'verified')
         await run_sync(self.t,self.log)
         self.assertEqual(self.ex.privateMixPostV2MixAccountSetLeverage.await_count,2)
+    async def test_xau_only_scope(self):
+        from live_leverage_sync import XAU_TOKEN
+        self.lev['XAUUSDT']=10
+        self.t.env=dict(ENV,**{FLAG:XAU_TOKEN})
+        await run_sync(self.t,self.log)
+        self.assertEqual(self.lev,{'SOLUSDT':10,'CLUSDT':10,'XAUUSDT':20})
+        self.ex.privateMixPostV2MixAccountSetLeverage.assert_awaited_once()
     async def test_flat_guard(self):
         self.t.snapshot.return_value['positions']=[{}]
         await run_sync(self.t,self.log)

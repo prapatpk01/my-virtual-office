@@ -3,13 +3,13 @@ from __future__ import annotations
 from decimal import Decimal
 import os
 import asyncio
-from bitget_live import positive
+from bitget_live import positive, PRODUCT, xau_pilot_enabled
 
 SYMBOLS=('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT')
 
 def configured_symbols(env=os.environ):
     return tuple(s.strip() for s in env.get('SYMBOLS',','.join(SYMBOLS)).split(',')
-                 if s.strip() in SYMBOLS)
+                 if s.strip() in SYMBOLS or (s.strip()=='XAU/USDT:USDT' and xau_pilot_enabled(env)))
 
 def mode_summary(row):
     mode=row.get('marginMode')
@@ -52,7 +52,7 @@ async def audit(transport, snap, persistent, env=os.environ):
         and result['margin_ready'] and bool(result['symbols']) and bool(result['permission'])
         and result['permission']['order_write'] and result['permission']['position_write']
         and not result['permission']['withdrawal_write']
-        and all(x['ready'] for x in result['symbols'].values()))
+        and all(x['ready'] for s,x in result['symbols'].items() if s!='XAU/USDT:USDT' or len(result['symbols'])==1))
     return result
 
 def log_report(logger,result):
@@ -80,10 +80,16 @@ async def audit_xau(t,logger):
             market=markets.get('XAU/USDT:USDT') or {}
             result['contract_active']=bool(market.get('active') is True and market.get('swap')
                                   and market.get('linear') and market.get('settle')=='USDT')
-            try:t.check_account(row);result['ready']=result['contract_active']
+            contract=await t.ex.publicMixGetV2MixMarketContracts(dict(productType=PRODUCT,symbol='XAUUSDT'))
+            if contract.get('code')!='00000':raise ValueError('contract lookup')
+            rows=[r for r in contract.get('data',[]) if r.get('symbol')=='XAUUSDT']
+            if len(rows)!=1:raise ValueError('ambiguous contract')
+            lo,hi=positive(rows[0]['minLever']),positive(rows[0]['maxLever'])
+            result.update(min_leverage=str(lo),max_leverage=str(hi),api_allowed=rows[0].get('symbolStatus')=='normal')
+            try:t.check_account(row);result['ready']=result['contract_active'] and result['api_allowed'] and lo<=20<=hi
             except (ValueError,TypeError):pass
     except Exception as exc:result['error']=type(exc).__name__
-    logger.info('[EMA XAU READ ONLY] account=%s/%s x%s | active_contract=%s | x20_ready=%s | execution=PAPER_ONLY | %s',
+    logger.info('[EMA XAU READ ONLY] account=%s/%s x%s | active_contract=%s | x20_ready=%s | max_leverage=%s | API_allowed=%s | %s',
                 result.get('margin','UNKNOWN'),result.get('position','UNKNOWN'),result.get('leverage','UNKNOWN'),
-                result.get('contract_active','UNKNOWN'),result['ready'],result.get('error','GET_OK'))
+                result.get('contract_active','UNKNOWN'),result['ready'],result.get('max_leverage','UNKNOWN'),result.get('api_allowed','UNKNOWN'),result.get('error','GET_OK'))
     return result
