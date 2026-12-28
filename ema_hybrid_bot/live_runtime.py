@@ -244,8 +244,9 @@ class Runner:
                     score,label,buffer=position_risk(p['side'],float(p['entry']),float(mark),float(p['risk']),float(p['sl']),'UNKNOWN')
                 except (ValueError,TypeError,ArithmeticError):score,label,buffer=None,'UNKNOWN',None
                 fmt=self._display_number
-                LOG.info('[EMA LIVE | HEALTH 5M] %s %s | Engine=%s | Mark=%s | Fill=%s | Qty=%s | uPnL=%s USDT | SL=%s %s | TP1=%s | TP2=%s | Risk proximity=%s/100 %s | SL buffer=%s R | diagnostic only',
-                         s,p['side'].upper(),p.get('engine','N/A'),fmt(mark),fmt(p.get('entry')),fmt(row.get('total')),fmt(pnl),fmt(p.get('sl')),sl_state,
+                entry_report,entry_source=entry_display(p,row.get('openPriceAvg'))
+                LOG.info('[EMA LIVE | HEALTH 5M] %s %s | Engine=%s | Mark=%s | Entry=%s (%s) | Qty=%s | uPnL=%s USDT | SL=%s %s | TP1=%s | TP2=%s | Risk proximity=%s/100 %s | SL buffer=%s R | diagnostic only',
+                         s,p['side'].upper(),p.get('engine','N/A'),fmt(mark),entry_report,entry_source,fmt(row.get('total')),fmt(pnl),fmt(p.get('sl')),sl_state,
                          'N/A' if p.get('single_tp') else fmt(p.get('tp1')),fmt(p.get('tp2')),fmt(score),label,fmt(buffer))
             except Exception as exc:LOG.warning('[EMA LIVE | HEALTH 5M] %s unavailable %s',s,type(exc).__name__)
 

@@ -7,7 +7,7 @@ from io import BytesIO
 from PIL import Image
 import pandas as pd
 import aiohttp
-from live_trade_chart import render,caption
+from live_trade_chart import render,caption,entry_evidence
 
 def fixture():
     idx=pd.date_range('2026-12-28',periods=250,freq='15min',tz='UTC')
@@ -34,6 +34,18 @@ class ChartTests(unittest.TestCase):
     def test_exit_png(self):
         self.assertTrue(render(fixture(),'XAU/USDT',POS,'EMERGENCY EXIT','15m',3607.5).startswith(b'\x89PNG'))
         self.assertIn('pending history',caption('XAU',POS,'EMERGENCY EXIT','15m',3607.5))
+    def test_verified_history_overrides_order_detail(self):
+        pos=dict(POS,entry_fill_metadata={'entry_source':'BITGET_FILL_HISTORY','fill_vwap':'3608.55','fill_qty':'.09','fill_count':2})
+        self.assertEqual(entry_evidence(pos),('3608.55','BITGET FILL HISTORY',True))
+        self.assertIn('Entry: 3,608.55 (BITGET FILL HISTORY)',caption('XAU',pos,'ENTRY FILL','15m'))
+        self.assertTrue(render(fixture(),'XAU',pos,'ENTRY FILL','15m'))
+    def test_pending_history_not_claimed_verified(self):
+        pos=dict(POS,entry_fill_metadata={'entry_source':'ORDER_DETAIL_PENDING_HISTORY'})
+        self.assertFalse(entry_evidence(pos)[2])
+        self.assertIn('HISTORY PENDING',caption('XAU',pos,'ENTRY FILL','15m'))
+    def test_wrong_qty_metadata_not_verified(self):
+        pos=dict(POS,entry_fill_metadata={'entry_source':'BITGET_FILL_HISTORY','fill_vwap':'3608.55','fill_qty':'.08'})
+        self.assertFalse(entry_evidence(pos)[2])
     def test_invalid(self):
         with self.assertRaises(ValueError):render(fixture().head(4),'XAU',POS,'ENTRY FILL','15m')
     def test_missing_volume(self):

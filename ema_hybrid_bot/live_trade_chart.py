@@ -14,15 +14,31 @@ def fmt(value):
     x=number(value)
     return f"{x:,.4f}".rstrip('0').rstrip('.') if x is not None else "N/A"
 
+def entry_evidence(pos):
+    """Reporting only: prefer verified fill VWAP and explicitly label fallback."""
+    from decimal import Decimal
+    meta=pos.get('entry_fill_metadata') or {}
+    try:
+        v=Decimal(str(meta.get('fill_vwap')))
+        q=Decimal(str(meta.get('fill_qty')))
+        initial=Decimal(str(pos.get('initial_qty',pos.get('qty'))))
+        if meta.get('entry_source')=='BITGET_FILL_HISTORY' and all(x.is_finite() and x>0 for x in (v,q,initial)) and q==initial:
+            return str(v),'BITGET FILL HISTORY',True
+    except (ValueError,TypeError,ArithmeticError):
+        pass
+    pending=meta.get('entry_source')=='ORDER_DETAIL_PENDING_HISTORY'
+    return pos.get('entry'),'ORDER DETAIL - HISTORY PENDING' if pending else 'ORDER DETAIL / LEGACY',False
+
 def caption(symbol, pos, event, tf, exit_price=None):
+    entry,source,verified=entry_evidence(pos)
     fields=[f"EMA HYBRID | {event} | {symbol} {str(pos.get('side','?')).upper()}",
             f"Engine: {pos.get('engine','N/A')} | Qty: {fmt(pos.get('initial_qty',pos.get('qty')))}",
-            f"Fill: {fmt(pos.get('entry'))} | SL (planned): {fmt(pos.get('sl'))}",
+            f"Entry: {fmt(entry)} ({source}) | SL (planned): {fmt(pos.get('sl'))}",
             f"TP1 (planned): {fmt(pos.get('tp1') if not pos.get('single_tp') else None)} | TP2 (planned): {fmt(pos.get('tp2'))}",
             f"Risk estimated: {fmt(pos.get('planned_risk_usdt'))} → {fmt(pos.get('fill_risk_usdt'))} USDT",
             f"Closed {tf} candles • EMA 10/50/200 • RSI14 • volume"]
     if exit_price is not None:fields.append(f"Exit fill: {fmt(exit_price)} | Net PnL: pending history")
-    if event=='ENTRY FILL':fields.append("Actual fill confirmed • SL verification pending")
+    if event=='ENTRY FILL':fields.append(("Fill history verified" if verified else "Fill history not verified") + " • SL verification pending")
     elif event=='EMERGENCY EXIT':fields.append("Exit confirmed • no new entries")
     return '\n'.join(fields)
 
@@ -57,9 +73,10 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
         ax.add_patch(Rectangle((i-.31,min(r.open,r.close)),.62,max(abs(r.close-r.open),step),color=color,linewidth=0))
     for n,c in ((10,'#f1c75b'),(50,'#64b5ff'),(200,'#c68afa')):
         if df[f'ema{n}'].notna().any():ax.plot(range(len(df)),df[f'ema{n}'],color=c,lw=1.2,label=f'EMA {n}')
-    for key,label,c in [('entry','FILL','#5fe8ff'),('sl','SL planned',red),('tp1','TP1 planned',green),('tp2','TP2 planned','#8de1a4')]:
+    entry,source,verified=entry_evidence(pos)
+    for key,label,c in [('entry','FILL HISTORY' if verified else 'ORDER DETAIL','#5fe8ff'),('sl','SL planned',red),('tp1','TP1 planned',green),('tp2','TP2 planned','#8de1a4')]:
         if key=='tp1' and pos.get('single_tp'):continue
-        v=number(pos.get(key))
+        v=number(entry if key=='entry' else pos.get(key))
         if v is not None and v>0:ax.axhline(v,color=c,ls='--',lw=1.15,label=f'{label} {fmt(v)}')
     ex=number(exit_price)
     if ex is not None and ex>0:ax.axhline(ex,color='#ffaf51',lw=1.5,ls=':',label=f'EXIT FILL {fmt(ex)}')
@@ -72,5 +89,5 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
     rs.plot(range(len(df)),df.rsi,color='#bda5ff',lw=1.2);rs.axhline(70,color=red,ls='--',alpha=.65);rs.axhline(30,color=green,ls='--',alpha=.65);rs.set_ylim(0,100);rs.set_ylabel('RSI (14)',color=fg)
     ticks=list(range(0,len(df),max(1,len(df)//6)));rs.set_xticks(ticks,[str(df.index[i])[:16] for i in ticks],rotation=20,ha='right')
     ax.set_xlim(-1,len(df));fig.suptitle(f'{symbol} | {event} | {str(pos.get("side","?")).upper()} | {tf} CLOSED',color=fg,fontsize=16,fontweight='bold')
-    ax.set_title(f'Fill {fmt(pos.get("entry"))} | Qty {fmt(pos.get("initial_qty",pos.get("qty")))} | Risk {fmt(pos.get("fill_risk_usdt"))} USDT | {pos.get("engine","N/A")}',color=fg,fontsize=10)
+    ax.set_title(f'Entry {fmt(entry)} [{source}] | Qty {fmt(pos.get("initial_qty",pos.get("qty")))} | Risk {fmt(pos.get("fill_risk_usdt"))} USDT | {pos.get("engine","N/A")}',color=fg,fontsize=10)
     out=io.BytesIO();fig.savefig(out,format='png',facecolor=bg);fig.clear();return out.getvalue()
