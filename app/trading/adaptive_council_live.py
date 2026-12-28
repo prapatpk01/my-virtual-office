@@ -4,6 +4,7 @@ Never simulates fills or shares the paper state directory.
 from __future__ import annotations
 import json, math, os, time
 from .adaptive_council_bot import CouncilPaperBot, journaled
+from .live_execution_rules import OrderNotSent
 
 class CouncilLiveBot(CouncilPaperBot):
     _council_live_adapter = True
@@ -29,7 +30,12 @@ class CouncilLiveBot(CouncilPaperBot):
                 json.dump({"action":kind,"payload":payload,"time":time.time()},f,default=str)
                 f.flush();os.fsync(f.fileno())
             self._intent_started = True
-        result = self._exchange_callback(kind,payload)
+        try:
+            result = self._exchange_callback(kind,payload)
+        except OrderNotSent:
+            if kind.startswith("OPEN"):
+                self.finish_live_intent()
+            raise
         if not isinstance(result,dict) or result.get("paper"):
             raise RuntimeError("Expected confirmed live response")
         if kind.startswith("CLOSE"):

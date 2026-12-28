@@ -10,7 +10,7 @@ V8.3 keeps the V7.2 liquidity/structure architecture and adds:
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, field
 from typing import Callable, Dict, Optional
 import json
 import math
@@ -87,6 +87,10 @@ class Position:
     council_reduced: bool = False
     council_last_review: int = -1
     council_opp_streak: int = 0
+    signal_entry: float = 0.0
+    exchange_order_id: str = ""
+    entry_fill_verified: bool = False
+    exchange_snapshot: dict = field(default_factory=dict)
 
 
 class TradingBot:

@@ -100,7 +100,14 @@ class CouncilPaperBot(HybridSKBot):
         budget=scale*min(risk_cap,.005*max(0,min(cash,equity)))
         margin=min(scale*margin_cap,.95*max(0,min(cash,equity)-used))
         if min(budget,margin,unit)<=0:return None
-        qty=min(budget/unit,margin*min(20,self.leverage)/e)
+        if self.paper:
+            qty=min(budget/unit,margin*min(20,self.leverage)/e)
+        else:
+            from .live_execution_rules import fixed_live_size
+            qty,why=fixed_live_size(e,unit,cash,equity,min(20,self.leverage),margin_cap,float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")))
+            if not qty:
+                self.last_signal=why
+                return None
         if not math.isfinite(qty) or qty<=0:return None
         now=time.time();ef=actual*qty*fee;netrisk=qty*unit
         payload=dict(symbol=self.symbol,direction=side,entry=e,sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,risk_usdt=netrisk,initial_risk_usdt=netrisk,style=style,strategy=origin+"_"+style,trigger=str(plan.get("trigger",origin)),entry_build=BUILD,council_origin=origin,council_votes=decision.support,quality_score=q,net_rr=plan.get("net_rr",0),rvol=plan.get("rvol",0),atr_1h=plan.get("atr_1h",0),tss_bias=side,structure=plan.get("structure",""),atr=plan.get("atr",0),sk=plan.get("sk"),sk_signal=plan.get("sk_signal"),adx=plan.get("adx"),chop=plan.get("chop"),macro=plan.get("macro"),cost_r=2*(fee+slip)*price/abs(e-sl),tp1_r=abs(t1-e)/abs(e-sl),tp2_r=abs(t2-e)/abs(e-sl),v92_profile=profile)
@@ -111,12 +118,13 @@ class CouncilPaperBot(HybridSKBot):
             else:
                 qty,actual,ef,fee_known,sl,t2,sl_id=self.confirm_open(result,qty,e,sl,t2,sg)
                 t1=t2 if style==SIMPLE else t1
-                netrisk=qty*(abs(actual-sl)+fee*(actual+sl))
-                payload.update(size=qty,sl=sl,tp=t2,tp1=t1,tp2=t2,initial_risk_usdt=netrisk,risk_usdt=netrisk)
+                netrisk=qty*abs(actual-sl)+ef+qty*sl*fee
+                payload.update(signal_entry=e,entry=actual,size=qty,sl=sl,tp=t2,tp1=t1,tp2=t2,initial_risk_usdt=netrisk,risk_usdt=netrisk,exchange_order_id=str(result.get("id") or (result.get("info") or {}).get("orderId") or ""),entry_fill_verified=bool(result.get("_fill_history_verified")),margin_mode=result.get("_margin_mode"),exchange_leverage=result.get("_leverage"),position_value=qty*actual,margin_usdt=result.get("_entry_margin"))
+                e=actual
         elif not self.paper:raise RuntimeError("Live execution callback missing")
         if self.paper:fee_known=True;sl_id=""
         accounting="paper_v9" if self.paper else "live_provisional"
-        self.position=Position(direction=side,entry=e,sl=sl,initial_sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,initial_size=qty,strategy=payload["strategy"],trigger=payload["trigger"],opened_at=now,style=style,tss_bias=side,amd_cycle_id=cycle,quality_score=q,entry_fee_usdt=ef,entry_fee_remaining_usdt=ef,fees_paid_usdt=ef,fee_data_complete=fee_known,actual_entry_price=actual,initial_risk_usdt=netrisk,accounting_version=accounting,sl_algo_id=sl_id,paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD,v92_profile=profile,council_origin=origin)
+        self.position=Position(direction=side,entry=e,sl=sl,initial_sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,initial_size=qty,strategy=payload["strategy"],trigger=payload["trigger"],opened_at=now,style=style,tss_bias=side,amd_cycle_id=cycle,quality_score=q,entry_fee_usdt=ef,entry_fee_remaining_usdt=ef,fees_paid_usdt=ef,fee_data_complete=fee_known,actual_entry_price=actual,initial_risk_usdt=netrisk,accounting_version=accounting,sl_algo_id=sl_id,paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD,v92_profile=profile,council_origin=origin,signal_entry=float(payload.get("signal_entry",0)),exchange_order_id=str(payload.get("exchange_order_id","")),entry_fill_verified=bool(payload.get("entry_fill_verified")))
         self.simple_pending=None;self.simple_last=int(bar)-300;self.simple_event_ts=None
         self.council_entry_bar=int(bar);self.counts["entries"]+=1;self.save_state()
         return dict(payload,event="OPEN",position_id=self._position_id(),opened_at=now,actual_entry_price=actual,entry_fee_usdt=ef,fee_data_complete=fee_known,accounting_version=accounting)

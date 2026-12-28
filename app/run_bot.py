@@ -155,11 +155,18 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
     style = str(payload.get("style", "LEGACY"))
 
     if order_type.startswith("OPEN_") and payload.get("council_origin"):
-        return (f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE COUNCIL — {mode} | {symbol} {direction}\n"
-                f"Origin: {payload['council_origin']} | Vote: {payload.get('council_votes',0)}/3 | AEGIS: PASS (separate)\n"
-                f"Entry {payload['entry']:.6g} | SL {payload['sl']:.6g}\n"
-                + (f"TP {payload['tp']:.6g} (100%)\n" if style==SIMPLE_STYLE else f"TP1 {payload['tp1']:.6g} (50%) | TP2 {payload['tp2']:.6g}\n")
-                + f"Risk USDT {payload['risk_usdt']:.2f} | PAPER simulation; no exchange order.")
+        entry=payload["entry"] if paper else float(payload.get("actual_entry_price") or payload["entry"])
+        lines=[f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE COUNCIL — {mode} | {symbol} {direction}",
+               f"Origin: {payload['council_origin']} | Vote: {payload.get('council_votes',0)}/3 | AEGIS: PASS (separate)",
+               f"Entry {entry:.6g} | SL {payload['sl']:.6g}",
+               f"TP {payload['tp']:.6g} (100%)" if style==SIMPLE_STYLE else f"TP1 {payload['tp1']:.6g} (50%) | TP2 {payload['tp2']:.6g}",
+               f"Estimated SL risk USDT {payload['risk_usdt']:.2f}"]
+        if paper:lines.append("PAPER simulation; no exchange order.")
+        else:
+            lines.extend([f"Filled size {payload['size']:.8g} | Position value ${entry*payload['size']:.2f}",
+                          f"Margin {payload.get('margin_usdt') if payload.get('margin_usdt') is not None else 'N/A'} USDT | {payload.get('margin_mode') or 'UNKNOWN'} {payload.get('exchange_leverage') or 'N/A'}x",
+                          f"Entry fee {float(payload.get('entry_fee_usdt') or 0):.8f} USDT (fill history)" if payload.get("entry_fill_verified") and payload.get("fee_data_complete") else "Entry fee pending fill history verification"])
+        return "\n".join(lines)
     if order_type.startswith("OPEN_") and style==SK_STYLE:
         return "\n".join([
             f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE V9.3H-SK · {mode} — {symbol} {direction}",
@@ -291,7 +298,11 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
         pct = remaining / max(abs(mark), 1e-12) * 100.0
         return "{:,.5f} ({:.2f}%)".format(remaining, pct)
 
-    unrealized = (mark - position.entry) * position.size if long_side else (position.entry - mark) * position.size
+    snap=getattr(position,"exchange_snapshot",{}) or {}
+    if snap.get("mark") is not None:mark=snap["mark"]
+    entry=position.actual_entry_price or position.entry if snap else position.entry
+    unrealized = (mark-entry)*position.size if long_side else (entry-mark)*position.size
+    if snap.get("unrealized") is not None:unrealized=snap["unrealized"]
     total_open_pnl = float(position.realized_pnl) + unrealized
     if position.style==SIMPLE_STYLE:
         health=position_health(position,indicators)
@@ -447,7 +458,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         "Signals: CLOSED candles only · M5 entry cadence",
         "1H: WMA10/20 + RSI14/SMARSI14 (LONG: WMA10>WMA20, close>WMA10, RSI>SMARSI | SHORT: WMA10<WMA20, close<WMA10, RSI<SMARSI)",
         "M15: HH/HL · LH/LL · BOS/CHOCH",
-        f"Profile: {profile.name} · cost-aware PAPER",
+        f"Profile: {profile.name} · {'cost-aware PAPER' if paper else 'exchange verified LIVE'}",
         f"M5: sweep/MSS + zone rejection; fresh={profile.fresh_trigger} | AMD veto={profile.amd_guard}",
         f"Net RR ≥{profile.min_net_rr:g} | No-Chase {profile.chase_atr or 'not gated'} ATR",
         f"Risk: TP1 {profile.tp1_r:g}R 50% → cost-aware lock · TP2 {profile.tp2_r:g}R",
@@ -469,14 +480,20 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         current = float(prices.get(symbol, p.entry))
         actual_entry=getattr(p,"actual_entry_price",0) or p.entry
         pnl=(current-actual_entry)*p.size if p.direction=="LONG" else (actual_entry-current)*p.size
+        snap=p.exchange_snapshot if not paper else {}
+        if snap.get("mark") is not None:current=snap["mark"]
+        if snap.get("unrealized") is not None:pnl=snap["unrealized"]
         floating+=pnl
-        used_margin+=actual_entry*p.size/max(float(getattr(bot,"leverage",20)),1)
+        used_margin+=snap["margin"] if snap.get("margin") is not None else actual_entry*p.size/max(float(getattr(bot,"leverage",20)),1)
         unallocated_fees+=float(getattr(p,"entry_fee_remaining_usdt",0) or 0)
         lines += [
             f"{'🟢' if p.direction == 'LONG' else '🔴'} {symbol.split('/')[0]} {p.v92_profile or ('LEGACY ' + p.style)} {p.direction}",
-            f"Entry : {p.entry:,.4f}",
+            f"Entry : {actual_entry:,.4f}",
             f"Now   : {current:,.4f}",
             f"PnL   : ${pnl:+.2f}",
+            *(([f"Exchange: {snap.get('margin_mode') or 'N/A'} {snap.get('leverage') or 'N/A'}x | Margin {snap.get('margin') if snap.get('margin') is not None else 'N/A'} USDT",
+                f"Exchange fee: {snap.get('fees') if snap.get('fees') is not None else 'N/A'} | Funding: {snap.get('funding') if snap.get('funding') is not None else 'N/A'} USDT",
+                f"Fill history: {'VERIFIED' if p.entry_fill_verified else 'PENDING'}"] if not paper else [])),
             f"SL    : {p.sl:,.4f}{' (LOCK)' if p.be_moved else ''}",
             f"TP1   : {p.tp1:,.4f} {'✅' if p.tp1_hit else ''}",
             f"TP2   : {p.tp2:,.4f} {'✅' if p.tp2_hit else ''}",
@@ -628,7 +645,7 @@ def signal_entry_text(order_type: str, payload: dict, paper: bool) -> str:
         actual = 0.
     if paper and math.isfinite(actual) and actual > 0:
         return f"📈 SIGNAL ENTRY — PAPER FILL\n{caption}\nSimulated fill {actual:.6g} (entry reference shown above)."
-    return f"📈 SIGNAL ENTRY — {'PAPER accepted' if paper else 'accepted'}\n{caption}"
+    return f"📈 SIGNAL ENTRY — {'PAPER accepted' if paper else 'LIVE FILL'}\n{caption}"
 
 
 def chart(candles, payload: dict, path: str) -> bool:
@@ -676,18 +693,19 @@ def chart(candles, payload: dict, path: str) -> bool:
         value = float(payload.get(key, 0) or 0)
         if value:
             axis.axhline(value, linestyle="--", linewidth=1.0, label=f"{label} {value:,.4f}")
+    fill_label="LIVE FILL" if str(payload.get("accounting_version","")).startswith("live") else "PAPER FILL"
     reference = float(payload.get("entry", 0))
     actual = float(payload.get("actual_entry_price", 0) or 0)
     has_fill = bool(math.isfinite(actual) and actual > 0)
     entry = actual if has_fill else reference
     if has_fill and actual != reference:
         axis.axhline(actual, color="#f0b90b", linestyle="-", linewidth=1.2,
-                     label=f"PAPER FILL {actual:,.4f}")
+                     label=f"{fill_label} {actual:,.4f}")
     if entry > 0:
         axis.scatter(
             len(rows) - 1, entry,
             marker="^" if payload.get("direction") == "LONG" else "v",
-            s=120, zorder=6, label="PAPER FILL" if has_fill else "ENTRY REF",
+            s=120, zorder=6, label=fill_label if has_fill else "ENTRY REF",
         )
     axis.legend(loc="best", fontsize=7)
     axis.grid(alpha=0.2)
@@ -696,9 +714,9 @@ def chart(candles, payload: dict, path: str) -> bool:
         f"{payload.get('signal_label') or (str(payload.get('symbol'))+' '+str(payload.get('direction'))+' | Adaptive SMC V9.2')} | "
         f"1H {payload.get('tss_bias')} · M15 {payload.get('structure')}+AMD · M5 {payload.get('amd_phase')}"
     )
-    if payload.get("style")==SK_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | V9.3H-SK H1 PAPER")
-    if payload.get("style")==SIMPLE_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Adaptive V9.3H-SK BTC Simple PAPER")
-    axis.set_title("SIGNAL ENTRY | "+("PAPER FILL | " if has_fill else "")+axis.get_title())
+    if payload.get("style")==SK_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | V9.3H-SK H1 {fill_label}")
+    if payload.get("style")==SIMPLE_STYLE:axis.set_title(f"{payload.get('symbol')} {payload.get('direction')} | Adaptive V9.3H-SK BTC Simple {fill_label}")
+    axis.set_title("SIGNAL ENTRY | "+(fill_label+" | " if has_fill else "")+axis.get_title())
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -1169,7 +1187,7 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "",
         "4️⃣ PORTFOLIO · PAPER only",
         f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
-        f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped.",
+        (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · fixed margin ${margin:.2f} · target notional ${margin*leverage:.2f} per symbol · reject estimated SL loss > ${float(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}."),
         "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m.",
         "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
         "",
@@ -1914,9 +1932,47 @@ async def main() -> None:
                     raise RuntimeError("exchange TP2 differs from trusted state or is missing")
                 if abs(float(attached["sl"]) - bot.position.sl) > max(1e-9, abs(bot.position.sl) * 1e-6):
                     raise RuntimeError("exchange SL differs from trusted state")
-                if bot.position.sl_algo_id != str(attached["algo_id"]):
-                    bot.position.sl_algo_id = str(attached["algo_id"])
-                    bot.save_state()
+                p=bot.position
+                actual_entry=float(pos.get("entryPrice") or 0)
+                if actual_entry<=0 or not math.isclose(actual_entry,p.actual_entry_price or p.entry,rel_tol=1e-5):
+                    raise RuntimeError("Exchange average entry differs from trusted fill")
+                changed=p.entry!=actual_entry
+                if changed:
+                    p.signal_entry=p.signal_entry or p.entry
+                    p.entry=p.actual_entry_price=actual_entry
+                    p.initial_risk_usdt=abs(actual_entry-p.initial_sl)*p.initial_size+p.entry_fee_usdt+p.initial_sl*p.initial_size*p.paper_fee_rate
+                info=pos.get("info") or {}
+                def actual_num(key):
+                    val=info.get(key)
+                    if val in (None,""):return None
+                    out=float(val)
+                    return out if math.isfinite(out) else None
+                snapshot={"margin_mode":info.get("marginMode"),"leverage":actual_num("leverage"),"margin":actual_num("marginSize"),"mark":actual_num("markPrice"),
+                          "unrealized":actual_num("unrealizedPL"),"funding":actual_num("totalFee"),"fees":actual_num("deductedFee"),"gross_realized":actual_num("achievedProfits"),"observed_at":time.time()}
+                p.exchange_snapshot=snapshot
+                if not p.entry_fill_verified:
+                    try:
+                        fill=await asyncio.to_thread(live.match_open_fills,symbol,p.direction,p.opened_at,p.initial_size,actual_entry,p.exchange_order_id)
+                        if fill:
+                            p.exchange_order_id=fill["order_id"];p.entry_fill_verified=True
+                            if p.size==p.initial_size:
+                                p.entry_fee_usdt=p.entry_fee_remaining_usdt=p.fees_paid_usdt=float(fill["fee"])
+                                p.fee_data_complete=True
+                            changed=True
+                    except Exception as exc:
+                        logger.warning("[%s] open fill history pending: %s",symbol,type(exc).__name__)
+                p.sl_algo_id=str(attached["algo_id"])
+                bot.save_state()
+                for row in trades:
+                    if row.get("event")=="OPEN" and row.get("position_id")==bot._position_id(p):
+                        correction=dict(signal_entry=p.signal_entry or row.get("signal_entry"),entry=p.entry,actual_entry_price=p.actual_entry_price,entry_fee_usdt=p.entry_fee_usdt,entry_fill_verified=p.entry_fill_verified,fee_data_complete=p.fee_data_complete,exchange_order_id=p.exchange_order_id,initial_risk_usdt=p.initial_risk_usdt)
+                        if any(row.get(k)!=v for k,v in correction.items()):
+                            row.update(correction);save_json(ledger_path,trades)
+                        break
+                if changed:
+                    logger.info("[LIVE FILL RECONCILED] %s actual entry=%.8f | fee=%s | fill history verified=%s",symbol,p.entry,p.entry_fee_usdt if p.fee_data_complete else "PENDING",p.entry_fill_verified)
+                if snapshot["margin_mode"]!="crossed" or snapshot["leverage"]!=20:
+                    logger.warning("[LIVE LEGACY POSITION] %s margin=%s leverage=%s; unchanged until flat",symbol,snapshot["margin_mode"],snapshot["leverage"])
             except Exception as error:
                 logger.error("[%s] recovery safety block: %s", symbol, error)
                 blocked_external.add(symbol)
@@ -1960,7 +2016,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created and paper:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\nMargin caps Simple/V8.4 ${margin:.2f}; SK/strict SMC ${margin*.5:.2f} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | fixed margin ${}'.format(margin)+' | SL risk cap ${}'.format(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -2388,7 +2444,7 @@ async def main() -> None:
                                 council_health[symbol]=dict(position_id=bot._position_id(),mode=mode_text,action="ENTRY_APPROVED",support=vote.support,oppose=vote.opposing,independent=vote.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=vote.reason)
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
                             if not quote_fresh:why="STALE_QUOTE"
-                            elif plan and vote.action=="PASS" and not event and why=="PASS":why="LOCAL_RISK_OR_REARM"
+                            elif plan and vote.action=="PASS" and not event and why=="PASS":why=bot.last_signal if bot.last_signal in {"FIXED_SIZE_RISK_CAP","INSUFFICIENT_MARGIN","INVALID_LIVE_SIZE"} else "LOCAL_RISK_OR_REARM"
                             emergency_alert(symbol,emergency,ops,checks,vote,bot.position,all5,shock,live_price,why)
                             logger.info("[COUNCIL %s | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | Emergency=%s | guard=%s | %s",mode_text,symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),emergency.mode,why,"OPEN" if event else "NO ENTRY")
                             if telegram_enabled and any(o.candidate for o in ops) and not event:

@@ -5,6 +5,7 @@ isolated-margin, USDT-settled. Demo API keys require BITGET_DEMO=true.
 """
 from __future__ import annotations
 
+from decimal import Decimal
 import asyncio
 import logging
 import math
@@ -15,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import ccxt
 import ccxt.async_support as ccxt_async
 
+from ..live_execution_rules import OrderNotSent
 from .base import OHLCV, Balance, BaseConnector, OrderResult
 
 log = logging.getLogger("bitget_adapter")
@@ -115,55 +117,45 @@ class BitgetAdapter(BaseConnector):
                 or os.getenv("BITGET_LIVE_ARMED", "false").strip().lower() not in truthy):
             raise RuntimeError("Bitget write blocked: PAPER/read-only/unarmed")
 
+    def _account_settings(self,symbol):
+        response=self._call(self._ex.privateMixGetV2MixAccountAccount,{
+            "symbol":self._market_id(symbol),"productType":PRODUCT_TYPE,"marginCoin":MARGIN_COIN})
+        if str(response.get("code"))!="00000" or not isinstance(response.get("data"),dict):
+            raise RuntimeError("Bitget account settings unavailable")
+        return response["data"]
+
     def _ensure_ready(self, symbol: str) -> None:
         self._assert_write_allowed()
-        if symbol in self._ready:
-            return
-        self._market(symbol)
         try:
-            self._call(self._ex.set_position_mode, True, symbol,
-                       {"productType": PRODUCT_TYPE})
+            params={"symbol":self._market_id(symbol),"productType":PRODUCT_TYPE,"marginCoin":MARGIN_COIN}
+            current=self._account_settings(symbol)
+            if current.get("posMode")!="hedge_mode":
+                raise RuntimeError("Bitget Hedge Mode required; not changing account-wide mode")
+            if current.get("marginMode")!="crossed":
+                r=self._ex.privateMixPostV2MixAccountSetMarginMode({**params,"marginMode":"crossed"})
+                if str(r.get("code"))!="00000":raise RuntimeError("Cross margin change rejected")
+            current=self._account_settings(symbol)
+            if current.get("marginMode")!="crossed" or current.get("posMode")!="hedge_mode":
+                raise RuntimeError("Cross/Hedge readback mismatch")
+            if float(current.get("crossedMarginLeverage") or 0)!=self.leverage:
+                r=self._ex.privateMixPostV2MixAccountSetLeverage({**params,"leverage":str(self.leverage)})
+                if str(r.get("code"))!="00000":raise RuntimeError("Leverage change rejected")
+            current=self._account_settings(symbol)
+            if current.get("marginMode")!="crossed" or current.get("posMode")!="hedge_mode" or float(current.get("crossedMarginLeverage") or 0)!=self.leverage:
+                raise RuntimeError("Bitget Cross/leverage not independently confirmed")
+            log.info("[Bitget] VERIFIED settings %s hedge / crossed / %sx",symbol,self.leverage)
         except Exception as exc:
-            # Bitget rejects mode changes while positions/orders are open.
-            # Verify the existing account mode before allowing any order.
-            try:
-                current_mode = self._call(self._ex.fetch_position_mode, symbol)
-                if not bool((current_mode or {}).get("hedged")):
-                    raise RuntimeError("account is not in hedge mode")
-                log.info("[Bitget] existing hedge mode confirmed for %s", symbol)
-            except Exception as verify_exc:
-                raise RuntimeError(
-                    f"Bitget hedge mode could not be confirmed for {symbol}; "
-                    "no order will be sent. Set Hedge Mode in Bitget and retry."
-                ) from verify_exc
-        try:
-            self._call(self._ex.set_margin_mode, self.margin_mode, symbol,
-                       {"productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN})
-        except Exception as exc:
-            try:
-                current = self._call(self._ex.fetch_margin_mode, symbol)
-                current_mode = str((current or {}).get("marginMode") or
-                                   ((current or {}).get("info") or {}).get("marginMode") or "").lower()
-                aliases = {"cross": "crossed", "crossed": "crossed", "isolated": "isolated"}
-                if aliases.get(current_mode) != self.margin_mode:
-                    raise RuntimeError("reported margin mode is " + (current_mode or "unknown"))
-                log.info("[Bitget] existing %s margin confirmed for %s", self.margin_mode, symbol)
-            except Exception as verify_exc:
-                raise RuntimeError(
-                    f"Bitget margin mode could not be confirmed as {self.margin_mode} for {symbol}; no order will be sent."
-                ) from verify_exc
-        if self.margin_mode == "crossed":
-            self._call(self._ex.set_leverage, self.leverage, symbol, {
-                "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
-            })
-        else:
-            for hold_side in ("long", "short"):
-                self._call(self._ex.set_leverage, self.leverage, symbol, {
-                    "productType": PRODUCT_TYPE, "marginCoin": MARGIN_COIN,
-                    "holdSide": hold_side,
-                })
-        self._ready.add(symbol)
-        log.info("[Bitget] %s ready: hedge / %s / %dx", symbol, self.margin_mode, self.leverage)
+            raise OrderNotSent(f"Bitget settings not verified; no order sent: {symbol}: {type(exc).__name__}") from exc
+
+    def _place_raw(self,symbol,side,amount,params):
+        # Classic V2 explicitly expects base-coin quantity and the literal crossed/isolated.
+        size=format(Decimal(str(amount))*Decimal(str(self._contract_size(symbol))),"f")
+        response=self._ex.privateMixPostV2MixOrderPlaceOrder({
+            **params,"symbol":self._market_id(symbol),"side":side,"size":size,"orderType":"market"})
+        data=response.get("data") or {}
+        if str(response.get("code"))!="00000" or not data.get("orderId"):
+            raise RuntimeError("Unconfirmed Bitget order submission")
+        return {"id":str(data["orderId"]),"info":data}
 
     def _extract_fee(self, order: dict) -> dict:
         info = order.get("info") or {}
@@ -182,26 +174,56 @@ class BitgetAdapter(BaseConnector):
                 "fee": fee, "fee_ccy": currency,
                 "realized_pnl": float(pnl) if pnl not in (None, "") else None}
 
-    def _fetch_fill_fees(self, symbol: str, order_id: str, since_ms: int = 0) -> dict:
+    def _fill_rows(self,symbol,params):
+        r=self._call(self._ex.privateMixGetV2MixOrderFills,{"symbol":self._market_id(symbol),"productType":PRODUCT_TYPE,"limit":"100",**params})
+        if str(r.get("code"))!="00000":raise RuntimeError("Fill history unavailable")
+        rows=(r.get("data") or {}).get("fillList")
+        if not isinstance(rows,list) or len(rows)>=100:raise RuntimeError("Fill history incomplete")
+        return rows
+
+    def _summarize_fills(self,symbol,rows):
+        if not rows:return {}
+        ids=[str(t.get("tradeId") or "") for t in rows]
+        if any(not x for x in ids) or len(set(ids))!=len(ids):return {}
+        sizes=[float(t["baseVolume"]) for t in rows];prices=[float(t["price"]) for t in rows]
+        if not all(math.isfinite(x) and x>0 for x in sizes+prices):return {}
+        qty=sum(sizes)
+        fees=[f for t in rows for f in (t.get("feeDetail") or [])]
+        known=all(t.get("feeDetail") for t in rows) and all(f.get("feeCoin")=="USDT" and f.get("totalFee") not in (None,"") for f in fees)
+        pnl=[float(t["profit"]) for t in rows if t.get("profit") not in (None,"")]
+        total_fee=-sum(float(f["totalFee"]) for f in fees) if known else None
+        if total_fee is not None and (not math.isfinite(total_fee) or total_fee<0):known=False
+        return {"fill_sz":qty/self._contract_size(symbol),"base_qty":qty,"avg_px":sum(x*y for x,y in zip(sizes,prices))/qty,
+                "fee":total_fee if known else None,"fee_ccy":"USDT" if known else "",
+                "realized_pnl":sum(pnl) if len(pnl)==len(rows) and all(math.isfinite(x) for x in pnl) else None}
+
+    def _fetch_fill_fees(self,symbol,order_id,since_ms=0):
         try:
-            trades = self._call(self._ex.fetch_my_trades, symbol,
-                                max(0, since_ms - 5000) if since_ms else None,
-                                100, {"orderId": str(order_id)})
-            matched = [t for t in (trades or [])
-                       if str(t.get("order") or (t.get("info") or {}).get("orderId") or "") == str(order_id)]
-            if not matched:
-                return {}
-            currencies = {str((t.get("fee") or {}).get("currency") or "").upper()
-                          for t in matched if (t.get("fee") or {}).get("currency")}
-            fee_known = bool(currencies) and len(currencies) == 1 and all((t.get("fee") or {}).get("cost") is not None and (t.get("fee") or {}).get("currency") for t in matched)
-            return {
-                "fee": sum(abs(float((t.get("fee") or {}).get("cost") or 0)) for t in matched),
-                "fee_ccy": next(iter(currencies)) if fee_known else "",
-                "realized_pnl": None,
-            }
+            rows=self._fill_rows(symbol,{"orderId":str(order_id)})
+            if any(str(t.get("orderId"))!=str(order_id) for t in rows):return {}
+            return self._summarize_fills(symbol,rows)
         except Exception as exc:
-            log.warning("[Bitget] fill fee lookup failed %s: %s", order_id, exc)
+            log.warning("[Bitget] fill history lookup failed %s: %s",order_id,type(exc).__name__)
             return {}
+
+    def match_open_fills(self,symbol,direction,opened_at,qty,entry,order_id=""):
+        if order_id:
+            rows=self._fill_rows(symbol,{"orderId":str(order_id)})
+            if any(str(t.get("orderId"))!=str(order_id) for t in rows):return None
+        else:
+            at=int(opened_at*1000)
+            rows=self._fill_rows(symbol,{"startTime":str(at-120000),"endTime":str(min(int(time.time()*1000),at+120000))})
+        groups={}
+        side="buy" if direction=="LONG" else "sell"
+        for t in rows:
+            if t.get("tradeSide")=="open" and t.get("side")==side and t.get("orderId"):
+                groups.setdefault(str(t["orderId"]),[]).append(t)
+        matches=[]
+        for oid,rr in groups.items():
+            d=self._summarize_fills(symbol,rr)
+            if d and d.get("fee_ccy")=="USDT" and math.isclose(d["base_qty"],qty,rel_tol=1e-6) and math.isclose(d["avg_px"],entry,rel_tol=1e-5):
+                matches.append(dict(d,order_id=oid))
+        return matches[0] if len(matches)==1 else None
 
     def _await_fill_sync(self, symbol: str, order_id: str):
         if not order_id:
@@ -214,10 +236,14 @@ class BitgetAdapter(BaseConnector):
                 status = str(order.get("status") or "")
                 if filled > 0 and status in {"closed", "canceled", "expired"}:
                     fields = self._extract_fee(order)
-                    if not fields.get("fee_ccy") or fields.get("fee") is None:
-                        fallback = self._fetch_fill_fees(symbol, order_id, int(order.get("timestamp") or 0))
-                        if fallback.get("fee_ccy"):
-                            fields.update(fallback)
+                    fallback = self._fetch_fill_fees(symbol, order_id, int(order.get("timestamp") or 0))
+                    if fallback and math.isclose(float(fallback.get("fill_sz",0)),filled,rel_tol=1e-6,abs_tol=1e-10):
+                        fields.update(fallback)
+                        fields["fill_history_verified"]=True
+                    else:
+                        # Order detail still confirms average fill, but fees remain unverified.
+                        fields["fee_ccy"]=""
+                        fields["fill_history_verified"]=False
                     return filled, fields.get("avg_px", 0.0), fields
                 if status in {"canceled", "rejected", "expired"}:
                     return 0.0, 0.0, {}
@@ -295,9 +321,9 @@ class BitgetAdapter(BaseConnector):
         minimum=float(((market.get("limits") or {}).get("amount") or {}).get("min") or 0)
         minimum_cost=float(((market.get("limits") or {}).get("cost") or {}).get("min") or 0)
         if amount <= 0 or amount > requested + 1e-12 or amount < minimum or amount*contract_size*float(trade_info["entry"]) < minimum_cost:
-            raise ValueError(f"Bitget order size below minimum or exceeds approved risk for {symbol}")
+            raise OrderNotSent(f"Bitget order size below minimum or exceeds approved risk for {symbol}")
         params = {
-            "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
+            "productType": PRODUCT_TYPE, "marginMode": "crossed",
             "marginCoin": MARGIN_COIN, "tradeSide": "open",
             "clientOid": "adaptive-" + str(int(time.time() * 1000)),
         }
@@ -307,7 +333,7 @@ class BitgetAdapter(BaseConnector):
             params["presetStopLossPrice"] = self._ex.price_to_precision(symbol, sl)
         if tp2 is not None:
             params["presetStopSurplusPrice"] = self._ex.price_to_precision(symbol, tp2)
-        raw = self._ex.create_order(symbol, "market", side, amount, None, params)
+        raw = self._place_raw(symbol,side,amount,params)
         order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
         filled, fill_price, fields = self._await_fill_sync(symbol, order_id)
         if filled <= 0:
@@ -343,12 +369,20 @@ class BitgetAdapter(BaseConnector):
                 raise RuntimeError(
                     f"Bitget entry for {symbol} was emergency-closed because exchange SL could not be confirmed."
                 )
+        actual=self.fetch_open_position(symbol, direction)
+        info=(actual or {}).get("info") or {}
+        actual_mode=str(info.get("marginMode") or "").lower()
+        actual_leverage=float(info.get("leverage") or 0)
+        if actual_mode!="crossed" or actual_leverage!=self.leverage:
+            log.critical("[Bitget] ACTUAL MODE MISMATCH %s margin=%s leverage=%s; protection retained",symbol,actual_mode,actual_leverage)
+        else:
+            log.info("[Bitget] VERIFIED actual position %s crossed / %sx",symbol,actual_leverage)
         return {
-            **raw, "_filled": filled, "_filled_coins": filled_coins,
+            **raw, "_margin_mode":actual_mode,"_leverage":actual_leverage,"_fill_history_verified":bool(fields.get("fill_history_verified")), "_filled": filled, "_filled_coins": filled_coins,
             "_fill_price": fill_price, "_entry_avg_px": fill_price,
             "_entry_fee": fee, "_entry_fee_ccy": fee_ccy,
             "_entry_order_value": filled_coins * fill_price,
-            "_entry_margin": filled_coins * fill_price / max(self.leverage, 1),
+            "_entry_margin": float(info["marginSize"]) if info.get("marginSize") not in (None,"") else None,
             "_sl_algo_id": sl_algo_id, "_confirmed_sl": float(attached["sl"]) if sl_algo_id else 0,
             "_confirmed_tp": float(attached["tp"]) if sl_algo_id else 0,
         }
@@ -360,7 +394,6 @@ class BitgetAdapter(BaseConnector):
         hold_side = direction.lower()
         # Bitget hedge-mode close uses the SAME side as the position's opening side.
         side = "buy" if direction == "LONG" else "sell"
-        self._ensure_ready(symbol)
         contract_size = self._contract_size(symbol)
         requested_contracts = float(trade_info["size"]) / contract_size
         live = self.fetch_open_position(symbol, direction)
@@ -368,6 +401,11 @@ class BitgetAdapter(BaseConnector):
             if order_type == "CLOSE_FULL":
                 return {"id": "", "_filled": 0.0, "_fill_price": 0.0, "_already_flat": True}
             raise RuntimeError(f"Bitget partial close blocked: no {direction} position found for {symbol}")
+        info=live.get("info") or {}
+        actual_mode=str(info.get("marginMode") or live.get("marginMode") or "").lower()
+        if actual_mode=="cross":actual_mode="crossed"
+        if actual_mode not in {"crossed","isolated"} or info.get("posMode")!="hedge_mode":
+            raise RuntimeError("Cannot confirm actual position mode for close")
         live_contracts = abs(float(live.get("contracts") or 0))
         contracts = live_contracts if order_type == "CLOSE_FULL" else min(live_contracts, requested_contracts)
         amount = float(self._ex.amount_to_precision(symbol, contracts))
@@ -376,11 +414,11 @@ class BitgetAdapter(BaseConnector):
         if amount <= 0 or amount > live_contracts + 1e-12:
             raise ValueError(f"Bitget close amount invalid for {symbol}: requested={amount}, open={live_contracts}")
         params = {
-            "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
+            "productType": PRODUCT_TYPE, "marginMode": actual_mode,
             "marginCoin": MARGIN_COIN, "tradeSide": "close",
             "clientOid": "adaptive-close-" + str(int(time.time() * 1000)),
         }
-        raw = self._ex.create_order(symbol, "market", side, amount, None, params)
+        raw = self._place_raw(symbol,side,amount,params)
         order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
         filled, fill_price, fields = self._await_fill_sync(symbol, order_id)
         if filled <= 0:
