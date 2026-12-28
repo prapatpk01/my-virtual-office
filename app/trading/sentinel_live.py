@@ -4,6 +4,12 @@ import fcntl
 import json
 import logging
 import math
+import re
+
+def error_code(exc):
+    match = re.search(r"""["']code["']\s*:\s*["']?(\d{5})(?!\d)""", str(exc))
+    return match.group(1) if match else "unknown"
+
 import os
 import time
 from decimal import Decimal
@@ -83,7 +89,11 @@ class Live:
         if symbol:
             params["symbol"] = self.conn._raw_symbol(symbol)
         params["productType"] = PRODUCT
-        result = await self.conn._private("v2/mix/"+endpoint, "POST" if write else "GET", params)
+        try:
+            result = await self.conn._private("v2/mix/"+endpoint, "POST" if write else "GET", params)
+        except Exception as exc:
+            log.error("BITGET endpoint=%s symbol=%s type=%s code=%s",endpoint,symbol,type(exc).__name__,error_code(exc))
+            raise
         if str(result.get("code")) != "00000" or result.get("data") is None:
             raise RuntimeError("unconfirmed response")
         return result["data"]
@@ -376,7 +386,10 @@ async def run(config, strategies, telegram, session):
         if telegram:
             await telegram._send("Sentinel LIVE | "+message,parse_mode="")
     try:
+        conn._exchange.has["fetchCurrencies"] = False
+        conn._exchange.options["adjustForTimeDifference"] = True
         await conn._exchange.load_markets()
+        log.info("PREFLIGHT markets loaded")
         live = Live(config,conn,strategies,notify,"/data/sentinel_live_v53.json")
         inventory = await live.positions()
         if preflight:
@@ -427,7 +440,7 @@ async def run(config, strategies, telegram, session):
                 log.error("LIVE cycle blocked %s",type(exc).__name__)
             await asyncio.sleep(15)
     except Exception as exc:
-        log.error("Sentinel startup failed %s",type(exc).__name__)
+        log.error("Sentinel startup failed %s code=%s",type(exc).__name__,error_code(exc))
         raise RuntimeError("LIVE startup failed") from None
     finally:
         await conn.close()
