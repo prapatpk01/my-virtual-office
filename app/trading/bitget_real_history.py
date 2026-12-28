@@ -103,7 +103,7 @@ async def _section(exchange,name,start,end):
         cursors.add(nxt);cursor=nxt
     return {"status":"incomplete","rows":rows}
 
-async def read(kind,env=None,*,factory=None,now_ms=None,deadline=18,target="real"):
+async def read(kind,env=None,*,factory=None,now_ms=None,deadline=18,target="real",allow_live_read=False):
     """REAL reports explicitly target REAL GETs, independent of the bot demo execution flag.
     Demo reads require an explicit target="demo" and a configured demo flag. No fallback."""
     env=os.environ if env is None else env
@@ -115,8 +115,10 @@ async def read(kind,env=None,*,factory=None,now_ms=None,deadline=18,target="real
     armed=env.get("BITGET_LIVE_ARMED","false").strip().lower()
     def blocked(reason):
         result["error"]=reason;return result
-    if paper not in TRUE or armed not in FALSE:return blocked("PAPER/unarmed required")
-    if env.get("TRADING_MODE","").strip().lower()=="live":return blocked("PAPER mode required")
+    live_read=allow_live_read and paper in FALSE and env.get("TRADING_MODE","").strip().lower()=="live" and target=="real" and demo in FALSE
+    if not live_read:
+        if paper not in TRUE or armed not in FALSE:return blocked("PAPER/unarmed required")
+        if env.get("TRADING_MODE","").strip().lower()=="live":return blocked("PAPER mode required")
     if env.get("BITGET_PRODUCT_TYPE",PRODUCT).strip().upper()!=PRODUCT:return blocked("Classic USDT-FUTURES only")
     if demo not in TRUE|FALSE:return blocked("invalid demo flag")
     if target not in {"real","demo"} or (target=="demo" and demo not in TRUE):return blocked("invalid explicit report target")
@@ -167,7 +169,7 @@ def audit_line(r):
         accounts,state=rows_summary(r,"account")
         available=num(accounts[0].get("available")) if state=="ok" and len(accounts)==1 else None
         context=" | funded="+(str(available>0) if available is not None else "UNKNOWN")+" flat_verified="+str(flat_verified(r))
-    return f"[BITGET REAL REPORT] {r['mode']} {r['kind']} | "+" ".join(info)+context+" | GET only; PAPER unchanged"
+    return f"[BITGET REAL REPORT] {r['mode']} {r['kind']} | "+" ".join(info)+context+" | GET only; no execution state changed"
 
 def render(r,bot):
     titles={"check":"ACCOUNT / OPEN ORDERS","history":"CLOSED POSITION HISTORY","fills":"EXECUTION FILLS","orders":"ORDER HISTORY"}

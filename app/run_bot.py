@@ -1335,6 +1335,7 @@ async def main() -> None:
         live_lock=open(os.path.join(live_root,"instance.lock"),"a")
         fcntl.flock(live_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         active,paper_account,trades,stats_meta,epoch_meta,epoch_created=prepare_live_epoch(live_root,equity)
+        logger.info("[LIVE STATE] persistent namespace=%s volume_mounted=%s",active,os.path.ismount("/data"))
     state_dir = str(active)
     ledger_path = os.path.join(state_dir, LEDGER_NAME)
     stats_meta_path = os.path.join(state_dir, STATS_NAME)
@@ -1716,7 +1717,7 @@ async def main() -> None:
                         queue.put_nowait({"kind":"text","text":"Bitget report unavailable: configured exchange is not Bitget."})
                         continue
                     command_kind={"/livecheck":"check","/livehistory":"history","/bitgetledger":"history","/livefills":"fills","/liveorders":"orders"}[command]
-                    report=await real_history.read(command_kind)
+                    report=await real_history.read(command_kind,allow_live_read=not paper)
                     logger.info("%s",real_history.audit_line(report))
                     for chunk in real_history.chunks(real_history.render(report,"Adaptive")):
                         queue.put_nowait({"kind":"text","text":chunk})
@@ -1947,7 +1948,7 @@ async def main() -> None:
         # Bounded once; no user data values in logs, does not delay scanning.
         for kind in ("check","history","fills","orders"):
             try:
-                report=await real_history.read(kind)
+                report=await real_history.read(kind,allow_live_read=not paper)
                 logger.info("%s",real_history.audit_line(report))
             except asyncio.CancelledError:
                 raise
