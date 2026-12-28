@@ -70,6 +70,7 @@ def _build_config() -> dict:
     logger.info("[%s | ENGINE] H1 Donchian 24 breakout + 4H EMA20 context | ADX14>=20 OR RVOL>=1.15 (H1) | 90s entry window", banner)
     logger.info("[%s | ENGINE] M15 EMA10/50/200 + Fibonacci 0.618–0.786 + H1 EMA20/50 | Cost<=0.20R | Opposing candidates VETO",banner)
     logger.info("[%s | ENGINE] SMC HUNTER V1.2 ALL SYMBOLS | M5 Sweep/MSS/Fib 0.382–0.786 + rejection | H1/M15 Dow | H4/H1 zones | SL 3–5ATR | cost<=0.25R | fixed TP1.35R | risk<=0.25%% | PAPER",banner)
+    logger.info("[%s | ENGINE] HYBRID REGIME V1.1 | H1 ADX/EMA50/200, M15 Trend pullback or Range sweep | single TP 1.50R | BTC/SOL/XAU/CL cost .20/.25/.35/.35R | PAPER main portfolio",banner)
     logger.info("[%s | RISK] Native runner TP1=1.50R/50%% | Chandelier22/3 (no hard TP2) | BE+0.15R | NetRR>=1.15 | Risk<=0.5%% | Margin<=20 | Max positions=%d | Leverage<=%dx",
                 banner, config["max_positions"], config["leverage"])
     logger.info("[%s | TIME RULE] Exit after 48h if current R < 0.5 before TP1 | Post-close symbol cooldown %dm",
@@ -93,7 +94,7 @@ def _make_telegram(config):
     notifier = _BASE_MAKE_TELEGRAM(config)
     if notifier is not None:
         from trading.sentinel_logic import render_logic
-        report = render_logic(config) + "\n\n🧪 HYBRID REGIME V1.1 (SHADOW PAPER)\nH1 ADX / EMA50–200 + M15 Fib pullback or range sweep. Single TP 1.50R; fixed modeled risk $1.50; cost caps BTC .20R, SOL .25R, XAU/CL .35R. Separate simulated journal; no account positions or orders."
+        report = render_logic(config)
         notifier.get_logic_fn = lambda: report
     return notifier
 
@@ -542,6 +543,10 @@ def _sentinel_build_order_caption(self, *args, **kwargs):
     if "SentinelV9" in str(strategy or "") or "SentinelV9" in text:
         ctx = _V9_ENTRY_CONTEXT.get(f"{symbol}||{strategy}") or {}
         module = ctx.get("setup_engine") or kwargs.get("selected_strategy")
+        if module==v51cfg.HYBRID_MODULE:
+            text=text.replace("🎯 TP2 :", "🎯 TP :").replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)","🏁 Hybrid Regime V1.1: fixed TP 1.50R / 100%; hard SL, 24h time exit")
+            if ctx:text+="\n"+"\n".join(_context_lines(ctx))
+            return _humanize_strategy_text(text).replace("SentinelStructure(","SentinelV5.3(")
         if module==v51cfg.HUNTER_MODULE:
             text=text.replace("🎯 TP2 :", "🎯 TP :").replace("🏁 Exit : trend flip (EMA cross-back / close past EMA)","🏁 V5.3 SMC Hunter Exit: fixed TP 1.35R / 100%; hard SL, no partial or runner")
             if ctx:text+="\n"+"\n".join(_context_lines(ctx))
@@ -785,7 +790,7 @@ signal_state_module.SignalState.summary = _sentinel_summary
 signal_state_module.classify_exit_reason = _sentinel_classify_exit_reason
 
 logger.info(
-    "[SENTINEL V%s | BOOT] Tri Donchian + EMA/Fib + SMC Hunter | PAPER only | existing positions preserved",
+    "[SENTINEL V%s | BOOT] Quad Donchian + EMA/Fib + SMC Hunter + Hybrid Regime V1.1 | PAPER only | existing positions preserved",
     SentinelV53PaperStrategy.VERSION.removeprefix("MOMENTUM"),
 )
 
