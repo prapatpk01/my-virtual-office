@@ -6,14 +6,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import uuid
 from decimal import Decimal
 import pandas as pd
 import primary_runtime as pr
 import live_risk as lr
 from live_entry_fills import entry_display
 import xau_paper_engine as xp
-from bitget_live import pilot_can_open, positive, PRODUCT, xau_pilot_enabled
+from bitget_live import new_client_oid, pilot_can_open, positive, PRODUCT, xau_pilot_enabled
 
 LOG=logging.getLogger('ema_xau_live')
 SYMBOL='XAU/USDT:USDT'
@@ -114,7 +113,7 @@ async def scan(r,s,snap):
     planned_risk=lr.estimate(qty,live_entry,p['sl'],side,q2[1],q2[2])
     LOG.info('[LIVE XAU RISK] planned=%s target=%s cap=%s qty=%s',planned_risk,lr.TARGET,cap,qty)
     r.scan_stage='XAU_ENTRY_ORDER'
-    filled,fill,oid=await r.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(p['sl']))
+    filled,fill,oid=await r.t.order(market,side,'open',qty,new_client_oid(),str(p['sl']))
     r.scan_stage='XAU_FILL_PROTECTION'
     risk=Decimal(p['side'])*(fill-Decimal(str(p['sl'])))
     reason,actual=xp.executable(p,float(fill),q2[1],q2[2],FEE)
@@ -157,7 +156,7 @@ async def manage(r,s,p,snap):
     fresh=await r.t.snapshot();r.reconcile(fresh)
     if s not in r.data['positions']:return
     qty=positive(p['qty'])
-    actual,fill,oid=await r.t.order(p['market'],p['side'],'close',qty,'ema-'+uuid.uuid4().hex)
+    actual,fill,oid=await r.t.order(p['market'],p['side'],'close',qty,new_client_oid())
     if actual!=qty:raise ValueError('XAU close fill mismatch')
     after=await r.t.snapshot()
     if r.positions(after).get((p['market'],p['side'])) is not None:raise ValueError('XAU close not flat')

@@ -9,12 +9,11 @@ import logging
 import os
 import re
 import time
-import uuid
 from pathlib import Path
 import pandas as pd
 from decimal import Decimal
 
-from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, pilot_slots, armed, positive, PRODUCT
+from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, pilot_slots, armed, positive, PRODUCT, new_client_oid, exchange_error_code
 from live_readiness import audit, log_report, configured_symbols, audit_xau
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
@@ -22,6 +21,7 @@ from live_telegram import LiveTelegram
 import live_xau
 import live_risk as lr
 from live_entry_fills import entry_display
+from live_rejected_entry import reconcile_rejected
 from bitget_real_history import parse_response
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
@@ -31,11 +31,6 @@ from fx_session import fx_entry_session
 LOG = logging.getLogger('ema_bitget_live')
 FEE = .0006
 
-
-def exchange_error_code(exc):
-    # Extract only the numeric API code, never raw request/response strings.
-    match=re.search(r'["\']code["\']\s*:\s*["\']?(\d{5})(?!\d)',str(exc))
-    return match.group(1) if match else 'N/A'
 
 def invalid_precision(exc):
     return any(c.__name__=='InvalidOrder' for c in type(exc).__mro__)
@@ -229,7 +224,7 @@ class Runner:
         planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
         LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
         self.scan_stage='ENTRY_ORDER'
-        filled,fill,oid=await self.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(sl))
+        filled,fill,oid=await self.t.order(market,side,'open',qty,new_client_oid(),str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
         actual_risk=(fill-sl) if side=='long' else (sl-fill)
         geometry_ok=actual_risk>0 and (atr is None or risk_ok(float(fill),float(sl),atr,side))
@@ -334,7 +329,7 @@ class Runner:
             raise RuntimeError('foreign exposure or orders during emergency') from exc
         if s not in self.data['positions']:return
         actual,fill,oid=await self.t.order(p['market'],p['side'],'close',
-                    positive(p['qty']),'ema-'+uuid.uuid4().hex)
+                    positive(p['qty']),new_client_oid())
         if actual!=positive(p['qty']):raise ValueError('emergency close fill mismatch')
         after=await self.t.snapshot()
         if self.positions(after).get((p['market'],p['side'])) is not None:
@@ -367,7 +362,7 @@ class Runner:
         # GET immediately before close; do not send on stale snapshot.
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s not in self.data['positions']:return
-        actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,'ema-'+uuid.uuid4().hex)
+        actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,new_client_oid())
         if actual!=trim:raise ValueError('close fill mismatch')
         p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
                                      **self.t.confirmed_fill_metadata()))
@@ -454,6 +449,11 @@ async def run(core):
                         if ledger.data['pending'] is not None:
                             if ledger.data['pending'].get('kind')=='lock':
                                 runner.confirm_lock(snap)
+                            elif pilot and await reconcile_rejected(t,snap):
+                                tg.notify('EMA HYBRID — rejected SOL entry reconciled; no fills/orders found. Fresh setup only; old order not replayed.')
+                                # Do not evaluate any entry in this recovery cycle.
+                                await asyncio.sleep(20)
+                                continue
                             else:raise RuntimeError('unresolved intent')
                         runner.reconcile(snap)
                         if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):

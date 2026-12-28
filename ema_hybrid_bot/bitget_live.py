@@ -9,6 +9,9 @@ import asyncio
 import json
 import logging
 import os
+import re
+import time
+import uuid
 import fcntl
 from decimal import Decimal
 from pathlib import Path
@@ -93,6 +96,21 @@ def positive(x):
     if v <= 0:
         raise ValueError('nonpositive value')
     return v
+
+
+def decimal_wire(value):
+    """Bitget expects plain base-coin/price decimal strings, not exponent notation."""
+    fixed = format(positive(value), 'f')
+    return fixed.rstrip('0').rstrip('.') if '.' in fixed else fixed
+
+
+def new_client_oid():
+    return 'ema-' + uuid.uuid4().hex[:28]
+
+
+def exchange_error_code(exc):
+    match = re.search(r'["\']code["\']\s*:\s*["\']?(\d{5})(?!\d)', str(exc))
+    return match.group(1) if match else 'N/A'
 
 
 def payload(response):
@@ -189,11 +207,13 @@ class Transport:
             raise ValueError('invalid hedge side')
         positive(size)
         a = dict(symbol=market_id, productType=PRODUCT, marginCoin='USDT', marginMode='crossed',
-                 size=str(size), side='buy' if side=='long' else 'sell', tradeSide=trade_side,
+                 size=decimal_wire(size), side='buy' if side=='long' else 'sell', tradeSide=trade_side,
                  orderType='market', clientOid=oid)
         if trade_side == 'open':
             positive(stop)
-            a.update(presetStopLossPrice=str(stop), presetStopLossExecutePrice='0')
+            # Match the proven Adaptive Classic V2 request: preset trigger only.
+            # The optional execute-price parameter must not be sent as literal zero.
+            a.update(presetStopLossPrice=decimal_wire(stop))
         return a
 
     def can_mutate(self):
@@ -206,9 +226,26 @@ class Transport:
             raise RuntimeError('unresolved LIVE intent; no retry')
         if pilot_requested(self.env):
             self.enforce_pilot(method,args,intent)
-        self.ledger.data['pending'] = dict(intent, args=args, method=method)
+        self.ledger.data['pending'] = dict(intent, args=args, method=method, submitted_ms=int(time.time()*1000))
         self.ledger.save()
-        return payload(await getattr(self.ex, method)(args))
+        try:
+            result = await getattr(self.ex, method)(args)
+            if isinstance(result, dict) and re.fullmatch(r'\d{5}', str(result.get('code',''))) and result['code']!='00000':
+                self.ledger.data['pending']['api_error_code']=str(result['code'])
+                self.ledger.save()
+            return payload(result)
+        except Exception as exc:
+            code=exchange_error_code(exc)
+            if code!='N/A':
+                self.ledger.data['pending']['api_error_code']=code
+                self.ledger.save()
+            # Only fixed type/code and allowed field names; never raw API text.
+            fields=','.join(k for k in ('size','clientOid','presetStopLossPrice',
+                'presetStopLossExecutePrice','marginMode','tradeSide','orderType')
+                if re.search(r'\b'+k+r'\b',str(exc),re.I)) or 'unspecified'
+            LOG.warning('[EMA LIVE SUBMIT FAILURE] method=%s type=%s code=%s fields=%s; intent retained',
+                method,type(exc).__name__,code,fields)
+            raise
 
     def enforce_pilot(self,method,args,intent):
         # Persist one attempt per allowed market, at most the configured number (hard maximum two) globally.
