@@ -93,7 +93,7 @@ class BitgetConnector(BinanceConnector):
         return str(self._exchange.market(symbol)["id"]).upper()
 
     async def _private(self, path: str, method: str = "POST", params: dict = None):
-        result = await self._exchange.request(path, "privateMix", method, params or {})
+        result = await self._exchange.request(path, ["private", "mix"], method, params or {})
         if isinstance(result, dict) and str(result.get("code", "00000")) != "00000":
             raise RuntimeError(
                 f"Bitget {path} rejected request: {result.get('code')} {result.get('msg')}"

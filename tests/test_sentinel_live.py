@@ -97,3 +97,15 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.bot.protection("TEST",pos),sl)
         self.bot.plans=AsyncMock(return_value=[sl])
         self.assertIsNone(await self.bot.protection("TEST",pos))
+
+    async def test_classic_request_namespace(self):
+        import ast
+        path = Path(__file__).resolve().parents[1]/"app/trading/connectors/bitget_conn.py"
+        fn = next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.AsyncFunctionDef) and n.name=="_private")
+        scope = {}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(path),"exec"),scope)
+        request = AsyncMock(return_value={"code":"00000","data":[]})
+        for method in ("GET","POST"):
+            await scope["_private"](SimpleNamespace(_exchange=SimpleNamespace(request=request)),"v2/mix/position/all-position",method,{"productType":"USDT-FUTURES"})
+            self.assertEqual(request.await_args.args[1],["private","mix"])
+            self.assertEqual(request.await_args.args[2],method)
