@@ -125,6 +125,7 @@ async def scan(r,s,snap):
              risk=str(risk),tp1=0,tp2=float(fill+Decimal(p['side'])*Decimal(str(xp.RR))*risk),
              trimmed=True,single_tp=True,engine=ENGINE,strategy_version="XAU_V11_M15_LIVE" if m15 else "XAU_V11_LIVE",entry_order=oid,entry_fill_metadata=r.t.confirmed_fill_metadata(),
              opened_at=int(now.timestamp()),exit_orders=[])
+    r.fill_chart(s,pos,a,'15m' if m15 else '1h')
     stop_ok=False
     for attempt in range(3):
         after=await r.t.snapshot()

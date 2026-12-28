@@ -29,6 +29,45 @@ import primary_runtime as pr
 from fx_session import fx_entry_session
 
 LOG = logging.getLogger('ema_bitget_live')
+
+
+class RoutineLogCadence(logging.Filter):
+    """Display-only deduplication; preserve state transitions, warnings and scans."""
+    PREFIXES = ('[EMA BITGET]', '[LIVE PILOT]', '[EMA LIVE READINESS]',
+                '[EMA XAU READ ONLY]', '[EMA XAU CONTRACT GET]')
+
+    def __init__(self):
+        super().__init__()
+        self.last = {}
+
+    def filter(self, record):
+        if record.levelno != logging.INFO:
+            return True
+        try:
+            msg = record.getMessage()
+            if msg.startswith('[EMA BITGET]') and ' GET OK |' in msg:
+                key = 'snapshot'
+            elif msg.startswith('[LIVE PILOT] no remaining eligible attempts;'):
+                key = 'pilot_locked'
+            elif msg.startswith('[EMA LIVE READINESS]'):
+                key = 'readiness:' + msg.split(' | ', 1)[0].split('] ', 1)[-1].split('=', 1)[0]
+            elif msg.startswith('[EMA XAU READ ONLY]'):
+                key = 'xau_readiness'
+            elif msg.startswith('[EMA XAU CONTRACT GET]'):
+                key = 'xau_contract'
+            else:
+                return True
+            bucket=int(record.created)//900
+            previous=self.last.get(key)
+            if previous == (bucket,msg):
+                return False
+            self.last[key]=(bucket,msg)
+            return True
+        except Exception:
+            return True
+
+
+LOG.addFilter(RoutineLogCadence())
 FEE = .0006
 
 
@@ -128,6 +167,27 @@ class Runner:
     def alert(self,text):
         tg=getattr(self,'telegram',None)
         if tg:tg.notify(f'{tg.mode}\n{text}')
+
+    def fill_chart(self,s,p,frame,tf):
+        # Notification-only; never turn presentation errors into trading errors.
+        try:
+            from live_trade_chart import caption
+            self.alert(caption(s,p,'ENTRY FILL',tf))
+            self._chart_frames=getattr(self,'_chart_frames',{})
+            self._chart_frames[s]=(frame.tail(250).copy(),tf)
+            tg=getattr(self,'telegram',None)
+            if tg:tg.notify_chart(frame.tail(250),s,p,'ENTRY FILL',tf)
+        except Exception as exc:LOG.warning('[EMA LIVE TG] Entry chart skipped %s',type(exc).__name__)
+
+    def exit_chart(self,s,p,fill):
+        try:
+            cached=getattr(self,'_chart_frames',{}).pop(s,None)
+            from live_trade_chart import caption
+            tf=cached[1] if cached else 'N/A'
+            self.alert(caption(s,p,'EMERGENCY EXIT',tf,fill))
+            tg=getattr(self,'telegram',None)
+            if cached and tg:tg.notify_chart(cached[0],s,p,'EMERGENCY EXIT',tf,fill)
+        except Exception as exc:LOG.warning('[EMA LIVE TG] Exit chart skipped %s',type(exc).__name__)
 
     def check_leg(self, row, p):
         if (positive(row['total'])!=positive(p['qty']) or row.get('marginMode')!='crossed'
@@ -235,6 +295,7 @@ class Runner:
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         p=dict(planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
+        self.fill_chart(s,p,data[2] if d.selected=='TH_V22' else data[0],str(data[4])+'m' if d.selected=='TH_V22' else '15m')
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
         if row is None:raise ValueError('fill/position mismatch')
@@ -343,6 +404,7 @@ class Runner:
         self.t.commit()
         LOG.error('[LIVE PILOT] emergency exit confirmed; new entries locked')
         self.alert(f'⚠️ EMA HYBRID — emergency exit confirmed\n{s} | New entries blocked')
+        self.exit_chart(s,p,fill)
 
     async def manage(self,s,p,snap):
         if p.get('emergency_exit'):
