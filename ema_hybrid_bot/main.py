@@ -1275,6 +1275,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
 
 
 async def _main():
+    from bitget_live import live_requested
+    if live_requested():
+        from live_runtime import run
+        return await run(core)
     bot = Bot()
     telemetry_task = asyncio.create_task(heartbeat_loop(
         lambda: {"openPositions": bot.open_position_count()}
