@@ -47,6 +47,7 @@ from trading.adaptive_council_bot import CouncilPaperBot
 from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
     LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
 from trading import adaptive_council as council_policy
+from trading import bitget_real_history as real_history
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -1646,7 +1647,7 @@ async def main() -> None:
                 message = update.get("message") or {}
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
                     continue
-                command = str(message.get("text", "")).strip().lower().split()[0] if message.get("text") else ""
+                command = str(message.get("text", "")).strip().lower().split()[0].split("@",1)[0] if str(message.get("text", "")).strip() else ""
                 if command in {"/stats93","/stats93s","/statssk","/stats93hsk","/councilstats"}:
                     queue.put_nowait({"kind":"text","text":simple_stats_text(report_trades, bots, prices, paper_account, stats_started_at)})
                     continue
@@ -1657,6 +1658,10 @@ async def main() -> None:
                         "📊 PERFORMANCE & STATUS",
                         "/balance — ยอดเงินจริง Bitget Main และ Sub-account USDT-M Futures (แยกจาก PAPER)",
                         "/rebalance — ตรวจสอบทุน Futures 200 USDT ต่อบัญชี และ Spot Reserve แบบยืดหยุ่น (แจ้งเตือนต่ำกว่า 100 USDT; ไม่โอนเงินจริง)",
+                        "/livecheck — ตรวจยอด Futures/positions/pending/SL-TP plan จริง แบบอ่านอย่างเดียว",
+                        "/livehistory (/bitgetledger) — ประวัติ Position ปิดจริง 7 วัน, net PnL",
+                        "/livefills — Fill เข้า/ออกจริง 7 วัน + fee / order ID",
+                        "/liveorders — Order history จริง 7 วัน",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/logic — กลยุทธ์ 3 Engines, Council, AEGIS, Entry/SL/TP และ Risk (read-only)",
                         "/councilstats /statssk — สถิติแยก Council origin PAPER",
@@ -1692,6 +1697,15 @@ async def main() -> None:
                         chunk += ("\n" if chunk else "") + line
                     if chunk:
                         queue.put_nowait({"kind": "text", "text": chunk})
+                elif command in {"/livecheck", "/livehistory", "/bitgetledger", "/livefills", "/liveorders"}:
+                    if exchange_id != "bitget":
+                        queue.put_nowait({"kind":"text","text":"Bitget report unavailable: configured exchange is not Bitget."})
+                        continue
+                    command_kind={"/livecheck":"check","/livehistory":"history","/bitgetledger":"history","/livefills":"fills","/liveorders":"orders"}[command]
+                    report=await real_history.read(command_kind)
+                    logger.info("%s",real_history.audit_line(report))
+                    for chunk in real_history.chunks(real_history.render(report,"Adaptive")):
+                        queue.put_nowait({"kind":"text","text":chunk})
                 elif command in {"/balance", "/rebalance"}:
                     try:
                         report = await asyncio.to_thread(bitget_real_balance_text, paper, command == "/rebalance")
@@ -1911,6 +1925,17 @@ async def main() -> None:
         except NotImplementedError:
             pass
 
+    async def history_startup_audit():
+        # Bounded once; no user data values in logs, does not delay scanning.
+        for kind in ("check","history","fills","orders"):
+            try:
+                report=await real_history.read(kind)
+                logger.info("%s",real_history.audit_line(report))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("[BITGET REAL REPORT] startup %s failed: %s",kind,type(exc).__name__)
+    history_task=asyncio.create_task(history_startup_audit()) if exchange_id=="bitget" else None
     telegram_task = asyncio.create_task(telegram_worker()) if telegram_enabled else None
     logger.info("Adaptive V9.3H-SK | build=%s | mode=PAPER | symbols=%s | BTC V9.3 Simple | XAU/SOL SK Quality | CL V9.2 Strict | max=%s",BUILD_ID,",".join(symbols),max_positions)
     if telegram_enabled:
@@ -2494,6 +2519,9 @@ async def main() -> None:
             except asyncio.TimeoutError:
                 pass
     finally:
+        if history_task:
+            history_task.cancel()
+            await asyncio.gather(history_task,return_exceptions=True)
         for task in council_tasks.values():task.cancel()
         if council_tasks:await asyncio.gather(*council_tasks.values(),return_exceptions=True)
         sk_task.cancel()
