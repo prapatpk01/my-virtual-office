@@ -1,0 +1,192 @@
+"""LIVE-only reporting. Signed GET history and verified owned ledger, no trading mutations."""
+from __future__ import annotations
+import asyncio
+import logging
+import time
+import os
+from datetime import datetime,timezone
+from decimal import Decimal
+from bitget_real_history import num, nfmt, _section
+
+LOG=logging.getLogger('ema_live_stats')
+SEP='――――――――――――――――'
+ZERO=Decimal(0)
+KEY='reporting_v1'
+
+def utc(t,fmt='%Y-%m-%d %H:%M UTC'):
+    try:return datetime.fromtimestamp(float(t),timezone.utc).strftime(fmt)
+    except (ValueError,TypeError,OverflowError,OSError):return 'N/A'
+
+def usd(x,places=2,signed=False):
+    v=num(x)
+    if v is None:return 'N/A'
+    return '$'+format(v,('+' if signed else '')+f',.{places}f')
+
+def wallet(snap):
+    b=snap.get('balance',{});e=num(b.get('equity'));u=num(b.get('unrealized'))
+    if u is None and not snap.get('positions') and e is not None:u=ZERO
+    return e-u if e is not None and u is not None else None
+
+def stamp(v):
+    try:return int(v)
+    except (TypeError,ValueError,OverflowError):return 0
+
+def own_key(row):
+    return str(row.get('entry_order') or '')
+
+def identity(row,h):
+    # Unique, conservative attribution: side, symbol, all opened/closed qty,
+    # exact initial entry average, close time and entry creation time.
+    if not own_key(row) or not h.get('positionId'):return False
+    if str(h.get('marginCoin','')).upper()!='USDT' or row.get('market')!=h.get('symbol') or row.get('side')!=h.get('holdSide'):return False
+    q=num(row.get('initial_qty'));e=num(row.get('entry'))
+    if q is None or q<=0 or e is None or e<=0:return False
+    if any(num(h.get(k))!=q for k in ('openTotalPos','closeTotalPos')) or num(h.get('openAvgPrice'))!=e:return False
+    o=stamp(row.get('opened_at'))*1000;c=stamp(row.get('closed_at'))*1000
+    ho=stamp(h.get('ctime'));hc=stamp(h.get('utime',h.get('uTime')))
+    if not o or not c or not ho or not hc:return False
+    if row.get('exchange_open_ms') is not None:
+        if stamp(row['exchange_open_ms'])!=ho:return False
+    elif not o-5000<=ho<=o+120000:return False
+    return c-120000<=hc<=c+120000 and ho<=hc
+
+def normalized(h):
+    names=('pnl','netProfit','totalFunding','openFee','closeFee','closeAvgPrice')
+    n={k:num(h.get(k)) for k in names}
+    if any(v is None for v in n.values()):return None
+    # Bitget documents these as signed components of its netProfit.
+    if abs(n['pnl']+n['totalFunding']+n['openFee']+n['closeFee']-n['netProfit'])>Decimal('.0001'):return None
+    return dict(position_id=str(h['positionId']),gross=str(n['pnl']),net=str(n['netProfit']),
+                fees=str(-n['openFee']-n['closeFee']),funding=str(-n['totalFunding']),
+                exit=str(n['closeAvgPrice']),closed_at=stamp(h.get('utime',h.get('uTime')))/1000)
+
+class LiveStats:
+    def __init__(self, ledger, exchange=None):
+        self.ledger=ledger;self.exchange=exchange;self.task=None;self.last_try=0;self.report={}
+        self.report=ledger.data.get(KEY,{})
+    def update(self,snap):
+        if not self.report:
+            state=self.ledger.data;owned=list(state.get('closed',[]))+list(state.get('positions',{}).values())
+            starts=[stamp(x.get('opened_at')) for x in owned if stamp(x.get('opened_at'))>0]
+            flat=not snap.get('positions') and not snap.get('orders') and not snap.get('plans') and not state.get('pending')
+            w=wallet(snap) if flat and not owned else None
+            self.report=dict(since=min(starts) if starts else int(time.time()),starting_wallet=str(w) if w is not None else None,matches={})
+            self.persist()
+        if self.exchange is not None and any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in self.ledger.data.get('closed',[])):
+            if (self.task is None or self.task.done()) and (not self.last_try or time.monotonic()-self.last_try>=60):
+                self.last_try=time.monotonic();self.task=asyncio.create_task(self.refresh())
+    def persist(self):
+        self.ledger.data[KEY]=self.report
+        if hasattr(self.ledger,'save'):self.ledger.save()
+    async def close(self):
+        if self.task and not self.task.done():
+            self.task.cancel();await asyncio.gather(self.task,return_exceptions=True)
+    async def refresh(self):
+        try:
+            rows=[r for r in self.ledger.data.get('closed',[]) if own_key(r)]
+            matches=self.report.setdefault('matches',{})
+            missing=[r for r in rows if own_key(r) not in matches]
+            if not missing:return
+            now=int(time.time()*1000)
+            start=max(now-89*86400000,min(stamp(r.get('opened_at'))*1000 for r in missing)-120000)
+            async with asyncio.timeout(15):part=await _section(self.exchange,'closed',start,now)
+            if part['status']!='ok':
+                LOG.warning('[EMA LIVE STATS] history incomplete; no attribution');return
+            found={}
+            used={m.get('position_id') for m in matches.values()}
+            for row in missing:
+                candidates=[h for h in part['rows'] if identity(row,h)]
+                if len(candidates)!=1:continue
+                h=candidates[0];m=normalized(h)
+                if m and m['position_id'] not in used and sum(identity(r,h) for r in rows)==1:
+                    found[own_key(row)]=m;used.add(m['position_id'])
+            if found:matches.update(found);self.persist()
+            LOG.info('[EMA LIVE STATS] history GET OK | reconciled=%d pending=%d',len(matches),len(missing)-len(found))
+        except asyncio.CancelledError:raise
+        except Exception as exc:LOG.warning('[EMA LIVE STATS] history unavailable: %s',type(exc).__name__)
+
+def metrics(rows,matches):
+    parts=[matches.get(own_key(r)) for r in rows]
+    good=[(r,m) for r,m in zip(rows,parts) if m and num(m.get('net')) is not None]
+    complete=len(good)==len(rows)
+    nets=[num(m['net']) for _,m in good]
+    wins=sum(n>0 for n in nets);losses=sum(n<0 for n in nets);be=sum(n==0 for n in nets)
+    def total(key):
+        vals=[num(m.get(key)) for _,m in good]
+        return sum(vals,ZERO) if complete and all(v is not None for v in vals) else None
+    def ratio(n):
+        return f'{100*n/len(rows):.1f}%' if complete and rows else 'N/A'
+    pos=sum((n for n in nets if n>0),ZERO);neg=-sum((n for n in nets if n<0),ZERO)
+    rs=[]
+    for row,m in good:
+        risk=num(row.get('risk'));qty=num(row.get('initial_qty'))
+        if risk is not None and qty is not None and risk>0 and qty>0:rs.append(num(m['net'])/(risk*qty))
+    peak=curve=dd=ZERO
+    for n in nets:
+        curve+=n;peak=max(peak,curve);dd=max(dd,peak-curve)
+    holds=[max(0,stamp(r.get('closed_at'))-stamp(r.get('opened_at'))) for r in rows if stamp(r.get('opened_at')) and stamp(r.get('closed_at'))]
+    return dict(n=len(rows),w=wins,l=losses,be=be,pending=len(rows)-len(good),complete=complete,wr=ratio(wins),
+                gross=total('gross'),net=total('net'),fees=total('fees'),funding=total('funding'),
+                pf=f'{pos/neg:.2f}' if complete and neg>0 else ('∞' if complete and pos>0 else 'N/A'),
+                avg_r=f'{sum(rs,ZERO)/len(rs):+.2f}R' if complete and rs and len(rs)==len(rows) else 'N/A',
+                dd=dd if complete else None,hold=int(sum(holds)/len(holds)/60) if holds else 0)
+
+def group_rows(rows,key,matches):
+    groups={}
+    for row in rows:groups.setdefault(key(row),[]).append(row)
+    if not groups:return ['None']
+    out=[]
+    for label,items in sorted(groups.items()):
+        m=metrics(items,matches)
+        out.append(f"{label}: {m['n']} closes | WR {m['wr']} | Net {usd(m['net'],signed=True)}")
+    return out
+
+def render(snap,state,report,mode,age,detail=False):
+    rows=list(state.get('closed',[]));rows.sort(key=lambda r:stamp(r.get('closed_at')))
+    matches=report.get('matches',{});b=snap.get('balance',{});now=datetime.now(timezone.utc)
+    m=metrics(rows,matches)
+    mtd=metrics([r for r in rows if utc(stamp(r.get('closed_at')),'%Y-%m')==now.strftime('%Y-%m')],matches)
+    pos=snap.get('positions',[]);owned=state.get('positions',{})
+    lines=['📊 EMA HYBRID',f"Exchange: BITGET | Mode: {mode}",f"Stats since: {utc(report.get('since'))}",'',f'📌 OPEN POSITIONS ({len(pos)})',SEP]
+    for p in pos:
+        market=str(p.get('symbol','?'));side=str(p.get('holdSide','?'));o=next((x for x in owned.values() if x.get('market')==market and x.get('side')==side),None)
+        lines.extend([f"{market} {side.upper()} | x{p.get('leverage','?')} | {o.get('engine','?') if o else 'UNTRACKED'}",
+                      f"Entry: {nfmt(p.get('openPriceAvg'))} | Mark: {nfmt(p.get('markPrice'))}",
+                      f"Qty: {nfmt(p.get('total'))} | Margin: {usd(p.get('marginSize'))} | uPnL: {usd(p.get('unrealizedPL'),signed=True)}"])
+        if o:lines.append(f"SL: {nfmt(o.get('sl'))} | "+(f"TP: {nfmt(o.get('tp2'))}" if o.get('single_tp') else f"TP1: {nfmt(o.get('tp1'))} | TP2: {nfmt(o.get('tp2'))}"))
+    if not pos:lines.append('None')
+    live_label='DEMO' if 'DEMO' in mode else 'LIVE'
+    u=b.get('unrealized') if b.get('unrealized') is not None else (ZERO if not pos else None)
+    tp1=sum(bool(r.get('trimmed')) and not r.get('single_tp') for r in rows);tp2=sum(r.get('reason')=='TP2' for r in rows)
+    single=sum(r.get('reason')=='TP_SINGLE' for r in rows);sl=sum(r.get('reason')=='SL' for r in rows);locked=sum(r.get('reason') in ('TP1_LOCK','LOCK') for r in rows)
+    unknown=sum(r.get('reason')=='EXCHANGE_FLAT' for r in rows)
+    lines+=['',f'💰 ACCOUNT BALANCE — {live_label}',SEP,
+            f"Starting Balance: {usd(report.get('starting_wallet'))}",f"Wallet (equity − uPnL): {usd(wallet(snap))}",
+            f"Current Equity: {usd(b.get('equity'))}",f"Available Balance (cross): {usd(b.get('cross_available'))}",f"Used Margin: {usd(b.get('margin_used'))}",
+            f"Realized PnL (bot closes): {usd(m['net'],signed=True)}",f"Unrealized PnL (Bitget): {usd(u,signed=True)}",'',
+            '📈 OVERALL — SINCE START',SEP,
+            f"Trades: {m['n']} ({m['w']}W / {m['l']}L / {m['be']}BE"+(f" / {m['pending']} pending" if m['pending'] else '')+')',
+            f"Win rate: {m['wr']}",f"TP1: {tp1} | TP2: {tp2} | SL: {sl} | Locked: {locked}",
+            f"Single TP: {single} | Exchange-flat (reason unknown): {unknown}",
+            f"Gross PnL: {usd(m['gross'],signed=True)} | Net: {usd(m['net'],signed=True)}",
+            f"Fees: {usd(m['fees'],4)} | Funding cost: {usd(m['funding'],4,True)}",
+            f"Profit Factor: {m['pf']} | Avg R: {m['avg_r']}",f"Max realized DD: {usd(m['dd'])} | Avg hold: {m['hold']}m",
+            f"MTD {now.strftime('%b')}: {mtd['n']} closes | WR {mtd['wr']} | Net {usd(mtd['net'],signed=True)}",'',
+            '🧬 BY STRATEGY VERSION',SEP]
+    # Existing dual router is V3.1B plus TH V2.2; gold remains distinct.
+    version=lambda r:r.get('strategy_version') or ('XAU V1.1' if str(r.get('engine','')).startswith('XAU') else ('TH V2.2 + EMA V3.1B' if r.get('engine') in ('TH_V22','EMA_V31B') else 'UNKNOWN'))
+    vg=group_rows(rows,version,matches)
+    if not rows:vg=[('DUAL_SELECTIVE_LIVE' if os.getenv('EMA_DUAL_POLICY','FIRST_VALID').strip().upper()=='SELECTIVE' else 'DUAL_FIRST_VALID_LIVE')+' (active): 0 closes | WR N/A | Net $0.00','XAU V1.1: 0 closes | WR N/A | Net $0.00']
+    lines+=vg+['','🌐 BY SYMBOL',SEP]+group_rows(rows,lambda r:str(r.get('market','UNKNOWN')),matches)
+    lines+=['','🧩 BY ENGINE',SEP]+group_rows(rows,lambda r:str(r.get('engine','UNKNOWN')),matches)
+    lines+=['','📝 LAST '+('20' if detail else '5')+' CLOSES',SEP]
+    for row in list(reversed(rows))[:20 if detail else 5]:
+        h=matches.get(own_key(row)) or {}
+        lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {row.get('reason','?')} | Net {usd(h.get('net'),signed=True)}")
+        if detail:lines.append(f"  Entry {nfmt(row.get('entry'))} → Exit {nfmt(h.get('exit'))} | fee {usd(h.get('fees'),4)} | funding {usd(h.get('funding'),4,True)}")
+    if not rows:lines.append('None')
+    lines+=['',f"Reconciled closes: {m['n']-m['pending']}/{m['n']}. Bot-owned LIVE ledger only; manual/PAPER trades excluded.",
+            'N/A = not verified; exchange-flat exit reason is not inferred.',
+            f"🕒 Updated: {utc(time.time()-max(0,age))} | age {age}s"+(' STALE' if age>150 else ''),
+            'Details: /statsdetail' if not detail else 'Summary: /stats']
+    return '\n'.join(lines)

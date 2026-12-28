@@ -81,7 +81,7 @@ async def scan(r,s,snap):
     # Keep exact owned leg in the durable ledger, even for an invalid slippage outcome.
     pos=dict(market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(p['sl']),
              risk=str(risk),tp1=0,tp2=float(fill+Decimal(p['side'])*Decimal(str(xp.RR))*risk),
-             trimmed=True,single_tp=True,engine=ENGINE,entry_order=oid,entry_fill_metadata=r.t.confirmed_fill_metadata(),
+             trimmed=True,single_tp=True,engine=ENGINE,strategy_version="XAU_V11_M15_LIVE" if m15 else "XAU_V11_LIVE",entry_order=oid,entry_fill_metadata=r.t.confirmed_fill_metadata(),
              opened_at=int(now.timestamp()),exit_orders=[])
     stop_ok=False
     for attempt in range(3):
@@ -89,6 +89,7 @@ async def scan(r,s,snap):
         row=r.positions(after).get((market,side))
         if row is None:raise ValueError('XAU fill position missing')
         r.check_leg(row,pos)
+        if str(row.get('cTime','')).isdigit():pos['exchange_open_ms']=int(row['cTime'])
         try:r.stop(after,pos);stop_ok=True;break
         except (ValueError,KeyError,TypeError):
             if attempt<2:await asyncio.sleep(1)

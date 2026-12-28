@@ -32,6 +32,13 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.tg.update(self.snap);self.cmd('/balance')
         msg=self.tg.queue.get_nowait()
         self.assertIn('200.00 USDT',msg);self.assertIn('Used margin: N/A',msg)
+    async def test_live_stats_commands(self):
+        self.tg.update(self.snap)
+        self.cmd("/stats",chat=456);self.assertTrue(self.tg.queue.empty())
+        self.cmd("/stats");msg=self.tg.queue.get_nowait()
+        for label in ("OPEN POSITIONS (0)","ACCOUNT BALANCE — LIVE","Starting Balance: $200.00","BY ENGINE","LAST 5 CLOSES","Details: /statsdetail"):
+            self.assertIn(label,msg)
+        self.cmd("/statsdetail");self.assertIn("LAST 20 CLOSES",self.tg.queue.get_nowait())
     async def test_auth_and_old_command(self):
         self.cmd('/status',chat=456);self.cmd('/status',age=121)
         self.tg.process_update({'message':[]})

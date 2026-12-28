@@ -26,9 +26,9 @@ No automatic recovery of ambiguous intents, adoption of foreign positions,
 or fees/funding aggregation in this experimental mode.
 LIVE Telegram uses the existing service token/chat and a separate nonblocking
 sender and poller. /help, /status, /mode, /livecheck, /balance, /positions and
-/stats are read-only; no Telegram trade/reset commands. Startup status is sent
+/stats and /statsdetail are read-only; no Telegram trade/reset commands. Startup status is sent
 after the first preflight, and confirmed position events are notified. LIVE
-statistics are separate from PAPER; net PnL is not yet reconciled.
+statistics are separate from PAPER. The reports use the signed GET account snapshot and bot-owned closed ledger. Position history must match symbol, side, quantity, entry price and timestamps uniquely; signed exchange net PnL, fees and funding must reconcile before attribution. Unverified metrics display N/A. Starting wallet is recorded at first flat snapshot with no owned history; otherwise it is unknown. No Telegram command resets this baseline.
 Use the Bitget account UI to inspect exposure before any operator recovery.
 Never clear the state directory or switch back to PAPER while live positions remain.
 

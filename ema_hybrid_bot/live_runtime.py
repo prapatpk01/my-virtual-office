@@ -188,11 +188,12 @@ class Runner:
         if actual_risk<=0 or (atr is not None and not risk_ok(float(fill),float(sl),atr,side)):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         _,tp1,tp2=pr.plan(float(fill),float(actual_risk),side)
-        p=dict(entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
         if row is None:raise ValueError('fill/position mismatch')
         self.check_leg(row,p)
+        if str(row.get('cTime','')).isdigit():p['exchange_open_ms']=int(row['cTime'])
         if getattr(self,'pilot',False):
             # Exchange plan propagation may lag the position fill. Do not release
             # the pending entry until the exact owned position is seen.
@@ -349,7 +350,7 @@ async def run(core):
         LOG.info('[EMA BITGET] %s | XAU pilot=%s | x20 / $20 max margin / max %s',mode,live_xau.SYMBOL in pilot_symbols(),1 if pilot else 4)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
-        tg=LiveTelegram(ledger,mode);tg.start()
+        tg=LiveTelegram(ledger,mode,exchange=t.ex);tg.start()
         runner=None
         runtime_config='NOT_REQUESTED'
         if is_armed or pilot:

@@ -1,5 +1,5 @@
 """EMA LIVE-only Telegram alerts and read-only commands.
-Uses existing service credentials, never prints tokens, never calls exchange.
+Uses existing service credentials, never prints tokens. Reports use read-only snapshots/history.
 """
 from __future__ import annotations
 import asyncio
@@ -10,6 +10,8 @@ from decimal import Decimal
 import aiohttp
 from telegram_poll_monitor import TelegramPollMonitor
 from bitget_live import pilot_used
+from live_stats import LiveStats, render as render_stats
+from bitget_real_history import chunks
 
 LOG=logging.getLogger('ema_live_telegram')
 
@@ -20,8 +22,9 @@ def money(x):
     except (ValueError,ArithmeticError,TypeError):return 'N/A'
 
 class LiveTelegram:
-    def __init__(self,ledger,mode,env=os.environ,session_factory=aiohttp.ClientSession):
+    def __init__(self,ledger,mode,env=os.environ,session_factory=aiohttp.ClientSession,exchange=None):
         self.ledger=ledger;self.mode=mode
+        self.stats=LiveStats(ledger,exchange)
         self.token=env.get('TELEGRAM_BOT_TOKEN','').strip()
         self.chat_id=env.get('TELEGRAM_CHAT_ID','').strip()
         self._poll_locks={}
@@ -30,7 +33,7 @@ class LiveTelegram:
         self.queue=asyncio.Queue(maxsize=64)
         self.tasks=[];self.snapshot=None;self.readiness=None
         self.snapshot_at=0.;self.started_at=time.time()
-        self.started_notice=False;self.last_error=None
+        self.started_notice=False;self.stats_checked=False;self.last_error=None
         self.last_error_at=0.;self.last_send_ok=False
 
     @property
@@ -46,6 +49,7 @@ class LiveTelegram:
         for t in self.tasks:t.cancel()
         if self.tasks:await asyncio.gather(*self.tasks,return_exceptions=True)
         self.tasks=[]
+        await self.stats.close()
 
     def notify(self,text):
         if not self.enabled:return
@@ -78,6 +82,13 @@ class LiveTelegram:
 
     def update(self,snap,readiness=None):
         self.snapshot=snap;self.snapshot_at=time.monotonic()
+        try:
+            self.stats.update(snap)
+            if not self.stats_checked:
+                rendered=self.report('/stats')
+                LOG.info('[EMA LIVE STATS] startup render PASS | chars=%d | opens=%d closes=%d',len(rendered),len(snap.get('positions',[])),len(self.ledger.data.get('closed',[])))
+                self.stats_checked=True
+        except Exception as exc:LOG.warning('[EMA LIVE STATS] update unavailable: %s',type(exc).__name__)
         if readiness is not None:
             old=self.readiness
             self.readiness=readiness
@@ -99,7 +110,7 @@ class LiveTelegram:
         state=self.ledger.data
         prefix=f'EMA HYBRID — {mode}'
         if cmd in ('/help','/start'):
-            return prefix+'\n/status • /mode • /livecheck\n/balance • /positions • /stats\nRead-only commands; cannot place orders or reset data.'
+            return prefix+'\n/status • /mode • /livecheck\n/balance • /positions • /stats • /statsdetail\nRead-only commands; cannot place orders or reset data.'
         if snap is None:
             return prefix+'\nBitget snapshot not yet available.'
         age=int(time.monotonic()-self.snapshot_at)
@@ -114,8 +125,8 @@ class LiveTelegram:
                 result.append(f"{r.get('symbol','?')} {str(r.get('holdSide') or '?').upper()} | qty {r.get('total','?')} | entry {r.get('openPriceAvg','?')}")
             if not rows:result.append('None')
             return '\n'.join(result)+stale
-        if cmd=='/stats':
-            return prefix+f"\nClosed entries in LIVE ledger: {len(state.get('closed',[]))}\nNet PnL/funding not fully reconciled; not shown. PAPER statistics remain separate."+stale
+        if cmd in ('/stats','/statsdetail'):
+            return render_stats(snap,state,self.stats.report,mode,age,detail=cmd=='/statsdetail')
         r=self.readiness or {}
         status='PASS' if r.get('readiness_ok') else 'BLOCK / not yet verified'
         result=[prefix,'Bitget API: connected',f'Read-only preflight: {status}',
@@ -140,8 +151,13 @@ class LiveTelegram:
         txt=str(msg.get('text','')).strip()
         if not txt.startswith('/'):return
         cmd=txt.split()[0].split('@')[0].lower()
-        allowed={'/start','/help','/status','/mode','/livecheck','/balance','/positions','/stats'}
-        if cmd in allowed:self.notify(self.report(cmd))
+        allowed={'/start','/help','/status','/mode','/livecheck','/balance','/positions','/stats','/statsdetail'}
+        if cmd in allowed:
+            try:
+                for part in chunks(self.report(cmd)):self.notify(part)
+            except Exception as exc:
+                LOG.warning('[EMA LIVE TG] report unavailable: %s',type(exc).__name__)
+                self.notify('Report unavailable; check Railway logs.')
         else:self.notify('EMA Hybrid LIVE: read-only commands only. Use /help.')
 
     async def commands(self):
