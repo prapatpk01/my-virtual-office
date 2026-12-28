@@ -41,8 +41,8 @@ def payload(response):
 
 
 class Ledger:
-    def __init__(self, state_dir):
-        root = Path(state_dir) / 'ema_bitget_live_v1'
+    def __init__(self, state_dir, *, demo=False):
+        root = Path(state_dir) / ('ema_bitget_demo_validation_v1' if demo else 'ema_bitget_live_v1')
         root.mkdir(parents=True, exist_ok=True)
         self.lock = (root / 'lock').open('a')
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -135,8 +135,11 @@ class Transport:
             a.update(presetStopLossPrice=str(stop), presetStopLossExecutePrice='0')
         return a
 
+    def can_mutate(self):
+        return armed(self.env)
+
     async def mutate(self, method, args, intent):
-        if not armed(self.env):
+        if not self.can_mutate():
             raise RuntimeError('LIVE not armed')
         if self.ledger.data['pending'] is not None:
             raise RuntimeError('unresolved LIVE intent; no retry')
@@ -153,11 +156,60 @@ class Transport:
             d = payload(await self.ex.privateMixGetV2MixOrderDetail(dict(
                 symbol=market_id, productType=PRODUCT, clientOid=oid)))
             if d.get('state') == 'filled':
-                return positive(d['baseVolume']), positive(d['priceAvg']), str(d['orderId'])
+                if (d.get('clientOid')!=oid or d.get('symbol')!=market_id
+                    or d.get('posSide')!=side or d.get('tradeSide')!=trade_side
+                    or not d.get('orderId') or str(d.get('marginCoin','')).upper()!='USDT'):
+                    raise ValueError('fill identity mismatch')
+                actual=positive(d['baseVolume'])
+                if actual>positive(size):
+                    raise ValueError('fill exceeds requested size')
+                metadata={}
+                for key in ('fee','totalProfits'):
+                    if d.get(key) not in ('',None):
+                        metadata[key]=str(_numeric(d[key]))
+                self.ledger.data['pending']['confirmed_fill']=metadata
+                self.ledger.save()
+                return actual, positive(d['priceAvg']), str(d['orderId'])
             if d.get('state') in ('cancelled', 'canceled', 'rejected'):
                 break
         raise RuntimeError('fill unresolved; intent retained')
 
+    def confirmed_fill_metadata(self):
+        pending=self.ledger.data.get('pending') or {}
+        return dict(pending.get('confirmed_fill') or {})
+
     def commit(self):
         self.ledger.data['pending'] = None
         self.ledger.save()
+
+
+DEMO_KEYS=('BITGET_DEMO_API_KEY','BITGET_DEMO_API_SECRET','BITGET_DEMO_API_PASSPHRASE')
+
+def demo_requested(env=os.environ):
+    return env.get('EMA_BITGET_DEMO_VALIDATION','').strip().lower()=='true'
+
+class DemoTransport(Transport):
+    """Explicit demo-only execution validation with isolated credentials/ledger."""
+    @classmethod
+    def connect(cls, ledger, env=os.environ, factory=None):
+        if (not demo_requested(env) or not live_requested(env)
+                or env.get('BITGET_LIVE_ARMED','').strip().lower()=='true'
+                or env.get('EXCHANGE_ID','').strip().lower()!='bitget'
+                or env.get('BITGET_PRODUCT_TYPE',PRODUCT).strip().upper()!=PRODUCT):
+            raise ValueError('demo validation guard')
+        values=[env.get(k,'') for k in DEMO_KEYS]
+        if any(not x.strip() for x in values) or values[0]==env.get(KEYS[0],''):
+            raise ValueError('dedicated demo credentials required')
+        if factory is None:
+            from ccxt.async_support import bitget as factory
+        exchange=factory(dict(apiKey=values[0],secret=values[1],password=values[2],
+             enableRateLimit=True,timeout=8000,verbose=False,headers={'paptrading':'1'},
+             options=dict(defaultType='swap',defaultSubType='linear',maxRetriesOnFailure=0)))
+        return cls(exchange,ledger,env)
+
+    def can_mutate(self):
+        return (demo_requested(self.env) and live_requested(self.env)
+                and self.env.get('BITGET_LIVE_ARMED','').strip().lower()!='true'
+                and self.ex.headers.get('paptrading')=='1'
+                and self.ex.apiKey==self.env.get(DEMO_KEYS[0])
+                and self.ex.apiKey!=self.env.get(KEYS[0],''))

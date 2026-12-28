@@ -32,3 +32,29 @@ API permission metadata, minimum available cross margin, flat-account state and
 persistent volume every five minutes. These are signed GETs only and log
 booleans rather than credentials or account identifiers. A preflight PASS
 does not certify order execution or native protection.
+
+## Execution hardening / optional demo validation
+
+The runtime verifies the order detail identity (symbol, client OID, hedge side,
+trade side and settlement) and actual filled amount; it records reported order
+fee and gross profit where present, without claiming a funding-inclusive net
+PnL. Pending protective plans use Bitget's documented `posSide` and must have
+a verified untriggered market SL. TP1 resizes/tightens the same SL; no
+cancel-and-replace. On restart, a pending SL modification may be reconciled by
+GET if its exact trigger, remaining size and plan ID match; otherwise writes
+remain halted. Ambiguous open/close still requires manual reconciliation.
+
+To test the *same execution path* on Classic Bitget Demo, create a separate Demo
+API key in the exchange. Add these service-only Railway variables, without
+replacing the real-account credentials:
+
+- `EMA_BITGET_DEMO_VALIDATION=true`
+- `BITGET_DEMO_API_KEY`, `BITGET_DEMO_API_SECRET`, `BITGET_DEMO_API_PASSPHRASE`
+- `BITGET_LIVE_ARMED=false`, `PAPER_TRADING=false`
+
+Demo execution uses a dedicated client with the `paptrading: 1` header and
+its own persistent ledger. A missing header, reused real API key, or simultaneous
+real arming rejects demo writes. Demo results do not automatically set the real
+execution validation flag. The demo endpoint has not been tested with actual
+demo credentials here. Stop the demo when flat and disable its flag before
+considering live arming.

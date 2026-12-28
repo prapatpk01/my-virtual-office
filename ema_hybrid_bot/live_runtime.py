@@ -13,8 +13,9 @@ from pathlib import Path
 import pandas as pd
 from decimal import Decimal
 
-from bitget_live import Ledger, Transport, armed, positive, PRODUCT
+from bitget_live import Ledger, Transport, DemoTransport, demo_requested, armed, positive, PRODUCT
 from live_readiness import audit, log_report, configured_symbols
+from live_protection import stop_for, plan_side, STOP_TYPES
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -75,24 +76,18 @@ class Runner:
         result = {}
         for row in snap['positions']:
             key = (row['symbol'], row['holdSide'])
-            if key in result or row.get('marginCoin') != 'USDT':
+            if key in result or str(row.get('marginCoin','')).upper() != 'USDT':
                 raise ValueError('unexpected position')
             result[key] = row
         return result
 
-    def stop(self, snap, p):
-        matches = [r for r in snap['protection'] if r.get('symbol')==p['market']
-                   and r.get('holdSide')==p['side'] and r.get('planType') in ('loss_plan','pos_loss')]
-        if len(matches)!=1:
-            raise ValueError('unique exchange stop not verified')
-        r=matches[0]
-        if positive(r['triggerPrice']) != positive(p['sl']) or _numeric_optional(r.get('executePrice')) != 0:
-            raise ValueError('exchange stop mismatch')
-        if r['planType']=='loss_plan' and positive(r['size']) != positive(p['qty']):
-            raise ValueError('exchange stop quantity mismatch')
-        if not r.get('orderId'):
-            raise ValueError('stop id missing')
-        return r
+    def stop(self, snap, p, **kwargs):
+        return stop_for(snap['protection'],p,**kwargs)
+
+    def check_leg(self, row, p):
+        if (positive(row['total'])!=positive(p['qty']) or row.get('marginMode')!='crossed'
+                or row.get('posMode')!='hedge_mode' or positive(row['leverage'])!=20):
+            raise ValueError('position mismatch')
 
     def reconcile(self, snap):
         actual=self.positions(snap)
@@ -106,15 +101,15 @@ class Runner:
                 self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
                 self.t.ledger.save()
                 continue
-            if positive(row['total']) != positive(p['qty']) or row.get('marginMode')!='crossed' or row.get('posMode')!='hedge_mode' or positive(row['leverage'])!=20:
-                raise ValueError('position mismatch')
-            self.stop(snap,p)
+            self.check_leg(row,p)
             if p.get('needs_lock'):
-                raise ValueError('TP1 lock unfinished; manual review')
+                self.stop(snap,p,allow_old_size=p.get('pretrim_qty'))
+            else:
+                self.stop(snap,p)
         if actual or snap['orders'] or snap['trigger'] or snap['trailing']:
             raise ValueError('foreign exposure/orders; manual review required')
         expected={(p['market'],p['side']) for p in self.data['positions'].values()}
-        if any((r.get('symbol'),r.get('holdSide')) not in expected or r.get('planType') not in ('loss_plan','pos_loss') for r in snap['protection']):
+        if any(r.get('planType') not in STOP_TYPES or (r.get('symbol'),plan_side(r)) not in expected for r in snap['protection']):
             raise ValueError('foreign protection plan')
 
     async def scan(self, s, snap):
@@ -145,13 +140,15 @@ class Runner:
         else:return
         sl=self.price(s,sl)
         qty=self.amount(s,400/entry); trim=self.amount(s,qty*Decimal('.7'))
-        self.amount(s,qty-trim)
-        if trim>=qty:return
+        if self.amount(s,qty-trim)!=qty-trim or trim>=qty:return
         rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty))
         if quality!='PASS' or (2*FEE*entry+max(q[2]-q[1],.0002*entry))/risk>.2:return
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s in self.data['positions'] or len(self.data['positions'])>=4:return
         if fresh['balance']['cross_available'] is None or fresh['balance']['cross_available']<Decimal('21'):return
+        permissions=await self.t.permissions()
+        if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
+            LOG.warning('[LIVE ENTRY BLOCK] API permissions not safe for trading');return
         market=self.market(s)['id'];self.t.check_account(await self.t.account(market))
         filled,fill,oid=await self.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
@@ -159,17 +156,56 @@ class Runner:
         if actual_risk<=0 or (atr is not None and not risk_ok(float(fill),float(sl),atr,side)):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         _,tp1,tp2=pr.plan(float(fill),float(actual_risk),side)
-        p=dict(market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,entry_order=oid,opened_at=now,exit_orders=[])
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
-        if row is None or positive(row['total'])!=filled:raise ValueError('fill/position mismatch')
+        if row is None:raise ValueError('fill/position mismatch')
+        self.check_leg(row,p)
         self.stop(after,p)
         self.data['positions'][s]=p
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
         else:st.setdefault('v31b',{})['consumed_event']=ns['event']
         self.t.commit();LOG.info('[LIVE FILLED] %s %s actual qty=%s entry=%s SL=%s',s,side,filled,fill,sl)
 
+    async def finish_lock(self,s,p,snap):
+        """Resume only a known TP1 fill. Never cancel an existing stop."""
+        old=self.stop(snap,p,allow_old_size=p.get('pretrim_qty'))
+        d=1 if p['side']=='long' else -1
+        lock=self.price(s,positive(p['entry'])+d*Decimal('.15')*positive(p['risk']))
+        if d*(lock-positive(p['sl']))<=0:
+            raise ValueError('lock would not tighten stop')
+        args=dict(symbol=p['market'],productType=PRODUCT,marginCoin='USDT',orderId=old['orderId'],
+                  triggerPrice=str(lock),triggerType=old['triggerType'],executePrice='0',
+                  size='' if old['planType']=='pos_loss' else p['qty'])
+        await self.t.mutate('privateMixPostV2MixOrderModifyTpslOrder',args,
+                          dict(kind='lock',symbol=s,target=str(lock),stop_id=old['orderId']))
+        self.confirm_lock(await self.t.snapshot())
+
+    def confirm_lock(self,snap):
+        """Read-only reconciliation of ambiguous modify response after restart.
+        No resubmission if the exchange does not prove the expected outcome.
+        """
+        pending=self.data['pending']
+        if not pending or pending.get('kind')!='lock':
+            raise RuntimeError('no recoverable lock intent')
+        p=self.data['positions'].get(pending.get('symbol'))
+        if not p or not p.get('needs_lock'):
+            raise RuntimeError('no matching TP1 state')
+        row=self.positions(snap).get((p['market'],p['side']))
+        if row is None:
+            raise RuntimeError('position flat during lock; manual review')
+        self.check_leg(row,p)
+        stop=self.stop(snap,p,target=pending['target'])
+        if stop['orderId']!=pending['stop_id']:
+            raise ValueError('lock order id mismatch')
+        p['sl']=pending['target'];p['needs_lock']=False
+        p.pop('pretrim_qty',None)
+        self.t.commit()
+        LOG.info('[LIVE TP1] %s BE lock exchange verified=%s',pending['symbol'],p['sl'])
+
     async def manage(self,s,p,snap):
+        if p.get('needs_lock'):
+            return await self.finish_lock(s,p,snap)
         ticker=await self.t.ex.fetch_ticker(s);q=pr.quote(ticker)
         if not q:return
         d=1 if p['side']=='long' else -1;px=q[1] if d==1 else q[2]
@@ -177,10 +213,15 @@ class Runner:
         hit1=not p['trimmed'] and d*(px-p['tp1'])>=0
         if not hit1 and not hit2:return
         trim=self.amount(s,qty*Decimal('.7')) if hit1 else qty
-        if hit1:self.amount(s,qty-trim)
+        if hit1 and (trim>=qty or self.amount(s,qty-trim)!=qty-trim):
+            raise ValueError('invalid TP1 runner quantity')
+        # GET immediately before close; do not send on stale snapshot.
+        fresh=await self.t.snapshot();self.reconcile(fresh)
+        if s not in self.data['positions']:return
         actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,'ema-'+uuid.uuid4().hex)
         if actual!=trim:raise ValueError('close fill mismatch')
-        p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill)))
+        p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
+                                     **self.t.confirmed_fill_metadata()))
         remaining=qty-actual
         after=await self.t.snapshot();row=self.positions(after).get((p['market'],p['side']))
         if remaining==0:
@@ -189,39 +230,30 @@ class Runner:
             del self.data['positions'][s];self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
             self.t.commit();return
         if row is None or positive(row['total'])!=remaining:raise ValueError('partial reconciliation failed')
-        p['qty']=str(remaining);p['trimmed']=True;p['needs_lock']=True
-        # Verify stop on remaining leg before starting second mutation. Never cancel
-        # an existing protective stop to replace it. If Bitget removed it, halt.
-        stop=self.stop(after,p)
-        lock=self.price(s,positive(p['entry'])+d*Decimal('.15')*positive(p['risk']))
+        p['qty']=str(remaining);p['trimmed']=True;p['needs_lock']=True;p['pretrim_qty']=str(qty)
+        self.check_leg(row,p)
+        # Some Bitget plans preserve the pre-trim size until modified. Require
+        # the exact original protective trigger; only resize/tighten that plan.
+        self.stop(after,p,allow_old_size=qty)
         self.t.commit()
-        args=dict(symbol=p['market'],productType=PRODUCT,marginCoin='USDT',orderId=stop['orderId'],
-                  triggerPrice=str(lock),triggerType=stop['triggerType'],executePrice='0',
-                  size='' if stop['planType']=='pos_loss' else str(remaining))
-        await self.t.mutate('privateMixPostV2MixOrderModifyTpslOrder',args,dict(kind='lock'))
-        p['sl']=str(lock);self.stop(await self.t.snapshot(),p);p['needs_lock']=False;self.t.commit()
-        LOG.info('[LIVE TP1] %s actual trim=%s BE lock=%s',s,actual,lock)
-
-
-def _numeric_optional(x):
-    # Unknown execute price is not proof of a market stop.
-    return Decimal(str(x)) if x not in (None,'') else None
+        await self.finish_lock(s,p,after)
 
 
 async def run(core):
     ledger=None;t=None
     try:
-        ledger=Ledger(os.environ.get('STATE_DIR','state'))
-        t=Transport.connect(ledger)
+        demo=demo_requested()
+        ledger=Ledger(os.environ.get('STATE_DIR','state'),demo=demo)
+        t=(DemoTransport if demo else Transport).connect(ledger)
         # A restart must not lose a pending mutation. Require an actual mounted
         # Railway volume, not merely an ephemeral /data directory.
         mount=os.getenv('RAILWAY_VOLUME_MOUNT_PATH','')
         state=Path(os.environ.get('STATE_DIR','state')).resolve()
         persistent=bool(mount and Path(mount).is_mount() and state.is_relative_to(Path(mount).resolve()))
-        is_armed=armed() and persistent
+        is_armed=(t.can_mutate() if demo else armed()) and persistent
         if armed() and not persistent:
             LOG.warning('[EMA BITGET] arming blocked: persistent Railway volume not verified')
-        LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max 4', 'LIVE ARMED EXPERIMENTAL' if is_armed else 'LIVE STANDBY GET ONLY')
+        LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max 4', ('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else ('LIVE ARMED EXPERIMENTAL' if is_armed else 'LIVE STANDBY GET ONLY'))
         runner=Runner(t,core) if is_armed else None
         if runner:await t.ex.load_markets()
         last_audit = 0.0
@@ -230,16 +262,19 @@ async def run(core):
                 async with asyncio.timeout(90):
                     snap=await t.snapshot()
                     LOG.info('[EMA BITGET] %s GET OK | funded=%s | positions=%d | orders=%d | plans=%d | pending_intent=%s',
-                        'ARMED' if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
+                        ('DEMO' if demo else 'ARMED') if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
                         log_report(LOG,await audit(t,snap,persistent))
                         last_audit=time.monotonic()
                     if runner:
-                        if ledger.data['pending'] is not None:raise RuntimeError('unresolved intent')
+                        if ledger.data['pending'] is not None:
+                            if ledger.data['pending'].get('kind')=='lock':
+                                runner.confirm_lock(snap)
+                            else:raise RuntimeError('unresolved intent')
                         runner.reconcile(snap)
                         for s,p in list(ledger.data['positions'].items()):
-                            await runner.manage(s,p,snap)
+                            await runner.manage(s,p,await t.snapshot())
                         for s in runner.symbols:
                             if ledger.data['pending'] is not None:break
                             await runner.scan(s,snap)

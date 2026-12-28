@@ -13,7 +13,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.tmp=tempfile.TemporaryDirectory();self.ledger=Ledger(self.tmp.name)
         self.exchange=type('Exchange',(),{})()
         self.exchange.privateMixPostV2MixOrderPlaceOrder=AsyncMock(return_value={'code':'00000','data':{'orderId':'id'}})
-        self.exchange.privateMixGetV2MixOrderDetail=AsyncMock(return_value={'code':'00000','data':{'state':'filled','baseVolume':'0.01','priceAvg':'100','orderId':'id'}})
+        self.exchange.privateMixGetV2MixOrderDetail=AsyncMock(return_value={'code':'00000','data':{'state':'filled','baseVolume':'0.01','priceAvg':'100','orderId':'id','symbol':'BTCUSDT','clientOid':'oid','posSide':'long','tradeSide':'open','marginCoin':'USDT','fee':'-0.06'}})
         self.t=Transport(self.exchange,self.ledger,ENV)
     async def asyncTearDown(self):
         self.ledger.close();self.tmp.cleanup()
@@ -39,6 +39,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             filled,price,oid=await self.t.order('BTCUSDT','long','open','.02','oid','99')
         self.assertEqual(str(filled),'0.01');self.assertEqual(str(price),'100');self.assertEqual(oid,'id')
         self.assertEqual(self.ledger.data['pending']['oid'],'oid')
+        self.assertEqual(self.t.confirmed_fill_metadata(),{'fee':'-0.06'})
         with self.assertRaises(RuntimeError):await self.t.order('BTCUSDT','long','open','.01','other','99')
         self.exchange.privateMixPostV2MixOrderPlaceOrder.assert_awaited_once()
     async def test_ambiguous_write_persisted(self):
@@ -47,6 +48,13 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.ledger.close();self.ledger=Ledger(self.tmp.name);self.t.ledger=self.ledger
         self.assertEqual(self.ledger.data['pending']['oid'],'oid')
         with self.assertRaises(RuntimeError):await self.t.order('BTCUSDT','short','open','.01','other','101')
+        self.exchange.privateMixPostV2MixOrderPlaceOrder.assert_awaited_once()
+    async def test_fill_identity_mismatch_halts(self):
+        self.exchange.privateMixGetV2MixOrderDetail.return_value['data']['clientOid']='foreign'
+        with patch('bitget_live.asyncio.sleep',new=AsyncMock()):
+            with self.assertRaises(ValueError):
+                await self.t.order('BTCUSDT','long','open','.02','oid','99')
+        self.assertIsNotNone(self.ledger.data['pending'])
         self.exchange.privateMixPostV2MixOrderPlaceOrder.assert_awaited_once()
     def test_account_mode(self):
         a=dict(marginMode='crossed',posMode='hedge_mode',crossedMarginLeverage='20')
