@@ -810,6 +810,14 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
                 "[BITGET READ-ONLY] AUTH=SUCCESS account=REAL productType=USDT-FUTURES available=%s equity=%s",
                 amount(available), amount(equity),
             )
+        # Adapted from Adaptive's read-only startup inventory. Keep it entirely
+        # separate from the Sentinel strategy, paper journal and order path.
+        from trading.sentinel_account_readonly import account_inventory
+        inventory = await account_inventory(account)
+        logger.info(
+            "[BITGET READ-ONLY] INVENTORY positions=%s open_orders_first_response=%s protection_plans_first_response=%s",
+            inventory["positions"], inventory["open_orders"], inventory["protection_plans"],
+        )
         return "SUCCESS"
     except Exception as exc:
         # Do not log raw HTTP/CCXT errors, headers, bodies or credentials.
