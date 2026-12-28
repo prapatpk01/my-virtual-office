@@ -111,6 +111,18 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(S,self.ledger.data['positions'])
         self.assertEqual(self.ledger.data['closed'][-1]['reason'],'UNVERIFIED_SL_EMERGENCY_EXIT')
         self.runner.t.order.assert_awaited_once()
+    async def test_risk_cap_emergency_with_second_owned_protected_leg(self):
+        self.runner.pilot=True
+        a=dict(position(),market='XAUUSDT',emergency_exit=True,emergency_reason='RISK_CAP_AFTER_FILL')
+        b=position();gold='XAU/USDT:USDT'
+        self.ledger.data['positions'].update({gold:a,S:b})
+        both=snap(a);both['protection']=snap(b)['protection'];both['positions']+=snap(b)['positions']
+        self.runner.t.snapshot.side_effect=[both,snap(b)]
+        self.runner.t.order.return_value=(Decimal('10'),Decimal('99'),'emergency')
+        await self.runner.emergency_close(gold,a)
+        self.assertIn(S,self.ledger.data['positions']);self.assertNotIn(gold,self.ledger.data['positions'])
+        self.assertEqual(self.ledger.data['closed'][-1]['reason'],'RISK_CAP_EMERGENCY_EXIT')
+        self.assertEqual(self.runner.t.order.call_args.args[0],'XAUUSDT')
     async def test_pilot_emergency_foreign_block(self):
         self.runner.pilot=True
         p=dict(position(),emergency_exit=True);self.ledger.data['positions'][S]=p

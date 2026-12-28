@@ -46,13 +46,26 @@ def pilot_used(state):
         raise ValueError('invalid pilot attempt ledger')
     return set(markets) | ({'BTCUSDT'} if state.get('pilot_attempted') and not markets else set())
 
+def pilot_slots(env=os.environ):
+    # Previous pilots default to one; the user explicitly configures two.
+    try:
+        n=Decimal(env.get('MAX_POSITIONS','1'))
+        return min(2,int(n)) if n in (1,2,3,4) else 0
+    except (ArithmeticError,TypeError,ValueError):return 0
+
 def pilot_can_open(state,env,symbol):
     allowed=pilot_symbols(env)
     market=next((m for m,s in PILOT_MARKETS.items() if s==symbol),None)
     used=pilot_used(state)
     if (symbol not in allowed or market in used or state['pending'] is not None
-        or state['positions'] or state.get('pilot_halted')):
+        or symbol in state['positions'] or len(state['positions'])>=pilot_slots(env) or state.get('pilot_halted')):
         return False
+    # Another leg is eligible only if it is bot-owned, already consumed,
+    # and its durable lifecycle has no unresolved protection transition.
+    for key,p in state['positions'].items():
+        if (PILOT_MARKETS.get(p.get('market'))!=key or p.get('market') not in used
+                or p.get('emergency_exit') or p.get('needs_lock')):
+            return False
     # Any prior close not attributed to an already consumed pilot blocks rollout.
     for row in state['closed']:
         if row.get('market') not in used or row.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT':
@@ -194,7 +207,7 @@ class Transport:
         return payload(await getattr(self.ex, method)(args))
 
     def enforce_pilot(self,method,args,intent):
-        # Persist one attempt per allowed market, at most one open leg globally.
+        # Persist one attempt per allowed market, at most the configured number (hard maximum two) globally.
         state=self.ledger.data
         market=args.get('symbol')
         symbol=PILOT_MARKETS.get(market)

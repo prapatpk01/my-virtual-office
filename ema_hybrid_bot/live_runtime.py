@@ -14,12 +14,13 @@ from pathlib import Path
 import pandas as pd
 from decimal import Decimal
 
-from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, armed, positive, PRODUCT
+from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, pilot_slots, armed, positive, PRODUCT
 from live_readiness import audit, log_report, configured_symbols, audit_xau
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
 import live_xau
+import live_risk as lr
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -197,7 +198,9 @@ class Runner:
         self.scan_stage='ENTRY_PRECISION'
         try:
             sl=self.price(s,sl)
-            qty=self.amount(s,400/entry); trim=self.amount(s,qty*Decimal('.7'))
+            qty=self.amount(s,lr.desired_qty(entry,sl,side,q[1],q[2])); trim=self.amount(s,qty*Decimal('.7'))
+            if lr.estimate(qty,entry,sl,side,q[1],q[2])>lr.TARGET:
+                LOG.info('[LIVE ENTRY BLOCK] %s | RISK_TARGET',s);return
             if self.amount(s,qty-trim)!=qty-trim or trim>=qty:
                 LOG.info('[LIVE ENTRY BLOCK] %s | TP_SPLIT_PRECISION',s);return
         except EntryConstraint as exc:
@@ -213,14 +216,28 @@ class Runner:
         if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
             LOG.warning('[LIVE ENTRY BLOCK] API permissions not safe for trading');return
         market=self.market(s)['id'];self.t.check_account(await self.t.account(market))
+        quote=pr.quote(await self.t.ex.fetch_ticker(s))
+        if not quote:return
+        live_entry=quote[2] if side=='long' else quote[1]
+        if not lr.entry_ok(qty,live_entry,sl,side,quote[1],quote[2],fresh['balance']['cross_available']):
+            LOG.info('[LIVE ENTRY BLOCK] %s | RISK_OR_MARGIN_AFTER_REQUOTE',s);return
+        # Recheck the existing execution-quality gate against the fresh quote.
+        _,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty))
+        if quality!='PASS':return
+        planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
+        LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
         self.scan_stage='ENTRY_ORDER'
         filled,fill,oid=await self.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
         actual_risk=(fill-sl) if side=='long' else (sl-fill)
-        if actual_risk<=0 or (atr is not None and not risk_ok(float(fill),float(sl),atr,side)):
+        geometry_ok=actual_risk>0 and (atr is None or risk_ok(float(fill),float(sl),atr,side))
+        fill_risk=lr.estimate(filled,fill,sl,side,quote[1],quote[2]) if actual_risk>0 else None
+        cap_breach=fill_risk is None or fill_risk>lr.HARD_CAP
+        try:_,tp1,tp2=pr.plan(float(fill),float(actual_risk),side)
+        except ValueError:geometry_ok=False;tp1=tp2=0
+        if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
-        _,tp1,tp2=pr.plan(float(fill),float(actual_risk),side)
-        p=dict(entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
         if row is None:raise ValueError('fill/position mismatch')
@@ -240,16 +257,19 @@ class Runner:
                         row=self.positions(after).get((market,side))
                         if row is None:raise ValueError('position vanished before stop verification')
                         self.check_leg(row,p)
-            if not stop_ok:
-                p['emergency_exit']=True
+            if not stop_ok or cap_breach or not geometry_ok:
+                reason='RISK_CAP_AFTER_FILL' if cap_breach else ('INVALID_FILL_GEOMETRY' if not geometry_ok else 'SL_NOT_VERIFIED')
+                p['emergency_exit']=True;p['emergency_reason']=reason
                 self.data['pilot_halted']=True
                 self.data['positions'][s]=p
                 self.t.commit()
-                LOG.error('[LIVE PILOT] initial stop unverified; attempting owned-leg emergency exit')
-                self.alert(f'⚠️ EMA HYBRID — {s} SL not verified; attempting emergency exit')
+                LOG.error('[LIVE PILOT] %s | fill_risk=%s | attempting owned-leg emergency exit',reason,fill_risk)
+                self.alert(f'⚠️ EMA HYBRID — {s} {reason}; attempting emergency exit')
                 await self.emergency_close(s,p)
                 return
-        else:self.stop(after,p)
+        else:
+            self.stop(after,p)
+            if cap_breach:raise ValueError('fill risk above cap; native stop retained; manual review')
         self.data['positions'][s]=p
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
         else:st.setdefault('v31b',{})['consumed_event']=ns['event']
@@ -304,8 +324,12 @@ class Runner:
             self.reconcile(fresh)
             return
         self.check_leg(row,p)
-        if len(legs)!=1 or fresh['orders'] or fresh['trigger'] or fresh['trailing']:
-            raise RuntimeError('foreign exposure or orders during emergency')
+        # With two slots, another *verified owned* leg is permissible; foreign
+        # exposure or unexpected orders still halt the emergency mutation.
+        try:self.reconcile(fresh)
+        except (ValueError,KeyError,TypeError) as exc:
+            raise RuntimeError('foreign exposure or orders during emergency') from exc
+        if s not in self.data['positions']:return
         actual,fill,oid=await self.t.order(p['market'],p['side'],'close',
                     positive(p['qty']),'ema-'+uuid.uuid4().hex)
         if actual!=positive(p['qty']):raise ValueError('emergency close fill mismatch')
@@ -315,7 +339,7 @@ class Runner:
         p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
                                      **self.t.confirmed_fill_metadata()))
         self.data['closed'].append(dict(p,closed_at=int(time.time()),
-                                     reason='UNVERIFIED_SL_EMERGENCY_EXIT',net_pnl=None))
+                                     reason=('RISK_CAP_EMERGENCY_EXIT' if p.get('emergency_reason')=='RISK_CAP_AFTER_FILL' else 'UNVERIFIED_SL_EMERGENCY_EXIT'),net_pnl=None))
         del self.data['positions'][s]
         self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
         self.t.commit()
@@ -377,9 +401,9 @@ async def run(core):
             LOG.warning('[EMA BITGET] arming blocked: persistent Railway volume not verified')
         pilot=pilot_requested() and not demo
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
-            ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | one attempt per asset | max one open' if pilot else 'LIVE ARMED EXPERIMENTAL')
+            ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | one attempt per asset | max '+str(pilot_slots(t.env))+' open | Cross | Risk $3/$5' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
-        LOG.info('[EMA BITGET] %s | XAU pilot=%s | x20 / $20 max margin / max %s',mode,live_xau.SYMBOL in pilot_symbols(),1 if pilot else 4)
+        LOG.info('[EMA BITGET] %s | XAU pilot=%s | x20 / $20 max margin / max %s',mode,live_xau.SYMBOL in pilot_symbols(),pilot_slots(t.env) if pilot else 4)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
         tg=LiveTelegram(ledger,mode,exchange=t.ex);tg.start()
@@ -391,7 +415,7 @@ async def run(core):
                 await t.ex.load_markets()
                 for symbol in candidate.symbols:candidate.market(symbol)
                 runtime_config='PASS'
-                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=%s | markets=%s',candidate.strat.strategy_version,','.join(candidate.symbols))
+                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=%s | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
                 if is_armed:
                     runner=candidate
                     runner.telegram=tg
@@ -426,8 +450,10 @@ async def run(core):
                         runner.reconcile(snap)
                         if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):
                             LOG.info('[LIVE PILOT] no remaining eligible attempts; new entries locked; manual review required')
-                        for s,p in list(ledger.data['positions'].items()):
-                            await runner.manage(s,p,await t.snapshot())
+                        for s in list(ledger.data['positions']):
+                            fresh=await t.snapshot();runner.reconcile(fresh)
+                            p=ledger.data['positions'].get(s)
+                            if p:await runner.manage(s,p,fresh)
                         for s in runner.symbols:
                             if pilot and (not readiness.get('readiness_ok') or (s==live_xau.SYMBOL and not readiness.get('xau_probe',{}).get('ready'))):
                                 break

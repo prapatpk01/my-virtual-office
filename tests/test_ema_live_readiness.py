@@ -39,6 +39,18 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await audit(self.t,self.snap,False,{}))['readiness_ok'])
         self.snap['positions'].append({})
         self.assertFalse((await audit(self.t,self.snap,True,{}))['readiness_ok'])
+    async def test_verified_owned_leg_allows_two_slots_not_foreign(self):
+        from types import SimpleNamespace
+        from test_ema_live_lifecycle import position,snap
+        p=position();self.t.ledger=SimpleNamespace(data={'positions':{'BTC/USDT:USDT':p},'pilot_attempted_markets':['BTCUSDT'],'pending':None})
+        e={'EMA_LIVE_PILOT':'true','MAX_POSITIONS':'2'}
+        snapshot=snap(p);snapshot['balance']=self.snap['balance']
+        report=await audit(self.t,snapshot,True,e)
+        self.assertTrue(report['owned_protected']);self.assertTrue(report['readiness_ok']);self.assertFalse(report['flat'])
+        snapshot['protection']=[]
+        self.assertFalse((await audit(self.t,snapshot,True,e))['readiness_ok'])
+        snapshot=snap(p);snapshot['balance']=self.snap['balance'];snapshot['orders']=[{}]
+        self.assertFalse((await audit(self.t,snapshot,True,e))['readiness_ok'])
     async def test_insufficient_margin(self):
         self.snap['balance']['cross_available']=Decimal('10')
         self.assertFalse((await audit(self.t,self.snap,True,{}))['readiness_ok'])

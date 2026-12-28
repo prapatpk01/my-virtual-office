@@ -14,10 +14,11 @@ from live_runtime import Runner,EntryConstraint,exchange_error_code
 
 class Gold(unittest.IsolatedAsyncioTestCase):
     def test_qty_cap(self):
-        q,cap=x.planned_qty('200','4000','20','.15')
+        import live_risk as lr
+        q=lr.desired_qty('4000','3980','long','3999.9','4000')
         self.assertLessEqual(q*Decimal('4000'),Decimal('400'))
-        self.assertLessEqual(q*Decimal('20')*Decimal('1.15'),cap)
-        self.assertEqual(cap,Decimal('.5'))
+        self.assertLessEqual(lr.estimate(q,'4000','3980','long','3999.9','4000'),lr.TARGET)
+        self.assertEqual(lr.HARD_CAP,Decimal('5'))
     def test_contract_entry_limits(self):
         c=dict(minTradeNum='0.01',sizeMultiplier='0.01',minTradeUSDT='5',maxMarketOrderQty='2',pricePlace='2',priceEndStep='5')
         for qty,entry,sl,reason in [

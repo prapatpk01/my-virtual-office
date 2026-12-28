@@ -1,6 +1,6 @@
 """XAU V1.1 strategy-specific LIVE pilot adapter.
 Signal and session logic unchanged; use confirmed fills, native stop, single TP,
-existing XAU 0.25% planned risk cap, and $20 maximum margin.
+shared $3 target / $5 hard estimated risk cap, and $20 maximum margin.
 """
 from __future__ import annotations
 import asyncio
@@ -10,6 +10,7 @@ import uuid
 from decimal import Decimal
 import pandas as pd
 import primary_runtime as pr
+import live_risk as lr
 import xau_paper_engine as xp
 from bitget_live import pilot_can_open, positive, PRODUCT, xau_pilot_enabled
 
@@ -17,11 +18,6 @@ LOG=logging.getLogger('ema_xau_live')
 SYMBOL='XAU/USDT:USDT'
 ENGINE='XAU_V11_LIVE_PILOT'
 FEE=.0006
-
-def planned_qty(equity, entry, risk, cost_r):
-    cap=positive(equity)*Decimal(str(xp.RISK_PCT))
-    unit=positive(risk)*(1+Decimal(str(cost_r)))
-    return min(Decimal('400')/positive(entry),cap/unit),cap
 
 def calendar(r):
     if not hasattr(r,'xau_calendar'):r.xau_calendar=xp.Calendar()
@@ -93,7 +89,7 @@ async def scan(r,s,snap):
     if not pilot_can_open(r.data,r.t.env,s):return
     available=fresh['balance'].get('cross_available')
     if available is None:return wait('MARGIN_UNAVAILABLE')
-    desired,cap=planned_qty(fresh['balance']['equity'],entry,plan['risk'],plan['cost_r'])
+    desired,cap=lr.desired_qty(entry,p['sl'],side,q[1],q[2]),lr.HARD_CAP
     r.scan_stage='XAU_QTY_PRECISION'
     try:qty=r.amount(s,desired)
     except ValueError as exc:
@@ -101,22 +97,31 @@ async def scan(r,s,snap):
         reason=str(exc) if type(exc).__name__=='EntryConstraint' else 'RISK_OR_MIN_LOT_BLOCK'
         LOG.info('[LIVE XAU SIZE BLOCK] %s | desired_base=%s | risk_cap=%s | before order',reason,desired,cap)
         return wait(reason)
-    if qty*positive(plan['risk'])*(1+Decimal(str(plan['cost_r'])))>cap:return wait('RISK_CAP')
+    if lr.estimate(qty,entry,p['sl'],side,q[1],q[2])>lr.TARGET:return wait('RISK_TARGET')
     if available<qty*positive(entry)*(Decimal('0.05')+Decimal(str(FEE))):return wait('MARGIN_BLOCK')
     perms=await r.t.permissions()
     if not perms['order_write'] or not perms['position_write'] or perms['withdrawal_write']:return wait('API_PERMISSION_BLOCK')
     r.scan_stage='XAU_CONTRACT_PREFLIGHT'
     if not await market_allowed(r,qty,entry,p['sl']):return wait('CONTRACT_BLOCK')
     market=r.market(s)['id'];r.t.check_account(await r.t.account(market))
+    q2=pr.quote(await r.t.ex.fetch_ticker(s))
+    if not q2:return wait('INVALID_REQUOTE')
+    live_entry=q2[2] if side=='long' else q2[1]
+    _,fresh_plan=xp.executable(p,live_entry,q2[1],q2[2],FEE)
+    if fresh_plan is None or not lr.entry_ok(qty,live_entry,p['sl'],side,q2[1],q2[2],available):
+        return wait('RISK_OR_GEOMETRY_AFTER_REQUOTE')
+    planned_risk=lr.estimate(qty,live_entry,p['sl'],side,q2[1],q2[2])
+    LOG.info('[LIVE XAU RISK] planned=%s target=%s cap=%s qty=%s',planned_risk,lr.TARGET,cap,qty)
     r.scan_stage='XAU_ENTRY_ORDER'
     filled,fill,oid=await r.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(p['sl']))
     r.scan_stage='XAU_FILL_PROTECTION'
     risk=Decimal(p['side'])*(fill-Decimal(str(p['sl'])))
-    reason,actual=xp.executable(p,float(fill),q[1],q[2],FEE)
-    invalid=(actual is None or risk<=0 or filled*positive(actual['risk'])*(1+Decimal(str(actual['cost_r'])))>cap
+    reason,actual=xp.executable(p,float(fill),q2[1],q2[2],FEE)
+    fill_risk=lr.estimate(filled,fill,p['sl'],side,q2[1],q2[2]) if risk>0 else None
+    invalid=(actual is None or risk<=0 or fill_risk is None or fill_risk>cap
              or filled*fill>Decimal('400')*Decimal('1.01'))
     # Keep exact owned leg in the durable ledger, even for an invalid slippage outcome.
-    pos=dict(market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(p['sl']),
+    pos=dict(planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(p['sl']),
              risk=str(risk),tp1=0,tp2=float(fill+Decimal(p['side'])*Decimal(str(xp.RR))*risk),
              trimmed=True,single_tp=True,engine=ENGINE,strategy_version="XAU_V11_M15_LIVE" if m15 else "XAU_V11_LIVE",entry_order=oid,entry_fill_metadata=r.t.confirmed_fill_metadata(),
              opened_at=int(now.timestamp()),exit_orders=[])
@@ -131,7 +136,7 @@ async def scan(r,s,snap):
         except (ValueError,KeyError,TypeError):
             if attempt<2:await asyncio.sleep(1)
     if invalid or not stop_ok:
-        pos['emergency_exit']=True;r.data['pilot_halted']=True;r.data['positions'][s]=pos;r.t.commit()
+        pos['emergency_exit']=True;pos['emergency_reason']='RISK_CAP_AFTER_FILL' if fill_risk is None or fill_risk>cap else 'SL_OR_FILL_INVALID';r.data['pilot_halted']=True;r.data['positions'][s]=pos;r.t.commit()
         r.alert('⚠️ XAU LIVE: invalid fill or unverified SL; attempting owned-leg emergency close')
         await r.emergency_close(s,pos);return
     r.data['positions'][s]=pos;r.t.commit()

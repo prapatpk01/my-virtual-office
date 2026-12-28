@@ -96,6 +96,23 @@ class PilotTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(pilot_can_open(self.ledger.data,self.t.env,s) for s in pilot_symbols(self.t.env)))
         with self.assertRaises(RuntimeError):await self.t.order('XAUUSDT','long','open','.004','oid','99000')
         self.assertEqual(self.ex.privateMixPostV2MixOrderPlaceOrder.await_count,6)
+    async def test_two_slots_and_third_rejected_at_transport(self):
+        self.t.env=dict(ENV,EMA_LIVE_PILOT_SCOPE='ALL_ELIGIBLE',MAX_POSITIONS='2')
+        for market,symbol in [('BTCUSDT','BTC/USDT:USDT'),('SOLUSDT','SOL/USDT:USDT')]:
+            self.ex.privateMixGetV2MixOrderDetail.return_value['data'].update(symbol=market,tradeSide='open')
+            self.assertTrue(pilot_can_open(self.ledger.data,self.t.env,symbol))
+            with patch('bitget_live.asyncio.sleep',new=AsyncMock()):
+                await self.t.order(market,'long','open','.004','oid','99000')
+            self.ledger.data['positions'][symbol]=dict(market=market,side='long',qty='.004')
+            self.t.commit()
+        self.assertFalse(pilot_can_open(self.ledger.data,self.t.env,'CL/USDT:USDT'))
+        with self.assertRaises(RuntimeError):await self.t.order('CLUSDT','long','open','.004','oid','99000')
+        self.assertEqual(self.ex.privateMixPostV2MixOrderPlaceOrder.await_count,2)
+        del self.ledger.data['positions']['BTC/USDT:USDT']
+        self.assertTrue(pilot_can_open(self.ledger.data,self.t.env,'CL/USDT:USDT'))
+        self.assertFalse(pilot_can_open(self.ledger.data,self.t.env,'BTC/USDT:USDT'))
+        self.ledger.data['positions']['SOL/USDT:USDT']['needs_lock']=True
+        self.assertFalse(pilot_can_open(self.ledger.data,self.t.env,'CL/USDT:USDT'))
     async def test_multi_timeout_and_emergency_global_block(self):
         self.t.env=dict(ENV,EMA_LIVE_PILOT_SCOPE='ALL_ELIGIBLE')
         self.ex.privateMixPostV2MixOrderPlaceOrder.side_effect=TimeoutError

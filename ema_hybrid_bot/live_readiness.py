@@ -3,7 +3,8 @@ from __future__ import annotations
 from decimal import Decimal
 import os
 import asyncio
-from bitget_live import positive, PRODUCT, xau_pilot_enabled
+from bitget_live import positive, PRODUCT, xau_pilot_enabled, pilot_requested, pilot_slots, pilot_used, PILOT_MARKETS
+from live_protection import stop_for, plan_side, STOP_TYPES
 
 SYMBOLS=('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT')
 
@@ -23,13 +24,33 @@ def mode_summary(row):
                 position=pos if pos in ('hedge_mode','one_way_mode') else 'UNKNOWN',
                 leverage=leverage)
 
+def owned_protected(transport,snap,env):
+    # Verify an already-open bot leg without treating foreign exposure as safe.
+    if not pilot_requested(env) or pilot_slots(env)<2 or not transport.ledger:return False
+    try:
+        state=transport.ledger.data;owned=state['positions']
+        if not owned or state.get('pending') is not None or state.get('pilot_halted') or len(owned)>pilot_slots(env):return False
+        if any(snap[k] for k in ('orders','trigger','trailing')):return False
+        legs={(r['symbol'],r['holdSide']):r for r in snap['positions']}
+        if len(legs)!=len(snap['positions']) or len(legs)!=len(owned):return False
+        for key,p in owned.items():
+            if (PILOT_MARKETS.get(p['market'])!=key or p['market'] not in pilot_used(state)
+                    or p.get('emergency_exit') or p.get('needs_lock')):return False
+            r=legs.pop((p['market'],p['side']))
+            if (str(r['marginCoin']).upper()!='USDT' or r['marginMode']!='crossed' or r['posMode']!='hedge_mode'
+                    or positive(r['leverage'])!=20 or positive(r['total'])!=positive(p['qty'])):return False
+            stop_for(snap['protection'],p)
+        expected={(p['market'],p['side']) for p in owned.values()}
+        return not legs and all(r.get('planType') in STOP_TYPES and (r.get('symbol'),plan_side(r)) in expected for r in snap['protection'])
+    except (ValueError,KeyError,TypeError,ArithmeticError):return False
+
 async def audit(transport, snap, persistent, env=os.environ):
     """No POSTs, no ledger edits, no account mode changes. Independent probes."""
     available=snap['balance'].get('cross_available')
     result=dict(persistent=bool(persistent),funded=snap['balance']['funded'],
                 margin_ready=available is not None and available>=Decimal('21'),
                 flat=not any(snap[k] for k in ('positions','orders','trigger','trailing','protection')),
-                permission=None, symbols={})
+                permission=None, symbols={}, owned_protected=owned_protected(transport,snap,env))
     try:
         result['permission']=await transport.permissions()
     except Exception as exc:
@@ -48,7 +69,7 @@ async def audit(transport, snap, persistent, env=os.environ):
             result['symbols'][symbol]=summary
         except Exception as exc:
             result['symbols'][symbol]=dict(ready=False,error=type(exc).__name__)
-    result['readiness_ok']=(result['persistent'] and result['funded'] and result['flat']
+    result['readiness_ok']=(result['persistent'] and result['funded'] and (result['flat'] or result['owned_protected'])
         and result['margin_ready'] and bool(result['symbols']) and bool(result['permission'])
         and result['permission']['order_write'] and result['permission']['position_write']
         and not result['permission']['withdrawal_write']
@@ -57,8 +78,8 @@ async def audit(transport, snap, persistent, env=os.environ):
 
 def log_report(logger,result):
     p=result['permission'] or {}
-    logger.info('[EMA LIVE READINESS] account_funded=%s margin_ready=%s flat=%s persistent=%s order_write=%s position_write=%s withdrawal_write=%s metadata=%s',
-        result['funded'],result['margin_ready'],result['flat'],result['persistent'],p.get('order_write','UNKNOWN'),
+    logger.info('[EMA LIVE READINESS] account_funded=%s margin_ready=%s flat=%s owned_protected=%s persistent=%s order_write=%s position_write=%s withdrawal_write=%s metadata=%s',
+        result['funded'],result['margin_ready'],result['flat'],result.get('owned_protected',False),result['persistent'],p.get('order_write','UNKNOWN'),
         p.get('position_write','UNKNOWN'),p.get('withdrawal_write','UNKNOWN'),
         result.get('permission_error','OK'))
     for s, x in result['symbols'].items():

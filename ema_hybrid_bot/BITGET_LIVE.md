@@ -124,3 +124,18 @@ close. No chart or funding-inclusive net PnL. Do not disable the scope while
 an XAU position or an unresolved pending intent exists.
 The separate maintenance token `XAU_ONCE_20261228` checks public leverage
 limits and account flatness before a one-time XAU-only setting change.
+
+## LIVE risk and two-slot policy (operator update)
+The LIVE strategy sizes toward 3 USDT estimated loss at initial SL, including
+round-trip taker fees and spread reserve, capped at 400 USDT notional (20 USDT
+margin at x20). The pre-order re-quote and confirmed fill are checked against
+5 USDT; an over-cap confirmed pilot fill uses the existing bounded owned-leg
+emergency exit. A minimum lot or invalid TP split blocks entry rather than
+rounding up. This replaces XAU's 0.25% equity sizing in LIVE only. Funding,
+actual slippage, gaps and liquidation can exceed the estimate; cross margin
+exposes shared collateral. PAPER logic and strategy/TP/SL geometry are unchanged.
+Set service MAX_POSITIONS=2 for up to two concurrent bot-owned positions.
+One attempt per asset remains. A second leg requires reconciliation and
+verified native protection of the first; foreign exposure, pending mutations,
+unverified SL, and emergency state block new entries. No new branch or
+exchange leverage/margin-setting mutation is required.
