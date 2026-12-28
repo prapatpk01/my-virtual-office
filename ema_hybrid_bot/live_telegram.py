@@ -63,7 +63,8 @@ class LiveTelegram:
         # or the ordinary text-alert sender. No exchange calls from this worker.
         if not self.enabled:return
         try:
-            self.chart_queue.put_nowait((frame.copy(),symbol,dict(pos),event,tf,exit_price))
+            report=dict(pos,entry_fill_metadata=dict(pos.get('entry_fill_metadata') or {}))
+            self.chart_queue.put_nowait((frame.copy(),symbol,report,event,tf,exit_price))
         except Exception as exc:LOG.warning('[EMA LIVE TG] CHART QUEUE SKIP %s',type(exc).__name__)
 
     async def chart_sender(self):
