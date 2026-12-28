@@ -29,6 +29,45 @@ import primary_runtime as pr
 from fx_session import fx_entry_session
 
 LOG = logging.getLogger('ema_bitget_live')
+
+
+class RoutineLogCadence(logging.Filter):
+    """Display-only deduplication; preserve state transitions, warnings and scans."""
+    PREFIXES = ('[EMA BITGET]', '[LIVE PILOT]', '[EMA LIVE READINESS]',
+                '[EMA XAU READ ONLY]', '[EMA XAU CONTRACT GET]')
+
+    def __init__(self):
+        super().__init__()
+        self.last = {}
+
+    def filter(self, record):
+        if record.levelno != logging.INFO:
+            return True
+        try:
+            msg = record.getMessage()
+            if msg.startswith('[EMA BITGET]') and ' GET OK |' in msg:
+                key = 'snapshot'
+            elif msg.startswith('[LIVE PILOT] no remaining eligible attempts;'):
+                key = 'pilot_locked'
+            elif msg.startswith('[EMA LIVE READINESS]'):
+                key = 'readiness:' + msg.split(' | ', 1)[0].split('] ', 1)[-1].split('=', 1)[0]
+            elif msg.startswith('[EMA XAU READ ONLY]'):
+                key = 'xau_readiness'
+            elif msg.startswith('[EMA XAU CONTRACT GET]'):
+                key = 'xau_contract'
+            else:
+                return True
+            bucket=int(record.created)//900
+            previous=self.last.get(key)
+            if previous == (bucket,msg):
+                return False
+            self.last[key]=(bucket,msg)
+            return True
+        except Exception:
+            return True
+
+
+LOG.addFilter(RoutineLogCadence())
 FEE = .0006
 
 
