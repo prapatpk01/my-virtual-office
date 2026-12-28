@@ -106,6 +106,8 @@ class Live:
     async def plans(self, symbol):
         data = await self.api("order/orders-plan-pending", symbol, planType="profit_loss", limit="100")
         rows = data["entrustedList"]
+        if rows is None:
+            rows = []
         if not isinstance(rows, list) or len(rows) >= 100:
             raise ValueError("plans unavailable")
         return rows
@@ -145,6 +147,8 @@ class Live:
             return
         qty = Decimal(str(detail["baseVolume"]))
         if not qty:
+            if detail["state"] == "filled":
+                raise ValueError("filled without quantity")
             if pending["action"] != "entry":
                 raise RuntimeError("exit rejected")
             self.book[symbol] = {"bar":state["bar"],"exit":state.get("exit",0)}
@@ -285,7 +289,7 @@ class Live:
         def valid(q):
             return (float(q)/positive(market["contractSize"]) >= float((limits.get("amount") or {}).get("min") or 0)
                     and float(q)*entry >= float((limits.get("cost") or {}).get("min") or 0))
-        if not valid(qty):
+        if not valid(qty) or not market.get("linear") or market.get("settle") != "USDT" or not market.get("swap"):
             return
         params = dict(orderType="limit",force="ioc",price=px,presetStopLossPrice=stop)
         tp = None
@@ -349,7 +353,13 @@ async def run(config, strategies, telegram, session):
     preflight = os.getenv("SENTINEL_LIVE_ARMED", "").lower() != "true"
     if preflight:
         log.info("Sentinel LIVE preflight only, no order submission")
-    if not all(str(config.get(k) or "").strip() for k in ("api_key","api_secret","api_passphrase")):
+    config = dict(config)
+    for key in ("api_key","api_secret","api_passphrase"):
+        name = "BITGET_"+key.upper()
+        value = os.environ.get(name)
+        config[key] = str(value or "").strip()
+        log.info("Credential %s %s",name,"ABSENT" if value is None else "PRESENT" if config[key] else "EMPTY")
+    if not all(config[k] for k in ("api_key","api_secret","api_passphrase")):
         log.error("Sentinel LIVE LOCKED missing Bitget credentials")
         while True:
             await asyncio.sleep(300)
@@ -380,6 +390,32 @@ async def run(config, strategies, telegram, session):
             log.info("PREFLIGHT OK positions=%d orders=%d",len(inventory),len(orders["entrustedList"] or []))
             while True:
                 await asyncio.sleep(300)
+        if telegram:
+            async def status(text):
+                cmd = text.split()[0].split("@")[0].lower()
+                if cmd not in ("/stats","/balance","/status","/positions","/help","/logic"):
+                    return
+                if cmd == "/help":
+                    return await telegram._send("Sentinel LIVE /status /positions /balance /stats /logic",parse_mode="")
+                if cmd == "/logic":
+                    return await telegram._send("Sentinel LIVE V5.3 | Donchian + EMA/Fib: TP1 1.5R 50%, Chandelier runner | Hunter 1.35R | Hybrid 1.5R",parse_mode="")
+                try:
+                    rows = await live.positions()
+                    balance = await live.api("account/account",next(iter(live.strategies)),marginCoin="USDT")
+                    lines = ["Sentinel LIVE | Bitget USDT-M",f"Equity {balance['accountEquity']} | Available {balance['available']}",
+                             f"Positions {len(rows)}"]
+                    for key,row in rows.items():
+                        lines.append(f"{key} {row['holdSide']} qty={row['total']} entry={row['openPriceAvg']} mark={row['markPrice']}")
+                    for symbol,state in live.book.items():
+                        if state.get("pending"):
+                            lines.append(symbol+" reconciliation pending")
+                        elif state.get("qty") and live.conn._raw_symbol(symbol) in rows:
+                            lines.append(f"{symbol} {state['module']} SL={state['sl']} TP={state.get('tp') or state.get('tp1')}")
+                    await telegram._send("\n".join(lines),parse_mode="")
+                except Exception:
+                    await telegram._send("Sentinel LIVE | Account snapshot unavailable",parse_mode="")
+            telegram._handle_command = status
+            telegram.start_polling(asyncio.get_running_loop())
         await notify("Bitget authenticated | "+", ".join(live.strategies))
         last = None
         while True:

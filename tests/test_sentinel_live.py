@@ -71,3 +71,29 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await self.bot.manage("TEST",dict(side="short",qty="2"),dict(holdSide="long"))
         self.bot.close_position.assert_not_awaited()
+
+    async def test_raw_hedge_order_parameters(self):
+        for side,expected in (("long","buy"),("short","sell")):
+            for action in ("entry","exit"):
+                state = self.bot.book["TEST"] = dict(side=side,bar=1)
+                self.conn._private = AsyncMock(return_value={"code":"00000","data":{"orderId":"1"}})
+                await self.bot.submit("TEST",state,action,"1",orderType="market")
+                params = self.conn._private.await_args.args[2]
+                self.assertEqual(params["side"],expected)
+                self.assertEqual(params["tradeSide"],"open" if action=="entry" else "close")
+                self.assertEqual(params["marginMode"],"crossed")
+
+    async def test_arm_off_never_writes(self):
+        with patch.dict(os.environ,{"SENTINEL_LIVE_ARMED":"false"}):
+            with self.assertRaises(RuntimeError):
+                await self.bot.api("order/place-order","TEST",True)
+        self.conn._private.assert_not_called()
+
+    async def test_fixed_target_protection(self):
+        pos=dict(side="long",sl=95,tp=110,qty="1")
+        sl=dict(planType="loss_plan",holdSide="long",triggerPrice="95",size="1")
+        tp=dict(planType="profit_plan",holdSide="long",triggerPrice="110",size="1")
+        self.bot.plans=AsyncMock(return_value=[sl,tp])
+        self.assertEqual(await self.bot.protection("TEST",pos),sl)
+        self.bot.plans=AsyncMock(return_value=[sl])
+        self.assertIsNone(await self.bot.protection("TEST",pos))
