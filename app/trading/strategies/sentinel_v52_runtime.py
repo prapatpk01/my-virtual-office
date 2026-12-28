@@ -16,6 +16,9 @@ def entry_at_open(c,price):
 
 def validate_execution(meta,direction,price,now_ms,*,last_exit_ms=0):
     if meta.get('version')==cfg.VERSION:return validate_v51(meta,direction,price,now_ms,last_exit_ms=last_exit_ms)
+    if meta.get('version')==cfg.TRI_VERSION and meta.get('selected_strategy')==cfg.HYBRID_MODULE:
+        from .sentinel_v53_runtime import validate_hybrid_execution
+        return validate_hybrid_execution(meta,direction,price,now_ms,last_exit_ms=last_exit_ms)
     if meta.get('version')==cfg.TRI_VERSION and meta.get('selected_strategy')==cfg.HUNTER_MODULE:
         from .sentinel_v53_runtime import validate_hunter_execution
         return validate_hunter_execution(meta,direction,price,now_ms,last_exit_ms=last_exit_ms)
