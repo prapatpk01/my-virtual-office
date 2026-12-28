@@ -930,30 +930,6 @@ class TradingBot:
                 if hasattr(strategy, "_entry_threshold_bonus"):
                     strategy._entry_threshold_bonus = self.risk.entry_threshold_bonus(strategy.symbol)
                 signal = await strategy.analyze(candles, current_price, mtf_candles=mtf_candles)
-                # Independent forward-testing ledger; cannot return or replace a Signal.
-                if self._sentinel_paper and self.connector.paper is True and tri:
-                    if not hasattr(self, "_hybrid_regime_observers"):
-                        self._hybrid_regime_observers = {}
-                    observers = self._hybrid_regime_observers
-                    try:
-                        if strategy.symbol not in observers:
-                            from .strategies.hybrid_regime_observer import HybridPaperObserver
-                            asset = strategy.symbol.split("/")[0].upper()
-                            if asset not in ("BTC", "SOL", "XAU", "CL"):
-                                observers[strategy.symbol] = None
-                            else:
-                                shadow_path = os.path.join(os.path.dirname(self._sig.path),
-                                    "hybrid_regime_v11_shadow_" + asset + ".json")
-                                observers[strategy.symbol] = HybridPaperObserver(shadow_path, strategy.symbol)
-                                logger.info("[HYBRID REGIME V1.1 | SHADOW PAPER] %s independent journal ready; no orders", asset)
-                        observer = observers.get(strategy.symbol)
-                        if observer is not None:
-                            await asyncio.to_thread(observer.update, mtf_candles.get("5m"), candles,
-                                mtf_candles.get("1h"), int(time.time()*1000), paper=True)
-                    except Exception as shadow_error:
-                        observers[strategy.symbol] = None
-                        logger.warning("[HYBRID REGIME V1.1 | SHADOW PAPER] %s disabled after %s; native engines unchanged",
-                            strategy.symbol, type(shadow_error).__name__)
                 if (self._quant_log_cadence is not None and strategy.symbol not in self._quant_replay_done
                         and candles and mtf_candles.get("1h")):
                     self._quant_replay_done.add(strategy.symbol)
@@ -1855,8 +1831,10 @@ class TradingBot:
             v3 = meta.get("version") in STRUCTURE_VERSIONS
             v51 = meta.get("version") in v51cfg.MOMENTUM_VERSIONS
             fixed_hunter = meta.get("version")==v51cfg.TRI_VERSION and module==v51cfg.HUNTER_MODULE
+            fixed_hybrid = meta.get("version")==v51cfg.TRI_VERSION and module==v51cfg.HYBRID_MODULE
+            fixed_single = fixed_hunter or fixed_hybrid
             valid_modules = v51cfg.TRI_MODULES if meta.get("version")==v51cfg.TRI_VERSION else v51cfg.RUNNER_MODULES if meta.get("version")==v51cfg.ACTIVE_VERSION else (v51cfg.MODULE,) if v51 else V3_MODULES if v3 else QUANT_MODULES
-            if module not in valid_modules or (fixed_hunter and (candidate.get("symbol")!=sym or trim!=0 or meta.get("tp1_price") is not None)) or (not fixed_hunter and (v51 or v3 or module==QUANT_MODULES[1]) and
+            if module not in valid_modules or (fixed_single and (candidate.get("symbol")!=sym or trim!=0 or meta.get("tp1_price") is not None)) or (not fixed_single and (v51 or v3 or module==QUANT_MODULES[1]) and
                     (trim!=EXPANSION_TRIM or not meta.get("tp1_price"))):
                 reject("INVALID_QUANT_PLAN"); return
             if v51:
@@ -1865,7 +1843,7 @@ class TradingBot:
                                           last_exit_ms=getattr(self._resolve_strategy_inst(strategy_name),"_last_exit_ms",0)):
                     reject("MOMENTUM_PLAN_EXPIRED_OR_INVALID");return
             rr = net_rr(limit,sl_p,tp_p,direction,meta.get("tp1_price"),fee=fee,trim=trim)
-            if rr < (0.000001 if fixed_hunter else v51cfg.MIN_NET_RR if v51 else MIN_NET_RR if v3 else min_net_rr(module)):
+            if rr < (0.000001 if fixed_single else v51cfg.MIN_NET_RR if v51 else MIN_NET_RR if v3 else min_net_rr(module)):
                 reject("NET_RR"); return
             try:
                 snapshot = await build_paper_snapshot(self)
@@ -1940,6 +1918,10 @@ class TradingBot:
             # Hunter uses its frozen half-risk; keep the same inclusive-cost
             # sizing and independent $20 margin cap (do not halve margin cap).
             amount = risk_size(price,sl_p,equity_balance*.5 if fixed_hunter else equity_balance,quote_balance,leverage,fee=fee)
+            if fixed_hybrid:
+                # Same $1.50 inclusive modeled risk cap as research, plus native equity/margin limits.
+                hybrid_loss=abs(price-sl_p)+max(.0016*price,fee*(price+sl_p)+.0004*price)
+                amount=min(amount,math.floor(min(1.50,equity_balance*.005)/hybrid_loss*1e8)/1e8)
             sizing_label = f"quant risk <={'0.25' if fixed_hunter else '0.5'}% equity; margin <=$20; cost reserve inclusive"
         elif fixed_margin > 0:
             sizing_mode = "fixed_margin"
@@ -2256,6 +2238,10 @@ class TradingBot:
                                 h=q.get("hunter") or {}
                                 _chart_context=[f"V5.3 SMC HUNTER | 5M | H1 {h.get('h1')} / M15 {h.get('m15')}",f"Fib {h.get('fib_low')}–{h.get('fib_high')} | SMC {h.get('zone')}", "Fixed TP 1.35R / no runner"]
                                 chart_candles=getattr(strategy_inst,"_latest_5m",None) or chart_candles
+                            elif meta.get("selected_strategy")==v51cfg.HYBRID_MODULE:
+                                h=q.get("hybrid") or {}
+                                _chart_context=[f"HYBRID REGIME V1.1 | M15 | H1 {h.get('regime')}",f"ADX {h.get('adx')} | Cost/R {q.get('cost_r')}", "Fixed TP 1.50R / 24h time stop"]
+                                chart_candles=getattr(strategy_inst,"_latest_15m",None) or chart_candles
                             elif meta.get("selected_strategy")==v51cfg.FIB_MODULE:
                                 f=q.get("fib") or {}
                                 _chart_context=[f"{meta.get('version','').replace('MOMENTUM','V')} EMA/FIB | 1H {f.get('regime')}",f"Fib zone {f.get('fib_low')}–{f.get('fib_high')} | Cost/R {q.get('cost_r')}", "15M CLOSED / CHANDELIER 22/3 RUNNER"]
@@ -2289,11 +2275,11 @@ class TradingBot:
                             from .sentinel_watch import render_watch
                             module=meta.get("selected_strategy")
                             q=meta.get("quant") or {}
-                            values=q.get("hunter" if module==v51cfg.HUNTER_MODULE else "fib" if module==v51cfg.FIB_MODULE else "donchian") or {}
+                            values=q.get("hybrid" if module==v51cfg.HYBRID_MODULE else "hunter" if module==v51cfg.HUNTER_MODULE else "fib" if module==v51cfg.FIB_MODULE else "donchian") or {}
                             chart_path=render_watch(chart_candles,sym,q,dict(
                                 status="ENTRY SIGNAL",version=meta.get("version"),
                                 rows=[dict(module=module,side=direction,values=values)],
-                                plan=dict(entry=_chart_entry,sl=_chart_sl,tp1=_chart_tp1,tp=tp_p if module==v51cfg.HUNTER_MODULE else None)))
+                                plan=dict(entry=_chart_entry,sl=_chart_sl,tp1=_chart_tp1,tp=tp_p if module in v51cfg.FIXED_MODULES else None)))
                         else:
                             chart_path = render_entry_chart(
                                 chart_candles, sym, direction, _chart_entry,
