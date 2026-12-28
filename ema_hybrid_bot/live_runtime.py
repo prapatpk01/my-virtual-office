@@ -563,6 +563,7 @@ async def run(core):
                     tg.error(runtime_config)
         last_audit = 0.0
         readiness = {}
+        emergency_audited = False
         while True:
             try:
                 async with asyncio.timeout(90):
@@ -571,6 +572,11 @@ async def run(core):
                         ('DEMO' if demo else ('PILOT' if pilot else 'ARMED')) if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
                     tg.update(snap)
+                    if not emergency_audited and ledger.data.get('pilot_halted') and not snap['positions'] and not snap['orders'] and ledger.data['pending'] is None:
+                        emergency_audited=True
+                        from live_emergency_audit import audit_closed_emergency
+                        try:await audit_closed_emergency(ledger.data,t.ex)
+                        except Exception as exc:LOG.warning('[EMA EMERGENCY AUDIT] unavailable %s',type(exc).__name__)
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
                         readiness=await audit(t,snap,persistent,dict(os.environ,SYMBOLS=','.join(pilot_symbols())) if pilot else os.environ)
                         log_report(LOG,readiness)
