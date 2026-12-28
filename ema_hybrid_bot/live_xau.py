@@ -68,10 +68,16 @@ async def scan(r,s,snap):
     r.scan_stage='XAU_CANDLES'
     if m15:
         a,b=await asyncio.gather(r._frame(s,'15m',15,1000),r._frame(s,'1h',60,1000))
-        reason,p,_=xp.evaluate_m15(a,b,asof,cal.events)
+        reason,p,details=xp.evaluate_m15(a,b,asof,cal.events)
     else:
         a=await r._frame(s,'1h',60,1000)
-        reason,p,_=xp.evaluate(a,asof,cal.events)
+        reason,p,details=xp.evaluate(a,asof,cal.events)
+    try:
+        row={} if details is None or not len(details) else details.iloc[-1].to_dict()
+        f=pr._number
+        LOG.info('[EMA LIVE | XAU SCAN] %s | %s | %s | Price=%s EMA9/21=%s/%s VWAP=%s ATR=%s ADX=%s CHOP=%s | closed bars',
+                 xp.profile_name(m15),asof,reason,f(row.get('close'),4),f(row.get('e9'),4),f(row.get('e21'),4),f(row.get('vwap'),4),f(row.get('atr'),4),f(row.get('adx')),f(row.get('chop')))
+    except Exception as exc:LOG.warning('[EMA LIVE | XAU SCAN DETAILS] unavailable %s',type(exc).__name__)
     st['scan']=int(asof.timestamp());r.t.ledger.save()
     if p is None:return wait(reason)
     r.scan_stage='XAU_QUOTE'
