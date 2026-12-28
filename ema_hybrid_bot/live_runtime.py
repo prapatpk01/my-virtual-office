@@ -21,6 +21,8 @@ from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
 import live_xau
 import live_risk as lr
+from live_entry_fills import entry_display
+from bitget_real_history import parse_response
 from adaptive_v2 import risk_ok
 from adaptive_v22 import execution_quality
 import primary_runtime as pr
@@ -274,7 +276,8 @@ class Runner:
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
         else:st.setdefault('v31b',{})['consumed_event']=ns['event']
         self.t.commit();LOG.info('[LIVE FILLED] %s %s actual qty=%s entry=%s SL=%s',s,side,filled,fill,sl)
-        self.alert(f'🟢 EMA HYBRID — ENTRY {s} {side.upper()}\nEngine: {d.selected} | Qty: {filled}\nFill: {fill} | SL: {sl} (verified)\nTP1: {tp1:.6g} | TP2: {tp2:.6g}')
+        entry_report,entry_source=entry_display(p)
+        self.alert(f'🟢 EMA HYBRID — ENTRY {s} {side.upper()}\nEngine: {d.selected} | Qty: {filled}\nFill: {entry_report} ({entry_source}) | SL: {sl} (verified)\nTP1: {tp1:.6g} | TP2: {tp2:.6g}')
 
     async def finish_lock(self,s,p,snap):
         """Resume only a known TP1 fill. Never cancel an existing stop."""
@@ -415,6 +418,11 @@ async def run(core):
                 await t.ex.load_markets()
                 for symbol in candidate.symbols:candidate.market(symbol)
                 runtime_config='PASS'
+                try:
+                    async with asyncio.timeout(5):
+                        parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
+                    LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
+                except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
                 LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=%s | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
                 if is_armed:
                     runner=candidate

@@ -11,6 +11,7 @@ from decimal import Decimal
 import pandas as pd
 import primary_runtime as pr
 import live_risk as lr
+from live_entry_fills import entry_display
 import xau_paper_engine as xp
 from bitget_live import pilot_can_open, positive, PRODUCT, xau_pilot_enabled
 
@@ -141,7 +142,8 @@ async def scan(r,s,snap):
         await r.emergency_close(s,pos);return
     r.data['positions'][s]=pos;r.t.commit()
     LOG.info('[LIVE XAU FILLED] %s qty=%s entry=%s SL=%s TP=%s',side,filled,fill,pos['sl'],pos['tp2'])
-    r.alert(f'🟢 XAU V1.1 LIVE PILOT {side.upper()}\nEntry {fill} | Qty {filled}\nSL {pos["sl"]} (verified) | Single TP {pos["tp2"]:.4f} (1.35R)')
+    entry_report,entry_source=entry_display(pos)
+    r.alert(f'🟢 XAU V1.1 LIVE PILOT {side.upper()}\nEntry {entry_report} ({entry_source}) | Qty {filled}\nSL {pos["sl"]} (verified) | Single TP {pos["tp2"]:.4f} (1.35R)')
 
 async def manage(r,s,p,snap):
     now=pd.Timestamp.now(tz='UTC');cal=calendar(r);cal.refresh(now)

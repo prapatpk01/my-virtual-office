@@ -39,6 +39,19 @@ class StatsTests(unittest.IsolatedAsyncioTestCase):
         k=metrics([t],{'o1':m});self.assertEqual(k['fees'],Decimal('.2'));self.assertEqual(k['funding'],Decimal('.1'));self.assertEqual(k['wr'],'100.0%')
         self.assertIsNone(normalized(dict(h,netProfit='9')))
         for changes in ({'symbol':'SOLUSDT'},{'holdSide':'short'},{'openTotalPos':'0.02'},{'ctime':1},{'openAvgPrice':'101'}):self.assertFalse(identity(t,dict(h,**changes)))
+    async def test_entry_history_reconciliation_and_report(self):
+        t=trade();t['entry_fill_metadata']={'entry_source':'ORDER_DETAIL_PENDING_HISTORY','order_detail_avg':'100'}
+        state={'closed':[],'positions':{'BTC/USDT:USDT':t}}
+        l=SimpleNamespace(data=state,save=lambda:None);s=LiveStats(l,object())
+        sample=dict(snap(),positions=[dict(symbol='BTCUSDT',holdSide='long',openPriceAvg='100',total='.01',markPrice='101')])
+        self.assertIn('fill history pending',render(sample,state,{},'LIVE',1))
+        with patch('live_stats.try_entry_fills',new=AsyncMock(return_value=({'entry_source':'BITGET_FILL_HISTORY','fill_vwap':'100.8','fill_qty':'.01','fill_count':2},None))):
+            await s.refresh_entry_fills()
+        result=render(sample,state,{},'LIVE',1)
+        self.assertIn('Entry: 100.8',result)
+        self.assertIn('Entry source: Bitget Fill History',result)
+        self.assertEqual(t['entry'],'100');self.assertEqual(t['risk'],'5')
+        t['entry']='100.8';self.assertTrue(identity(t,history(t)))
     async def test_history_unique_persist_and_duplicate_safe(self):
         t=trade();l=SimpleNamespace(data={'closed':[t]},save=lambda:None);s=LiveStats(l,object());s.report={'since':t['opened_at'],'matches':{}}
         h=history(t)

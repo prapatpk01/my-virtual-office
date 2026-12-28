@@ -12,6 +12,7 @@ from telegram_poll_monitor import TelegramPollMonitor
 from bitget_live import pilot_used
 from live_stats import LiveStats, render as render_stats
 from bitget_real_history import chunks
+from live_entry_fills import entry_display
 
 LOG=logging.getLogger('ema_live_telegram')
 
@@ -122,7 +123,9 @@ class LiveTelegram:
             rows=snap['positions']
             result=[prefix,f'Exchange positions: {len(rows)}']
             for r in rows:
-                result.append(f"{r.get('symbol','?')} {str(r.get('holdSide') or '?').upper()} | qty {r.get('total','?')} | entry {r.get('openPriceAvg','?')}")
+                owned=next((p for p in state.get('positions',{}).values() if p.get('market')==r.get('symbol') and p.get('side')==r.get('holdSide')),None)
+                entry,source=entry_display(owned,r.get('openPriceAvg'))
+                result.append(f"{r.get('symbol','?')} {str(r.get('holdSide') or '?').upper()} | qty {r.get('total','?')} | entry {entry} | {source}")
             if not rows:result.append('None')
             return '\n'.join(result)+stale
         if cmd in ('/stats','/statsdetail'):

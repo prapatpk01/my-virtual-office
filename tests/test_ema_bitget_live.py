@@ -14,6 +14,10 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.exchange=type('Exchange',(),{})()
         self.exchange.privateMixPostV2MixOrderPlaceOrder=AsyncMock(return_value={'code':'00000','data':{'orderId':'id'}})
         self.exchange.privateMixGetV2MixOrderDetail=AsyncMock(return_value={'code':'00000','data':{'state':'filled','baseVolume':'0.01','priceAvg':'100','orderId':'id','symbol':'BTCUSDT','clientOid':'oid','posSide':'long','tradeSide':'open','marginCoin':'USDT','fee':'-0.06'}})
+        self.exchange.privateMixGetV2MixOrderFills=AsyncMock(return_value={'code':'00000','data':{'fillList':[
+            dict(tradeId='t1',orderId='id',symbol='BTCUSDT',tradeSide='open',side='buy',posMode='hedge_mode',price='99',baseVolume='.004'),
+            dict(tradeId='t2',orderId='id',symbol='BTCUSDT',tradeSide='open',side='buy',posMode='hedge_mode',price='102',baseVolume='.006')
+        ]}})
         self.t=Transport(self.exchange,self.ledger,ENV)
     async def asyncTearDown(self):
         self.ledger.close();self.tmp.cleanup()
@@ -37,11 +41,23 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_filled_uses_actual_and_intent(self):
         with patch('bitget_live.asyncio.sleep',new=AsyncMock()):
             filled,price,oid=await self.t.order('BTCUSDT','long','open','.02','oid','99')
-        self.assertEqual(str(filled),'0.01');self.assertEqual(str(price),'100');self.assertEqual(oid,'id')
+        self.assertEqual(str(filled),'0.01');self.assertEqual(price,__import__('decimal').Decimal('100.8'));self.assertEqual(oid,'id')
         self.assertEqual(self.ledger.data['pending']['oid'],'oid')
-        self.assertEqual(self.t.confirmed_fill_metadata(),{'fee':'-0.06'})
+        m=self.t.confirmed_fill_metadata()
+        self.assertEqual(m['fee'],'-0.06');self.assertEqual(m['entry_source'],'BITGET_FILL_HISTORY');self.assertEqual(m['fill_count'],2)
+        self.assertEqual(m['order_detail_avg'],'100')
+        self.exchange.privateMixGetV2MixOrderFills.assert_awaited_once_with(dict(productType='USDT-FUTURES',symbol='BTCUSDT',orderId='id',limit='100'))
         with self.assertRaises(RuntimeError):await self.t.order('BTCUSDT','long','open','.01','other','99')
         self.exchange.privateMixPostV2MixOrderPlaceOrder.assert_awaited_once()
+    async def test_delayed_history_keeps_actual_order_detail_and_intent(self):
+        self.exchange.privateMixGetV2MixOrderFills.return_value={'code':'00000','data':{'fillList':[]}}
+        with patch('bitget_live.asyncio.sleep',new=AsyncMock()):
+            filled,price,oid=await self.t.order('BTCUSDT','long','open','.02','oid','99')
+        self.assertEqual(str(price),'100');self.assertEqual(str(filled),'0.01')
+        self.assertEqual(self.t.confirmed_fill_metadata()['entry_source'],'ORDER_DETAIL_PENDING_HISTORY')
+        self.assertIsNotNone(self.ledger.data['pending'])
+        self.exchange.privateMixPostV2MixOrderPlaceOrder.assert_awaited_once()
+        self.assertEqual(self.exchange.privateMixGetV2MixOrderFills.await_count,2)
     async def test_ambiguous_write_persisted(self):
         self.exchange.privateMixPostV2MixOrderPlaceOrder.side_effect=TimeoutError
         with self.assertRaises(TimeoutError):await self.t.order('BTCUSDT','short','open','.01','oid','101')

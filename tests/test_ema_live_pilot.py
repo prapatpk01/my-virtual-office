@@ -16,6 +16,10 @@ class PilotTest(unittest.IsolatedAsyncioTestCase):
         self.ex=type('Ex',(),{})()
         self.ex.privateMixPostV2MixOrderPlaceOrder=AsyncMock(return_value={'code':'00000','data':{'orderId':'id'}})
         self.ex.privateMixGetV2MixOrderDetail=AsyncMock(return_value={'code':'00000','data':dict(state='filled',baseVolume='.004',priceAvg='100000',orderId='id',clientOid='oid',symbol='BTCUSDT',posSide='long',tradeSide='open',marginCoin='USDT')})
+        async def fills(params):
+            d=self.ex.privateMixGetV2MixOrderDetail.return_value['data']
+            return {'code':'00000','data':{'fillList':[dict(tradeId='t',orderId=d['orderId'],symbol=d['symbol'],tradeSide='open',side='buy' if d['posSide']=='long' else 'sell',posMode='hedge_mode',price=d['priceAvg'],baseVolume=d['baseVolume'])]}}
+        self.ex.privateMixGetV2MixOrderFills=AsyncMock(side_effect=fills)
         self.t=Transport(self.ex,self.ledger,ENV)
     async def asyncTearDown(self):
         self.ledger.close();self.tmp.cleanup()
@@ -34,6 +38,7 @@ class PilotTest(unittest.IsolatedAsyncioTestCase):
         with patch('bitget_live.asyncio.sleep',new=AsyncMock()):
             await self.t.order('BTCUSDT','long','open','.004','oid','99000')
         self.assertTrue(self.ledger.data['pilot_attempted'])
+        self.assertEqual(self.t.confirmed_fill_metadata()['entry_source'],'BITGET_FILL_HISTORY')
         self.t.commit();self.ledger.close();self.ledger=Ledger(self.tmp.name);self.t.ledger=self.ledger
         self.assertTrue(self.ledger.data['pilot_attempted'])
         with self.assertRaises(RuntimeError):

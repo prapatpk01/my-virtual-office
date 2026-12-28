@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import fcntl
 from decimal import Decimal
 from pathlib import Path
 from bitget_preflight import PRODUCT, KEYS, READS, _rows, _numeric, _account_fields
+from live_entry_fills import try_entry_fills
+
+LOG=logging.getLogger("ema_bitget_live")
 
 
 def live_requested(env=os.environ):
@@ -253,9 +257,23 @@ class Transport:
                 for key in ('fee','totalProfits'):
                     if d.get(key) not in ('',None):
                         metadata[key]=str(_numeric(d[key]))
+                price=positive(d['priceAvg']);order_id=str(d['orderId'])
+                if trade_side=='open':
+                    # Order detail already proves actual filled qty and average;
+                    # persist before waiting for the (sometimes delayed) history.
+                    metadata.update(entry_source='ORDER_DETAIL_PENDING_HISTORY',order_detail_avg=str(price),order_detail_qty=str(actual))
+                    self.ledger.data['pending']['confirmed_fill']=dict(metadata)
+                    self.ledger.save()
+                    verified,reason=await try_entry_fills(self.ex,market_id,order_id,side,actual)
+                    if verified:
+                        metadata.update(verified);price=positive(verified['fill_vwap'])
+                        LOG.info('[EMA ENTRY FILL HISTORY] %s VERIFIED | count=%s qty=%s',market_id,verified['fill_count'],actual)
+                    else:
+                        metadata['history_pending_reason']=reason
+                        LOG.warning('[EMA ENTRY FILL HISTORY] %s PENDING | %s | use confirmed order detail for protection only',market_id,reason)
                 self.ledger.data['pending']['confirmed_fill']=metadata
                 self.ledger.save()
-                return actual, positive(d['priceAvg']), str(d['orderId'])
+                return actual, price, order_id
             if d.get('state') in ('cancelled', 'canceled', 'rejected'):
                 break
         raise RuntimeError('fill unresolved; intent retained')

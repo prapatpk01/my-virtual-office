@@ -7,6 +7,7 @@ import os
 from datetime import datetime,timezone
 from decimal import Decimal
 from bitget_real_history import num, nfmt, _section
+from live_entry_fills import try_entry_fills, entry_display
 
 LOG=logging.getLogger('ema_live_stats')
 SEP='――――――――――――――――'
@@ -41,7 +42,11 @@ def identity(row,h):
     if str(h.get('marginCoin','')).upper()!='USDT' or row.get('market')!=h.get('symbol') or row.get('side')!=h.get('holdSide'):return False
     q=num(row.get('initial_qty'));e=num(row.get('entry'))
     if q is None or q<=0 or e is None or e<=0:return False
-    if any(num(h.get(k))!=q for k in ('openTotalPos','closeTotalPos')) or num(h.get('openAvgPrice'))!=e:return False
+    # VWAP may have more decimals than Bitget's position/order average.
+    # The exact independently captured order-detail average is also valid.
+    recorded={e,num((row.get('entry_fill_metadata') or {}).get('order_detail_avg'))}
+    recorded.discard(None)
+    if any(num(h.get(k))!=q for k in ('openTotalPos','closeTotalPos')) or num(h.get('openAvgPrice')) not in recorded:return False
     o=stamp(row.get('opened_at'))*1000;c=stamp(row.get('closed_at'))*1000
     ho=stamp(h.get('ctime'));hc=stamp(h.get('utime',h.get('uTime')))
     if not o or not c or not ho or not hc:return False
@@ -62,7 +67,7 @@ def normalized(h):
 
 class LiveStats:
     def __init__(self, ledger, exchange=None):
-        self.ledger=ledger;self.exchange=exchange;self.task=None;self.last_try=0;self.report={}
+        self.ledger=ledger;self.exchange=exchange;self.task=None;self.last_try=0;self.report={};self.entry_cursor=0
         self.report=ledger.data.get(KEY,{})
     def update(self,snap):
         if not self.report:
@@ -72,7 +77,10 @@ class LiveStats:
             w=wallet(snap) if flat and not owned else None
             self.report=dict(since=min(starts) if starts else int(time.time()),starting_wallet=str(w) if w is not None else None,matches={})
             self.persist()
-        if self.exchange is not None and any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in self.ledger.data.get('closed',[])):
+        closed=self.ledger.data.get('closed',[])
+        owned=list(self.ledger.data.get('positions',{}).values())+list(closed)
+        pending_entry=any((r.get('entry_fill_metadata') or {}).get('entry_source')=='ORDER_DETAIL_PENDING_HISTORY' for r in owned)
+        if self.exchange is not None and (pending_entry or any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in closed)):
             if (self.task is None or self.task.done()) and (not self.last_try or time.monotonic()-self.last_try>=60):
                 self.last_try=time.monotonic();self.task=asyncio.create_task(self.refresh())
     def persist(self):
@@ -81,8 +89,30 @@ class LiveStats:
     async def close(self):
         if self.task and not self.task.done():
             self.task.cancel();await asyncio.gather(self.task,return_exceptions=True)
+    async def refresh_entry_fills(self):
+        state=self.ledger.data
+        owned=list(state.get('positions',{}).values())+list(state.get('closed',[]))
+        pending=[r for r in owned if own_key(r) and (r.get('entry_fill_metadata') or {}).get('entry_source')=='ORDER_DETAIL_PENDING_HISTORY']
+        if not pending:return
+        row=pending[self.entry_cursor%len(pending)];self.entry_cursor+=1
+        market,side,oid,qty=row.get('market'),row.get('side'),own_key(row),row.get('initial_qty')
+        confirmed,reason=await try_entry_fills(self.exchange,market,oid,side,qty,attempts=1)
+        if not confirmed:
+            LOG.info('[EMA ENTRY FILL HISTORY] %s still pending | %s',market,reason);return
+        # Re-find the same durable entry after the await, since it might have
+        # closed meanwhile. Never change already established SL/TP/risk geometry.
+        current=list(state.get('positions',{}).values())+list(state.get('closed',[]))
+        matched=[r for r in current if own_key(r)==oid and r.get('market')==market and r.get('side')==side and r.get('initial_qty')==qty]
+        if len(matched)!=1:return
+        m=matched[0].get('entry_fill_metadata') or {}
+        if m.get('entry_source')!='ORDER_DETAIL_PENDING_HISTORY':return
+        m.update(confirmed);m.pop('history_pending_reason',None)
+        matched[0]['entry_fill_metadata']=m
+        self.ledger.save()
+        LOG.info('[EMA ENTRY FILL HISTORY] %s VERIFIED asynchronously | count=%s | report only',market,confirmed['fill_count'])
     async def refresh(self):
         try:
+            await self.refresh_entry_fills()
             rows=[r for r in self.ledger.data.get('closed',[]) if own_key(r)]
             matches=self.report.setdefault('matches',{})
             missing=[r for r in rows if own_key(r) not in matches]
@@ -150,10 +180,15 @@ def render(snap,state,report,mode,age,detail=False):
     lines=['📊 EMA HYBRID',f"Exchange: BITGET | Mode: {mode}",f"Stats since: {utc(report.get('since'))}",'',f'📌 OPEN POSITIONS ({len(pos)})',SEP]
     for p in pos:
         market=str(p.get('symbol','?'));side=str(p.get('holdSide','?'));o=next((x for x in owned.values() if x.get('market')==market and x.get('side')==side),None)
+        entry,source=entry_display(o,p.get('openPriceAvg'))
         lines.extend([f"{market} {side.upper()} | x{p.get('leverage','?')} | {o.get('engine','?') if o else 'UNTRACKED'}",
-                      f"Entry: {nfmt(p.get('openPriceAvg'))} | Mark: {nfmt(p.get('markPrice'))}",
+                      f"Entry: {entry} | Mark: {nfmt(p.get('markPrice'))}",f"Entry source: {source}",
                       f"Qty: {nfmt(p.get('total'))} | Margin: {usd(p.get('marginSize'))} | uPnL: {usd(p.get('unrealizedPL'),signed=True)}"])
-        if o:lines.append(f"SL: {nfmt(o.get('sl'))} | "+(f"TP: {nfmt(o.get('tp2'))}" if o.get('single_tp') else f"TP1: {nfmt(o.get('tp1'))} | TP2: {nfmt(o.get('tp2'))}"))
+        if o:
+            meta=o.get('entry_fill_metadata') or {}
+            if meta.get('entry_source')=='BITGET_FILL_HISTORY':
+                lines.append(f"Initial filled qty: {nfmt(meta.get('fill_qty'))}"+(f" | First fill: {utc(stamp(meta['first_fill_ms'])/1000)}" if meta.get('first_fill_ms') else ''))
+            lines.append(f"SL: {nfmt(o.get('sl'))} | "+(f"TP: {nfmt(o.get('tp2'))}" if o.get('single_tp') else f"TP1: {nfmt(o.get('tp1'))} | TP2: {nfmt(o.get('tp2'))}"))
     if not pos:lines.append('None')
     live_label='DEMO' if 'DEMO' in mode else 'LIVE'
     u=b.get('unrealized') if b.get('unrealized') is not None else (ZERO if not pos else None)
@@ -183,7 +218,9 @@ def render(snap,state,report,mode,age,detail=False):
     for row in list(reversed(rows))[:20 if detail else 5]:
         h=matches.get(own_key(row)) or {}
         lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {row.get('reason','?')} | Net {usd(h.get('net'),signed=True)}")
-        if detail:lines.append(f"  Entry {nfmt(row.get('entry'))} → Exit {nfmt(h.get('exit'))} | fee {usd(h.get('fees'),4)} | funding {usd(h.get('funding'),4,True)}")
+        if detail:
+            entry,source=entry_display(row)
+            lines.append(f"  Entry {entry} ({source}) → Exit {nfmt(h.get('exit'))} | fee {usd(h.get('fees'),4)} | funding {usd(h.get('funding'),4,True)}")
     if not rows:lines.append('None')
     lines+=['',f"Reconciled closes: {m['n']-m['pending']}/{m['n']}. Bot-owned LIVE ledger only; manual/PAPER trades excluded.",
             'N/A = not verified; exchange-flat exit reason is not inferred.',

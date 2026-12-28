@@ -139,3 +139,17 @@ One attempt per asset remains. A second leg requires reconciliation and
 verified native protection of the first; foreign exposure, pending mutations,
 unverified SL, and emergency state block new entries. No new branch or
 exchange leverage/margin-setting mutation is required.
+
+## Entry execution source
+Each newly filled open order is first identified by authenticated order detail
+(client OID, order ID, market, hedge direction, quantity). The same order ID is
+queried through GET /api/v2/mix/order/fills. Only uniquely identified fills
+whose aggregate base quantity equals the confirmed order quantity are used.
+Execution entry is the quantity-weighted fill price, not a signal/mark/quote.
+Entry quantity, count and timestamps (when returned) are stored in the owned
+ledger. Telegram shows the entry source. A delayed/unavailable history read
+does not remove protection: the verified order-detail average is used for
+management and explicitly labeled pending. Background GETs reconcile the
+display later without moving already-established stop or TP levels. The
+original order-detail average is retained for rounded position-history matching.
+No new POST, order replay, credential or trading-rule change is introduced.
