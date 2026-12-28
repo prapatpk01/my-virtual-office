@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -27,6 +28,17 @@ from fx_session import fx_entry_session
 LOG = logging.getLogger('ema_bitget_live')
 FEE = .0006
 
+
+def exchange_error_code(exc):
+    # Extract only the numeric API code, never raw request/response strings.
+    match=re.search(r'["\']code["\']\s*:\s*["\']?(\d{5})(?!\d)',str(exc))
+    return match.group(1) if match else 'N/A'
+
+def invalid_precision(exc):
+    return any(c.__name__=='InvalidOrder' for c in type(exc).__mro__)
+
+class EntryConstraint(ValueError):
+    pass
 
 class StartupBlock(ValueError):
     # Fixed diagnostic code, never includes environment values or secrets.
@@ -78,17 +90,30 @@ class Runner:
     def amount(self, symbol, base):
         m = self.market(symbol)
         cs = positive(m['contractSize'])
-        contracts = positive(self.t.ex.amount_to_precision(symbol, float(Decimal(str(base))/cs)))
+        requested=positive(base)/cs
         minimum = m.get('limits',{}).get('amount',{}).get('min')
-        if minimum is None or contracts < positive(minimum):
-            raise ValueError('minimum lot unknown or violated')
+        if minimum is None:
+            raise EntryConstraint('MIN_LOT_UNKNOWN')
+        if requested<positive(minimum):
+            raise EntryConstraint('BELOW_MIN_LOT')
+        try:
+            contracts=positive(self.t.ex.amount_to_precision(symbol, float(requested)))
+        except Exception as exc:
+            if invalid_precision(exc) or isinstance(exc,ValueError):
+                raise EntryConstraint('QTY_PRECISION_OR_ZERO') from exc
+            raise
+        if contracts<positive(minimum):
+            raise EntryConstraint('BELOW_MIN_LOT')
         q = contracts*cs
         if q > Decimal(str(base)):
-            raise ValueError('size rounded up')
+            raise EntryConstraint('SIZE_ROUNDED_UP')
         return q
 
     def price(self, symbol, x):
-        return positive(self.t.ex.price_to_precision(symbol, x))
+        try:return positive(self.t.ex.price_to_precision(symbol, x))
+        except Exception as exc:
+            if invalid_precision(exc):raise EntryConstraint('PRICE_PRECISION') from exc
+            raise
 
     def positions(self, snap):
         result = {}
@@ -169,11 +194,17 @@ class Runner:
             if not risk_ok(entry,sl,atr,side):return
             risk=abs(entry-sl)
         else:return
-        sl=self.price(s,sl)
-        qty=self.amount(s,400/entry); trim=self.amount(s,qty*Decimal('.7'))
-        if self.amount(s,qty-trim)!=qty-trim or trim>=qty:return
+        self.scan_stage='ENTRY_PRECISION'
+        try:
+            sl=self.price(s,sl)
+            qty=self.amount(s,400/entry); trim=self.amount(s,qty*Decimal('.7'))
+            if self.amount(s,qty-trim)!=qty-trim or trim>=qty:
+                LOG.info('[LIVE ENTRY BLOCK] %s | TP_SPLIT_PRECISION',s);return
+        except EntryConstraint as exc:
+            LOG.info('[LIVE ENTRY BLOCK] %s | %s | before order',s,str(exc));return
         rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty))
         if quality!='PASS' or (2*FEE*entry+max(q[2]-q[1],.0002*entry))/risk>.2:return
+        self.scan_stage='ENTRY_ACCOUNT_PREFLIGHT'
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s in self.data['positions'] or len(self.data['positions'])>=4:return
         if getattr(self,'pilot',False) and not pilot_can_open(self.data,self.t.env,s):return
@@ -182,6 +213,7 @@ class Runner:
         if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
             LOG.warning('[LIVE ENTRY BLOCK] API permissions not safe for trading');return
         market=self.market(s)['id'];self.t.check_account(await self.t.account(market))
+        self.scan_stage='ENTRY_ORDER'
         filled,fill,oid=await self.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
         actual_risk=(fill-sl) if side=='long' else (sl-fill)
@@ -400,7 +432,11 @@ async def run(core):
                             if pilot and (not readiness.get('readiness_ok') or (s==live_xau.SYMBOL and not readiness.get('xau_probe',{}).get('ready'))):
                                 break
                             if ledger.data['pending'] is not None:break
-                            await runner.scan(s,snap)
+                            runner.scan_stage='SCAN'
+                            try:await runner.scan(s,snap)
+                            except Exception as exc:
+                                LOG.warning('[LIVE SCAN ERROR] symbol=%s stage=%s type=%s api_code=%s pending=%s',s,runner.scan_stage,type(exc).__name__,exchange_error_code(exc),bool(ledger.data['pending']))
+                                raise
             except asyncio.CancelledError:raise
             except Exception as exc:
                 LOG.warning('[EMA BITGET] HALT cycle | %s | pending_intent=%s; no blind retry',type(exc).__name__,bool(ledger.data['pending']))

@@ -27,12 +27,35 @@ def calendar(r):
     if not hasattr(r,'xau_calendar'):r.xau_calendar=xp.Calendar()
     return r.xau_calendar
 
-async def market_allowed(r):
+def contract_entry_reason(row,qty,entry,sl):
+    # Bitget contract metadata: base quantity, quote notional and price tick.
+    try:
+        minimum=positive(row['minTradeNum']);step=positive(row['sizeMultiplier'])
+        min_notional=positive(row['minTradeUSDT']);maximum=positive(row['maxMarketOrderQty'])
+        places=int(row['pricePlace'])
+        if not 0<=places<=18:return 'CONTRACT_METADATA_INVALID'
+        tick=positive(row['priceEndStep'])*Decimal(10)**(-places)
+        qty,entry,sl=map(positive,(qty,entry,sl))
+        if qty<minimum:return 'BELOW_MIN_LOT'
+        if qty>maximum:return 'ABOVE_MAX_MARKET_QTY'
+        if qty%step:return 'QTY_STEP_MISMATCH'
+        if qty*entry<min_notional:return 'BELOW_MIN_NOTIONAL'
+        if sl%tick:return 'SL_TICK_MISMATCH'
+        return 'PASS'
+    except (ValueError,KeyError,TypeError,ArithmeticError):
+        return 'CONTRACT_METADATA_INVALID'
+
+async def market_allowed(r,qty=None,entry=None,sl=None):
     response=await r.t.ex.publicMixGetV2MixMarketContracts(dict(productType=PRODUCT,symbol='XAUUSDT'))
     if response.get('code')!='00000':return False
     rows=[x for x in response.get('data',[]) if x.get('symbol')=='XAUUSDT']
-    return bool(len(rows)==1 and rows[0].get('symbolStatus')=='normal'
-                and positive(rows[0]['minLever'])<=20<=positive(rows[0]['maxLever']))
+    if not (len(rows)==1 and rows[0].get('symbolStatus')=='normal'
+            and positive(rows[0]['minLever'])<=20<=positive(rows[0]['maxLever'])):return False
+    if qty is not None:
+        reason=contract_entry_reason(rows[0],qty,entry,sl)
+        LOG.info('[LIVE XAU CONTRACT] %s | before order',reason)
+        return reason=='PASS'
+    return True
 
 async def scan(r,s,snap):
     if s!=SYMBOL or not getattr(r,'pilot',False) or not xau_pilot_enabled(r.t.env):return
@@ -42,9 +65,11 @@ async def scan(r,s,snap):
     if not xp.entry_session(asof) or (now-asof).total_seconds()>300:return
     st=r.data['states'].setdefault(s,{})
     if st.get('scan',0)>=int(asof.timestamp()):return
+    r.scan_stage='XAU_CALENDAR'
     cal=calendar(r);cal.refresh(now)
     if not cal.known(now):return wait('NEWS_CALENDAR_UNAVAILABLE')
     if cal.blackout(now):return wait('USD_NEWS_BLACKOUT')
+    r.scan_stage='XAU_CANDLES'
     if m15:
         a,b=await asyncio.gather(r._frame(s,'15m',15,1000),r._frame(s,'1h',60,1000))
         reason,p,_=xp.evaluate_m15(a,b,asof,cal.events)
@@ -53,27 +78,39 @@ async def scan(r,s,snap):
         reason,p,_=xp.evaluate(a,asof,cal.events)
     st['scan']=int(asof.timestamp());r.t.ledger.save()
     if p is None:return wait(reason)
+    r.scan_stage='XAU_QUOTE'
     q=pr.quote(await r.t.ex.fetch_ticker(s))
     if not q:return wait('INVALID_QUOTE')
     side='long' if p['side']==1 else 'short'
     entry=q[2] if side=='long' else q[1]
-    p=dict(p,sl=float(r.price(s,p['sl'])))
+    r.scan_stage='XAU_PRICE_PRECISION'
+    try:p=dict(p,sl=float(r.price(s,p['sl'])))
+    except ValueError:return wait('SL_PRICE_PRECISION_BLOCK')
     reason,plan=xp.executable(p,entry,q[1],q[2],FEE)
     if plan is None:return wait(reason)
+    r.scan_stage='XAU_ACCOUNT_PREFLIGHT'
     fresh=await r.t.snapshot();r.reconcile(fresh)
     if not pilot_can_open(r.data,r.t.env,s):return
     available=fresh['balance'].get('cross_available')
     if available is None:return wait('MARGIN_UNAVAILABLE')
     desired,cap=planned_qty(fresh['balance']['equity'],entry,plan['risk'],plan['cost_r'])
+    r.scan_stage='XAU_QTY_PRECISION'
     try:qty=r.amount(s,desired)
-    except ValueError:return wait('RISK_OR_MIN_LOT_BLOCK')
+    except ValueError as exc:
+        # EntryConstraint is a fixed code from the pure precision conversion.
+        reason=str(exc) if type(exc).__name__=='EntryConstraint' else 'RISK_OR_MIN_LOT_BLOCK'
+        LOG.info('[LIVE XAU SIZE BLOCK] %s | desired_base=%s | risk_cap=%s | before order',reason,desired,cap)
+        return wait(reason)
     if qty*positive(plan['risk'])*(1+Decimal(str(plan['cost_r'])))>cap:return wait('RISK_CAP')
     if available<qty*positive(entry)*(Decimal('0.05')+Decimal(str(FEE))):return wait('MARGIN_BLOCK')
     perms=await r.t.permissions()
     if not perms['order_write'] or not perms['position_write'] or perms['withdrawal_write']:return wait('API_PERMISSION_BLOCK')
-    if not await market_allowed(r):return wait('CONTRACT_BLOCK')
+    r.scan_stage='XAU_CONTRACT_PREFLIGHT'
+    if not await market_allowed(r,qty,entry,p['sl']):return wait('CONTRACT_BLOCK')
     market=r.market(s)['id'];r.t.check_account(await r.t.account(market))
+    r.scan_stage='XAU_ENTRY_ORDER'
     filled,fill,oid=await r.t.order(market,side,'open',qty,'ema-'+uuid.uuid4().hex,str(p['sl']))
+    r.scan_stage='XAU_FILL_PROTECTION'
     risk=Decimal(p['side'])*(fill-Decimal(str(p['sl'])))
     reason,actual=xp.executable(p,float(fill),q[1],q[2],FEE)
     invalid=(actual is None or risk<=0 or filled*positive(actual['risk'])*(1+Decimal(str(actual['cost_r'])))>cap

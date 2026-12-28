@@ -85,6 +85,15 @@ async def audit_xau(t,logger):
             rows=[r for r in contract.get('data',[]) if r.get('symbol')=='XAUUSDT']
             if len(rows)!=1:raise ValueError('ambiguous contract')
             lo,hi=positive(rows[0]['minLever']),positive(rows[0]['maxLever'])
+            try:
+                c=rows[0]
+                places=int(c['pricePlace'])
+                if not 0<=places<=18:raise ValueError('invalid places')
+                logger.info('[EMA XAU CONTRACT GET] min_base=%s step=%s min_notional=%s sl_tick=%s max_market_base=%s',
+                    positive(c['minTradeNum']),positive(c['sizeMultiplier']),positive(c['minTradeUSDT']),
+                    positive(c['priceEndStep'])*Decimal(10)**(-places),positive(c['maxMarketOrderQty']))
+            except (ValueError,KeyError,TypeError,ArithmeticError):
+                logger.warning('[EMA XAU CONTRACT GET] lot/tick metadata incomplete; entry preflight will block')
             result.update(min_leverage=str(lo),max_leverage=str(hi),api_allowed=rows[0].get('symbolStatus')=='normal')
             try:t.check_account(row);result['ready']=result['contract_active'] and result['api_allowed'] and lo<=20<=hi
             except (ValueError,TypeError):pass
