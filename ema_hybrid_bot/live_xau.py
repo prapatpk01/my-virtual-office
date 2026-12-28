@@ -133,6 +133,7 @@ async def scan(r,s,snap):
              opened_at=int(now.timestamp()),exit_orders=[])
     r.fill_chart(s,pos,a,'15m' if m15 else '1h')
     stop_ok=False
+    stop_failure="NOT_VERIFIED"
     for attempt in range(3):
         after=await r.t.snapshot()
         row=r.positions(after).get((market,side))
@@ -140,9 +141,13 @@ async def scan(r,s,snap):
         r.check_leg(row,pos)
         if str(row.get('cTime','')).isdigit():pos['exchange_open_ms']=int(row['cTime'])
         try:r.stop(after,pos);stop_ok=True;break
-        except (ValueError,KeyError,TypeError):
+        except (ValueError,KeyError,TypeError) as exc:
+            # Fixed validator reasons, no raw exchange objects or credentials.
+            known={'unique exchange stop not verified','stop is not verified pending','unexpected stop settlement','unknown stop trigger type','stop execution type not verified','stop is not a market stop','exchange stop price mismatch','exchange stop quantity mismatch','conflicting protection direction','unknown protection direction'}
+            stop_failure=str(exc) if str(exc) in known else type(exc).__name__
             if attempt<2:await asyncio.sleep(1)
     if invalid or not stop_ok:
+        LOG.warning('[EMA XAU FILL AUDIT] executable=%s geometry_ok=%s fill_risk=%s cap=%s stop_verified=%s stop_failure=%s',reason,risk>0,fill_risk,cap,stop_ok,'NONE' if stop_ok else stop_failure)
         pos['emergency_exit']=True;pos['emergency_reason']='RISK_CAP_AFTER_FILL' if fill_risk is None or fill_risk>cap else 'SL_OR_FILL_INVALID';r.data['pilot_halted']=True;r.data['positions'][s]=pos;r.t.commit()
         r.alert('⚠️ XAU LIVE: invalid fill or unverified SL; attempting owned-leg emergency close')
         await r.emergency_close(s,pos);return
