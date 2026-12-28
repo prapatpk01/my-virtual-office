@@ -930,6 +930,30 @@ class TradingBot:
                 if hasattr(strategy, "_entry_threshold_bonus"):
                     strategy._entry_threshold_bonus = self.risk.entry_threshold_bonus(strategy.symbol)
                 signal = await strategy.analyze(candles, current_price, mtf_candles=mtf_candles)
+                # Independent forward-testing ledger; cannot return or replace a Signal.
+                if self._sentinel_paper and self.connector.paper is True and tri:
+                    if not hasattr(self, "_hybrid_regime_observers"):
+                        self._hybrid_regime_observers = {}
+                    observers = self._hybrid_regime_observers
+                    try:
+                        if strategy.symbol not in observers:
+                            from .strategies.hybrid_regime_observer import HybridPaperObserver
+                            asset = strategy.symbol.split("/")[0].upper()
+                            if asset not in ("BTC", "SOL", "XAU", "CL"):
+                                observers[strategy.symbol] = None
+                            else:
+                                shadow_path = os.path.join(os.path.dirname(self._sig.path),
+                                    "hybrid_regime_v11_shadow_" + asset + ".json")
+                                observers[strategy.symbol] = HybridPaperObserver(shadow_path, strategy.symbol)
+                                logger.info("[HYBRID REGIME V1.1 | SHADOW PAPER] %s independent journal ready; no orders", asset)
+                        observer = observers.get(strategy.symbol)
+                        if observer is not None:
+                            await asyncio.to_thread(observer.update, mtf_candles.get("5m"), candles,
+                                mtf_candles.get("1h"), int(time.time()*1000), paper=True)
+                    except Exception as shadow_error:
+                        observers[strategy.symbol] = None
+                        logger.warning("[HYBRID REGIME V1.1 | SHADOW PAPER] %s disabled after %s; native engines unchanged",
+                            strategy.symbol, type(shadow_error).__name__)
                 if (self._quant_log_cadence is not None and strategy.symbol not in self._quant_replay_done
                         and candles and mtf_candles.get("1h")):
                     self._quant_replay_done.add(strategy.symbol)
