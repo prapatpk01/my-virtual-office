@@ -18,6 +18,7 @@ def journaled(fn):
     """
     @wraps(fn)
     def wrapped(self,*args,**kwargs):
+        if not self.paper and not self._council_tx and self.live_pending:raise RuntimeError("Uncertain exchange mutation; manual reconciliation required")
         if self._council_tx or (fn.__name__!="council_open" and not (self.position and self.position.council_origin)):
             return fn(self,*args,**kwargs)
         fields=("position","cooldown_remaining","blocked_amd_cycle_id","recent_outcomes","symbol_pause_until","simple_last","simple_pending","simple_event_ts","counts","last_signal","council_entry_bar","council_outbox")
@@ -31,6 +32,7 @@ def journaled(fn):
                 self.council_outbox.append(dict(event))
             self._council_tx=False
             if any(getattr(self,k,None)!=value for k,value in prior.items()):self.save_state()
+            if not self.paper:self.finish_live_intent()
             return result
         except Exception:
             for name,value in prior.items():setattr(self,name,value)
@@ -77,7 +79,7 @@ class CouncilPaperBot(HybridSKBot):
 
     @journaled
     def council_open(self,origin,plan,decision,price,bar,cash,equity,used,risk_cap,margin_cap,allowed):
-        if not self.paper or self.position or self.simple_gap or not allowed or decision.action!="PASS" or decision.origin!=origin or time.time()<self.symbol_pause_until or int(bar)<=self.council_entry_bar:return None
+        if self.position or self.simple_gap or not allowed or decision.action!="PASS" or decision.origin!=origin or time.time()<self.symbol_pause_until or int(bar)<=self.council_entry_bar:return None
         side=plan.get("side");sg=1 if side=="LONG" else -1 if side=="SHORT" else 0
         if not sg or side!=decision.side:return None
         # Quote is exactly the revalidated observed price, not a stale candidate target.
@@ -104,11 +106,20 @@ class CouncilPaperBot(HybridSKBot):
         payload=dict(symbol=self.symbol,direction=side,entry=e,sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,risk_usdt=netrisk,initial_risk_usdt=netrisk,style=style,strategy=origin+"_"+style,trigger=str(plan.get("trigger",origin)),entry_build=BUILD,council_origin=origin,council_votes=decision.support,quality_score=q,net_rr=plan.get("net_rr",0),rvol=plan.get("rvol",0),atr_1h=plan.get("atr_1h",0),tss_bias=side,structure=plan.get("structure",""),atr=plan.get("atr",0),sk=plan.get("sk"),sk_signal=plan.get("sk_signal"),adx=plan.get("adx"),chop=plan.get("chop"),macro=plan.get("macro"),cost_r=2*(fee+slip)*price/abs(e-sl),tp1_r=abs(t1-e)/abs(e-sl),tp2_r=abs(t2-e)/abs(e-sl),v92_profile=profile)
         if self.execution_callback:
             result=self.execution_callback("OPEN_"+side,payload)
-            if not isinstance(result,dict) or result.get("paper") is not True:raise RuntimeError("Council accepts PAPER simulation only")
-        self.position=Position(direction=side,entry=e,sl=sl,initial_sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,initial_size=qty,strategy=payload["strategy"],trigger=payload["trigger"],opened_at=now,style=style,tss_bias=side,amd_cycle_id=cycle,quality_score=q,entry_fee_usdt=ef,entry_fee_remaining_usdt=ef,fees_paid_usdt=ef,fee_data_complete=True,actual_entry_price=actual,initial_risk_usdt=netrisk,accounting_version="paper_v9",paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD,v92_profile=profile,council_origin=origin)
+            if self.paper:
+                if not isinstance(result,dict) or result.get("paper") is not True:raise RuntimeError("Council accepts PAPER simulation only")
+            else:
+                qty,actual,ef,fee_known,sl,t2,sl_id=self.confirm_open(result,qty,e,sl,t2,sg)
+                t1=t2 if style==SIMPLE else t1
+                netrisk=qty*(abs(actual-sl)+fee*(actual+sl))
+                payload.update(size=qty,sl=sl,tp=t2,tp1=t1,tp2=t2,initial_risk_usdt=netrisk,risk_usdt=netrisk)
+        elif not self.paper:raise RuntimeError("Live execution callback missing")
+        if self.paper:fee_known=True;sl_id=""
+        accounting="paper_v9" if self.paper else "live_provisional"
+        self.position=Position(direction=side,entry=e,sl=sl,initial_sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,initial_size=qty,strategy=payload["strategy"],trigger=payload["trigger"],opened_at=now,style=style,tss_bias=side,amd_cycle_id=cycle,quality_score=q,entry_fee_usdt=ef,entry_fee_remaining_usdt=ef,fees_paid_usdt=ef,fee_data_complete=fee_known,actual_entry_price=actual,initial_risk_usdt=netrisk,accounting_version=accounting,sl_algo_id=sl_id,paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD,v92_profile=profile,council_origin=origin)
         self.simple_pending=None;self.simple_last=int(bar)-300;self.simple_event_ts=None
         self.council_entry_bar=int(bar);self.counts["entries"]+=1;self.save_state()
-        return dict(payload,event="OPEN",position_id=self._position_id(),opened_at=now,actual_entry_price=actual,entry_fee_usdt=ef,fee_data_complete=True,accounting_version="paper_v9")
+        return dict(payload,event="OPEN",position_id=self._position_id(),opened_at=now,actual_entry_price=actual,entry_fee_usdt=ef,fee_data_complete=fee_known,accounting_version=accounting)
     def accrue_funding(self,mark,now):
         p=self.position
         if p and p.council_origin and self.is_simple:
@@ -136,7 +147,7 @@ class CouncilPaperBot(HybridSKBot):
     def check_price(self,price,i=None):
         p=self.position
         if not p or not p.council_origin:return super().check_price(price,i)
-        if not self.paper:raise RuntimeError("Council PAPER only")
+        
         if not math.isfinite(price) or price<=0:return None
         sg=1 if p.direction=="LONG" else -1
         self._update_excursions(price)
@@ -157,6 +168,7 @@ class CouncilPaperBot(HybridSKBot):
                 lock=p.entry-sg*STRONG_RUNNER_FLOOR_R*r if strong else p.entry+sg*BE_LOCK_R*r
                 if strong and trail>0 and sg*(trail-lock)>0 and sg*(price-trail)>0:lock=trail
             p.sl=max(p.sl,min(lock,price)) if sg==1 else min(p.sl,max(lock,price))
+            if not self.paper:self._amend_exchange_sl(p.sl)
             ev["council_origin"]=p.council_origin;self.save_state();return ev
         if p.tp1_hit and sg*(price-p.tp2)>=0:return self._close(p.tp2,"TP2")
         return None
@@ -175,7 +187,7 @@ class CouncilPaperBot(HybridSKBot):
     @journaled
     def apply_council_review(self,opinions,bar,price,adverse_critical=False):
         p=self.position
-        if not self.paper or not p or not p.council_origin or not math.isfinite(price) or price<=0:return None,None
+        if not p or not p.council_origin or not math.isfinite(price) or price<=0:return None,None
         state=council.ReviewState(self._position_id(p),p.council_last_review,p.council_opp_streak,p.council_reduced)
         dec=council.review(opinions,p.direction,state,bar,aegis_adverse_critical=adverse_critical)
         p.council_last_review=state.last_bar;p.council_opp_streak=state.opposing_streak

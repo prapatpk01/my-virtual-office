@@ -20,7 +20,7 @@ class SimpleV93Bot(TradingBot):
         self.simple_last=None;self.simple_pending=None;self.simple_context={};self.simple_gap=False
         self.simple_event_ts=None;self.simple_funding_rate,self.funding_period={'XAU':(.0001711,14400),'CL':(.000406,14400)}.get(asset(args[0] if args else kwargs['symbol']),(.0001,28800))
         super().__init__(*args,**kwargs)
-        if not self.paper:raise RuntimeError('V9.3 PAPER ONLY')
+        if not self.paper and not getattr(self,'_council_live_adapter',False):raise RuntimeError('V9.3 PAPER ONLY')
     @staticmethod
     def _identity():pass
     @property

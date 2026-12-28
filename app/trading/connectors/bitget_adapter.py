@@ -292,8 +292,10 @@ class BitgetAdapter(BaseConnector):
         contract_size = self._contract_size(symbol)
         requested = float(trade_info["size"]) / contract_size
         amount = float(self._ex.amount_to_precision(symbol, requested))
-        if amount <= 0:
-            raise ValueError(f"Bitget order amount rounded to zero for {symbol}")
+        minimum=float(((market.get("limits") or {}).get("amount") or {}).get("min") or 0)
+        minimum_cost=float(((market.get("limits") or {}).get("cost") or {}).get("min") or 0)
+        if amount <= 0 or amount > requested + 1e-12 or amount < minimum or amount*contract_size*float(trade_info["entry"]) < minimum_cost:
+            raise ValueError(f"Bitget order size below minimum or exceeds approved risk for {symbol}")
         params = {
             "productType": PRODUCT_TYPE, "marginMode": self.margin_mode,
             "marginCoin": MARGIN_COIN, "tradeSide": "open",
@@ -305,7 +307,7 @@ class BitgetAdapter(BaseConnector):
             params["presetStopLossPrice"] = self._ex.price_to_precision(symbol, sl)
         if tp2 is not None:
             params["presetStopSurplusPrice"] = self._ex.price_to_precision(symbol, tp2)
-        raw = self._call(self._ex.create_order, symbol, "market", side, amount, None, params)
+        raw = self._ex.create_order(symbol, "market", side, amount, None, params)
         order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
         filled, fill_price, fields = self._await_fill_sync(symbol, order_id)
         if filled <= 0:
@@ -320,7 +322,9 @@ class BitgetAdapter(BaseConnector):
         if sl is not None:
             for _ in range(8):
                 attached = self.fetch_attached_sl_tp(symbol, hold_side)
-                if attached and attached.get("sl") and attached.get("algo_id"):
+                if (attached and attached.get("sl") and attached.get("tp") and attached.get("algo_id")
+                        and float(attached["sl"])==float(params["presetStopLossPrice"])
+                        and float(attached["tp"])==float(params["presetStopSurplusPrice"])):
                     sl_algo_id = str(attached["algo_id"])
                     break
                 time.sleep(0.25)
@@ -345,7 +349,8 @@ class BitgetAdapter(BaseConnector):
             "_entry_fee": fee, "_entry_fee_ccy": fee_ccy,
             "_entry_order_value": filled_coins * fill_price,
             "_entry_margin": filled_coins * fill_price / max(self.leverage, 1),
-            "_sl_algo_id": sl_algo_id,
+            "_sl_algo_id": sl_algo_id, "_confirmed_sl": float(attached["sl"]) if sl_algo_id else 0,
+            "_confirmed_tp": float(attached["tp"]) if sl_algo_id else 0,
         }
 
     def _sync_close(self, order_type: str, trade_info: dict) -> dict:
@@ -366,6 +371,8 @@ class BitgetAdapter(BaseConnector):
         live_contracts = abs(float(live.get("contracts") or 0))
         contracts = live_contracts if order_type == "CLOSE_FULL" else min(live_contracts, requested_contracts)
         amount = float(self._ex.amount_to_precision(symbol, contracts))
+        if abs(live_contracts-requested_contracts)>max(1e-9,requested_contracts*1e-6) and order_type=="CLOSE_FULL":
+            raise RuntimeError("Full close size differs from trusted local position")
         if amount <= 0 or amount > live_contracts + 1e-12:
             raise ValueError(f"Bitget close amount invalid for {symbol}: requested={amount}, open={live_contracts}")
         params = {
@@ -373,7 +380,7 @@ class BitgetAdapter(BaseConnector):
             "marginCoin": MARGIN_COIN, "tradeSide": "close",
             "clientOid": "adaptive-close-" + str(int(time.time() * 1000)),
         }
-        raw = self._call(self._ex.create_order, symbol, "market", side, amount, None, params)
+        raw = self._ex.create_order(symbol, "market", side, amount, None, params)
         order_id = str(raw.get("id") or (raw.get("info") or {}).get("orderId") or "")
         filled, fill_price, fields = self._await_fill_sync(symbol, order_id)
         if filled <= 0:
@@ -383,8 +390,14 @@ class BitgetAdapter(BaseConnector):
         filled_coins = filled * contract_size
         log.info("[Bitget] CLOSE %s %s filled=%s price=%s order=%s",
                  direction, symbol, filled, fill_price, order_id)
+        remaining_protected=False
+        if order_type=="CLOSE_PARTIAL":
+            remaining=self.fetch_open_position(symbol,direction)
+            attached=self.fetch_attached_sl_tp(symbol,hold_side)
+            expected=(live_contracts-filled)*contract_size
+            remaining_protected=bool(remaining and attached and attached.get("sl") and attached.get("tp") and abs(float(remaining["contracts"])*contract_size-expected)<=max(1e-9,expected*1e-6))
         return {
-            **raw, "_filled": filled, "_exit_fill_sz": filled_coins,
+            **raw, "_remaining_protected": remaining_protected, "_filled": filled, "_exit_fill_sz": filled_coins,
             "_exit_avg_px": fill_price, "_exit_fee": fee,
             "_exit_fee_ccy": fee_ccy,
             "_realized_pnl": fields.get("realized_pnl"),
@@ -402,8 +415,7 @@ class BitgetAdapter(BaseConnector):
             order_id = str((attached or {}).get("algo_id") or "")
         if not order_id:
             raise RuntimeError(f"Bitget SL amend blocked: no attached SL order id for {symbol} {side}")
-        result = self._call(
-            self._ex.privateMixPostV2MixOrderModifyTpslOrder,
+        result = self._ex.privateMixPostV2MixOrderModifyTpslOrder(
             {"marginCoin": MARGIN_COIN, "productType": PRODUCT_TYPE,
              "symbol": self._market_id(symbol),
              "triggerPrice": self._ex.price_to_precision(symbol, float(new_sl)),
@@ -411,7 +423,13 @@ class BitgetAdapter(BaseConnector):
         )
         log.info("[Bitget] AMEND_SL %s %s order=%s newSL=%s",
                  symbol, side, order_id, new_sl)
-        return {"_amended": True, "_response": result}
+        expected=float(self._ex.price_to_precision(symbol,float(new_sl)))
+        for _ in range(8):
+            attached=self.fetch_attached_sl_tp(symbol,side)
+            if attached and float(attached["sl"])==expected and attached.get("tp"):
+                return {"_amended":True,"_confirmed_sl":expected,"_response":result}
+            time.sleep(.25)
+        raise RuntimeError("Bitget amended stop could not be confirmed")
 
     def execute(self, order_type: str, trade_info: Dict[str, Any]) -> Optional[Dict]:
         self._assert_write_allowed()
@@ -448,6 +466,30 @@ class BitgetAdapter(BaseConnector):
         if len(found) > 1:
             raise RuntimeError(f"Multiple Bitget positions found for {symbol}; refusing ambiguous reconciliation")
         return found[0] if found else None
+
+    def verify_account_positions(self,expected):
+        rows=self._call(self._ex.fetch_positions,None,{"productType":PRODUCT_TYPE,"marginCoin":MARGIN_COIN})
+        seen=set()
+        for row in rows:
+            contracts=abs(float(row.get("contracts") or 0))
+            if not contracts:continue
+            symbol=row.get("symbol"); side=str(row.get("side") or "").upper()
+            qty=contracts*float(row.get("contractSize") or self._contract_size(symbol))
+            if symbol in seen or symbol not in expected or expected[symbol][0]!=side or abs(expected[symbol][1]-qty)>max(1e-9,qty*1e-6):
+                raise RuntimeError("Untrusted account-wide position; entries blocked")
+            seen.add(symbol)
+        if seen!=set(expected):raise RuntimeError("Trusted positions not yet reconciled")
+        orders=self._call(self._ex.fetch_open_orders,None,None,None,{"productType":PRODUCT_TYPE})
+        if orders:raise RuntimeError("Pending regular exchange order; entries blocked")
+
+    def fetch_account_snapshot(self):
+        raw=self._call(self._ex.fetch_balance,{"productType":PRODUCT_TYPE})
+        account=raw.get("USDT") or {}
+        free=float(account["free"])
+        equity=float(account["total"])
+        if not math.isfinite(free) or not math.isfinite(equity) or free<0 or equity<=0:
+            raise RuntimeError("Invalid Bitget USDT account snapshot")
+        return free,equity
 
     def fetch_balance_usdt(self) -> float:
         raw = self._call(self._ex.fetch_balance, {"productType": PRODUCT_TYPE})
