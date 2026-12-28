@@ -1187,7 +1187,7 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "",
         "4️⃣ PORTFOLIO · PAPER only",
         f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
-        (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · fixed margin ${margin:.2f} · target notional ${margin*leverage:.2f} per symbol · reject estimated SL loss > ${float(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}."),
+        (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · {os.getenv('COUNCIL_LIVE_SIZING','fixed').upper()} sizing · margin cap ${margin:.2f} · notional cap ${margin*leverage:.2f} · estimated SL risk cap ${float(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}; strategy SL/TP unchanged."),
         "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m.",
         "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
         "",
@@ -1343,6 +1343,7 @@ async def main() -> None:
         live=BitgetAdapter(paper=False,leverage=leverage,margin_mode=os.getenv("BITGET_MARGIN_MODE","crossed"),demo=False)
         available,equity=await asyncio.to_thread(live.fetch_account_snapshot)
         logger.info("[BITGET LIVE PREFLIGHT] authenticated USDT-M available=%.2f equity=%.2f | Council execution=%s",available,equity,live_enabled)
+        logger.info("[LIVE SIZING] mode=%s | max estimated SL risk=$%.2f | max margin=$%.2f | notional cap=$%.2f | strategy SL/TP unchanged",os.getenv("COUNCIL_LIVE_SIZING","fixed"),float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")),margin,margin*leverage)
         live_root=os.getenv("COUNCIL_LIVE_STATE_DIR","/data/adaptive-council-live")
         if live_enabled and not os.path.ismount("/data"):
             raise RuntimeError("LIVE execution requires Railway persistent volume at /data")
@@ -2444,7 +2445,7 @@ async def main() -> None:
                                 council_health[symbol]=dict(position_id=bot._position_id(),mode=mode_text,action="ENTRY_APPROVED",support=vote.support,oppose=vote.opposing,independent=vote.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=vote.reason)
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
                             if not quote_fresh:why="STALE_QUOTE"
-                            elif plan and vote.action=="PASS" and not event and why=="PASS":why=bot.last_signal if bot.last_signal in {"FIXED_SIZE_RISK_CAP","INSUFFICIENT_MARGIN","INVALID_LIVE_SIZE"} else "LOCAL_RISK_OR_REARM"
+                            elif plan and vote.action=="PASS" and not event and why=="PASS":why=bot.last_signal if bot.last_signal in {"FIXED_SIZE_RISK_CAP","INSUFFICIENT_MARGIN","INVALID_LIVE_SIZE","INVALID_LIVE_SIZING_MODE"} else "LOCAL_RISK_OR_REARM"
                             emergency_alert(symbol,emergency,ops,checks,vote,bot.position,all5,shock,live_price,why)
                             logger.info("[COUNCIL %s | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | Emergency=%s | guard=%s | %s",mode_text,symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),emergency.mode,why,"OPEN" if event else "NO ENTRY")
                             if telegram_enabled and any(o.candidate for o in ops) and not event:

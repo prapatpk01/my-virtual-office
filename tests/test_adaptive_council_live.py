@@ -1,4 +1,5 @@
 import tempfile, unittest, time
+from unittest.mock import patch
 from pathlib import Path
 from trading.adaptive_council_live import CouncilLiveBot
 from test_adaptive_council_bot import vote,plan,opposing
@@ -20,6 +21,13 @@ class CouncilLiveTest(unittest.TestCase):
         self.assertFalse(b.live_pending);b=self.make();q=b.position.size
         e=b.check_price(101.22);self.assertEqual(e["event"],"PARTIAL");self.assertEqual(b.position.size,q/2);self.assertIn("AMEND_SL",self.calls)
         b=self.make();self.assertTrue(b.position.tp1_hit);e=b.check_price(101.68);self.assertEqual(e["event"],"CLOSE");self.assertIsNone(b.position)
+    def test_adaptive_size_preserves_stop_and_targets(self):
+        with patch.dict("os.environ",{"COUNCIL_LIVE_SIZING":"adaptive","COUNCIL_LIVE_MAX_LOSS_USDT":"3"}):
+            b=self.make();e=self.enter(b)
+            self.assertIsNotNone(e);self.assertLess(e["size"]*100,400)
+            self.assertEqual(b.position.sl,plan()["sl"])
+            self.assertEqual(b.position.tp1,plan()["tp1"])
+            self.assertEqual(b.position.tp2,plan()["tp2"])
     def test_uncertain_open_blocks_restart(self):
         def fail(*a):raise TimeoutError()
         with self.assertRaises(TimeoutError):self.enter(self.make(fail))

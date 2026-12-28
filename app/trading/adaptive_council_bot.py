@@ -103,8 +103,9 @@ class CouncilPaperBot(HybridSKBot):
         if self.paper:
             qty=min(budget/unit,margin*min(20,self.leverage)/e)
         else:
-            from .live_execution_rules import fixed_live_size
-            qty,why=fixed_live_size(e,unit,cash,equity,min(20,self.leverage),margin_cap,float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")))
+            from .live_execution_rules import live_size
+            mode=os.getenv("COUNCIL_LIVE_SIZING","fixed").strip().lower()
+            qty,why=live_size(e,unit,cash,equity,min(20,self.leverage),margin_cap,float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")),mode)
             if not qty:
                 self.last_signal=why
                 return None
