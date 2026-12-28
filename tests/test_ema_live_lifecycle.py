@@ -100,6 +100,24 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(p['needs_lock']);self.assertEqual(p['sl'],'100.30')
         self.runner.t.mutate.assert_not_awaited()
         self.runner.t.order.assert_not_awaited()
+    async def test_pilot_emergency_exit_owned_leg(self):
+        self.runner.pilot=True
+        p=dict(position(),emergency_exit=True)
+        self.ledger.data['positions'][S]=p
+        exposed=snap(p);exposed['protection']=[]
+        self.runner.t.snapshot.side_effect=[exposed,snap()]
+        self.runner.t.order.return_value=(Decimal('10'),Decimal('99'),'emergency')
+        await self.runner.manage(S,p,exposed)
+        self.assertNotIn(S,self.ledger.data['positions'])
+        self.assertEqual(self.ledger.data['closed'][-1]['reason'],'UNVERIFIED_SL_EMERGENCY_EXIT')
+        self.runner.t.order.assert_awaited_once()
+    async def test_pilot_emergency_foreign_block(self):
+        self.runner.pilot=True
+        p=dict(position(),emergency_exit=True);self.ledger.data['positions'][S]=p
+        exposed=snap(p);exposed['protection']=[];exposed['orders']=[{'id':'foreign'}]
+        self.runner.t.snapshot.return_value=exposed
+        with self.assertRaises(RuntimeError):await self.runner.manage(S,p,exposed)
+        self.runner.t.order.assert_not_awaited()
     async def test_foreign_orders_block_close(self):
         p=position();self.ledger.data['positions'][S]=p
         self.runner.t.ex.fetch_ticker.return_value=dict(last=103,bid=102.99,ask=103.01)

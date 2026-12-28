@@ -58,3 +58,28 @@ real arming rejects demo writes. Demo results do not automatically set the real
 execution validation flag. The demo endpoint has not been tested with actual
 demo credentials here. Stop the demo when flat and disable its flag before
 considering live arming.
+
+## Explicit one-attempt real BTC pilot
+
+A separate opt-in pilot supports a strictly bounded first **strategy-triggered**
+real BTC entry, without claiming that demo or execution validation passed.
+It requires explicit operator approval, `BITGET_LIVE_ARMED=true`,
+`PAPER_TRADING=false`, `BITGET_DEMO=false`, `EMA_LIVE_PILOT=true`, and
+`EMA_LIVE_EXECUTION_VALIDATED` not true. The demo validation flag must not be
+enabled. No automatic test entry is generated. The runtime still requires
+persistent storage, crossed hedge x20, sufficient available margin, proper API
+permissions, an empty account, spread/net-RR gates, and the normal strategy
+signal. Only BTC/USDT:USDT is scanned, with the existing $20 margin target.
+The one allowed open attempt is recorded before the exchange request, even if
+the result is ambiguous. Subsequent entry attempts are blocked permanently in
+the same ledger, while the owned position may be managed with the shared
+TP1/TP2 and SL lifecycle. Do not clear the ledger to retry. An unresolved
+mutation or unverified protection still halts writes and requires operator
+review. This is not a certificate of exchange behavior, and losses remain
+possible (including cross-margin exposure). Do not enable this flag without
+the user's explicit acceptance of the bounded pilot.
+For a confirmed pilot entry whose exact protective stop still cannot be
+verified after three snapshots, the runtime records the known owned leg and
+attempts one emergency full-leg close. That close can fail; uncertain results
+are retained and not retried. If a fresh read cannot verify the exact position,
+or reveals foreign exposure/orders, manual intervention remains required.

@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from decimal import Decimal
 
-from bitget_live import Ledger, Transport, DemoTransport, demo_requested, armed, positive, PRODUCT
+from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, armed, positive, PRODUCT
 from live_readiness import audit, log_report, configured_symbols
 from live_protection import stop_for, plan_side, STOP_TYPES
 from adaptive_v2 import risk_ok
@@ -36,7 +36,8 @@ class Runner:
             raise ValueError('LIVE requires current EMA V3.1B')
         if (os.getenv('LEVERAGE','20')!='20' or float(os.getenv('FIXED_MARGIN_USDT','20'))!=20 or os.getenv('MAX_POSITIONS','4')!='4'):
             raise ValueError('LIVE risk configuration mismatch')
-        self.symbols = configured_symbols()
+        self.pilot=pilot_requested(transport.env) and not demo_requested(transport.env)
+        self.symbols = ('BTC/USDT:USDT',) if self.pilot else configured_symbols()
         if len(self.symbols) != len(set(self.symbols)):
             raise ValueError('duplicate symbols')
 
@@ -102,6 +103,10 @@ class Runner:
                 self.t.ledger.save()
                 continue
             self.check_leg(row,p)
+            if p.get('emergency_exit') and getattr(self,'pilot',False):
+                # Exact owned leg already checked above. A failed initial stop
+                # verification can never be treated as protected.
+                continue
             if p.get('needs_lock'):
                 self.stop(snap,p,allow_old_size=p.get('pretrim_qty'))
             else:
@@ -113,6 +118,9 @@ class Runner:
             raise ValueError('foreign protection plan')
 
     async def scan(self, s, snap):
+        if getattr(self,'pilot',False):
+            if s!='BTC/USDT:USDT' or self.data.get('pilot_attempted') or self.data['positions'] or self.data['closed']:
+                return
         if s in self.data['positions'] or len(self.data['positions'])>=4: return
         if pr.root(s)=='CL' and not fx_entry_session(preopen_hours=0).entries_allowed: return
         st=self.data['states'].setdefault(s,{})
@@ -145,6 +153,7 @@ class Runner:
         if quality!='PASS' or (2*FEE*entry+max(q[2]-q[1],.0002*entry))/risk>.2:return
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s in self.data['positions'] or len(self.data['positions'])>=4:return
+        if getattr(self,'pilot',False) and (self.data.get('pilot_attempted') or self.data['positions'] or self.data['closed']):return
         if fresh['balance']['cross_available'] is None or fresh['balance']['cross_available']<Decimal('21'):return
         permissions=await self.t.permissions()
         if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
@@ -161,7 +170,28 @@ class Runner:
         row=self.positions(after).get((market,side))
         if row is None:raise ValueError('fill/position mismatch')
         self.check_leg(row,p)
-        self.stop(after,p)
+        if getattr(self,'pilot',False):
+            # Exchange plan propagation may lag the position fill. Do not release
+            # the pending entry until the exact owned position is seen.
+            stop_ok=False
+            for attempt in range(3):
+                try:
+                    self.stop(after,p);stop_ok=True;break
+                except (ValueError,KeyError,TypeError):
+                    if attempt<2:
+                        await asyncio.sleep(1)
+                        after=await self.t.snapshot()
+                        row=self.positions(after).get((market,side))
+                        if row is None:raise ValueError('position vanished before stop verification')
+                        self.check_leg(row,p)
+            if not stop_ok:
+                p['emergency_exit']=True
+                self.data['positions'][s]=p
+                self.t.commit()
+                LOG.error('[LIVE PILOT] initial stop unverified; attempting owned-leg emergency exit')
+                await self.emergency_close(s,p)
+                return
+        else:self.stop(after,p)
         self.data['positions'][s]=p
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
         else:st.setdefault('v31b',{})['consumed_event']=ns['event']
@@ -203,7 +233,37 @@ class Runner:
         self.t.commit()
         LOG.info('[LIVE TP1] %s BE lock exchange verified=%s',pending['symbol'],p['sl'])
 
+    async def emergency_close(self,s,p):
+        # One close attempt only, and only after exact owned leg confirmation
+        # from a fresh signed snapshot. A timeout retains the close intent.
+        if not getattr(self,'pilot',False) or not p.get('emergency_exit'):
+            raise RuntimeError('emergency path restricted to pilot')
+        fresh=await self.t.snapshot()
+        legs=self.positions(fresh);row=legs.get((p['market'],p['side']))
+        if row is None:
+            self.reconcile(fresh)
+            return
+        self.check_leg(row,p)
+        if len(legs)!=1 or fresh['orders'] or fresh['trigger'] or fresh['trailing']:
+            raise RuntimeError('foreign exposure or orders during emergency')
+        actual,fill,oid=await self.t.order(p['market'],p['side'],'close',
+                    positive(p['qty']),'ema-'+uuid.uuid4().hex)
+        if actual!=positive(p['qty']):raise ValueError('emergency close fill mismatch')
+        after=await self.t.snapshot()
+        if self.positions(after).get((p['market'],p['side'])) is not None:
+            raise ValueError('emergency close not flat')
+        p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
+                                     **self.t.confirmed_fill_metadata()))
+        self.data['closed'].append(dict(p,closed_at=int(time.time()),
+                                     reason='UNVERIFIED_SL_EMERGENCY_EXIT',net_pnl=None))
+        del self.data['positions'][s]
+        self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
+        self.t.commit()
+        LOG.error('[LIVE PILOT] emergency exit confirmed; new entries locked')
+
     async def manage(self,s,p,snap):
+        if p.get('emergency_exit'):
+            return await self.emergency_close(s,p)
         if p.get('needs_lock'):
             return await self.finish_lock(s,p,snap)
         ticker=await self.t.ex.fetch_ticker(s);q=pr.quote(ticker)
@@ -253,7 +313,11 @@ async def run(core):
         is_armed=(t.can_mutate() if demo else armed()) and persistent
         if armed() and not persistent:
             LOG.warning('[EMA BITGET] arming blocked: persistent Railway volume not verified')
-        LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max 4', ('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else ('LIVE ARMED EXPERIMENTAL' if is_armed else 'LIVE STANDBY GET ONLY'))
+        pilot=pilot_requested() and not demo
+        mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
+            ('LIVE PILOT ARMED | BTC only | one entry attempt total' if pilot else 'LIVE ARMED EXPERIMENTAL')
+            if is_armed else 'LIVE STANDBY GET ONLY')
+        LOG.info('[EMA BITGET] %s | XAU PAPER-only excluded | x20 / $20 / max %s',mode,1 if pilot else 4)
         runner=Runner(t,core) if is_armed else None
         if runner:await t.ex.load_markets()
         last_audit = 0.0
@@ -262,10 +326,10 @@ async def run(core):
                 async with asyncio.timeout(90):
                     snap=await t.snapshot()
                     LOG.info('[EMA BITGET] %s GET OK | funded=%s | positions=%d | orders=%d | plans=%d | pending_intent=%s',
-                        ('DEMO' if demo else 'ARMED') if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
+                        ('DEMO' if demo else ('PILOT' if pilot else 'ARMED')) if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
-                        log_report(LOG,await audit(t,snap,persistent))
+                        log_report(LOG,await audit(t,snap,persistent,dict(os.environ,SYMBOLS='BTC/USDT:USDT') if pilot else os.environ))
                         last_audit=time.monotonic()
                     if runner:
                         if ledger.data['pending'] is not None:
@@ -273,6 +337,8 @@ async def run(core):
                                 runner.confirm_lock(snap)
                             else:raise RuntimeError('unresolved intent')
                         runner.reconcile(snap)
+                        if pilot and ledger.data.get('pilot_attempted') and not ledger.data['positions']:
+                            LOG.info('[LIVE PILOT] entry attempt consumed; new entries locked; manual review required')
                         for s,p in list(ledger.data['positions'].items()):
                             await runner.manage(s,p,await t.snapshot())
                         for s in runner.symbols:
