@@ -31,6 +31,7 @@ from paper_epoch import reset_if_requested
 from fx_session import fx_entry_session, format_next_open
 import primary_runtime as pr
 from tri_core_display import name as display_name, logic_report
+import bitget_real_history as real_history
 from trend_hunter_v22.engine import health_review
 
 _LOG = core._LOG
@@ -84,7 +85,10 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 "/statsshadow — ประวัติ Shadow เดิม (ไม่เปิดใหม่)\n"
                 "/xausignal — สถานะ XAUUSD Signal Only (แยกจาก EMA)\n"
                 "/diagnostics — สถิติเหตุผลบล็อกสัญญาณและ Telegram (24h)\n"
-                "/bitgetledger — ประวัติปิด Position บัญชี Bitget 7 วัน (read-only)\n"
+                "/livecheck — ตรวจบัญชีจริง / open positions / pending / SL-TP plan\n"
+                "/livehistory (/bitgetledger) — ประวัติ Position ปิดจริง 7 วัน\n"
+                "/livefills — Fill เข้า/ออกจริง 7 วัน + fee / order ID\n"
+                "/liveorders — Order history จริง 7 วัน\n"
                 "/restats — ล้างสถิติ PAPER เดิมและเริ่ม Stats V2 ใหม่ (ไม่แตะ Position/Pending)\n"
                 "/symbols — รายชื่อตลาดที่ติดตาม\n"
                 "/mode — โหมด PAPER/LIVE และค่าความเสี่ยง\n\n"
@@ -152,18 +156,15 @@ class Bot(EntryAlertGuardMixin, core.Bot):
                 await self.tg.send_text(f"💰 {label} Balance: {balance:.2f} USDT")
             return
 
-        if cmd == "/bitgetledger":
-            from bitget_preflight import read_position_ledger
-            result = await read_position_ledger() if self.cfg.exchange_id == "bitget" else {"status":"skipped","detail":"Bitget only"}
-            if result["status"] in {"ok","incomplete"}:
-                label = "DEMO" if result["demo"] else "REAL"
-                await self.tg.send_text(
-                    f"BITGET {label} — history GET only ({result['days']} days)\n"
-                    f"Coverage: {result['status']} | Closed positions: {result['count']}\n"
-                    f"Exchange-reported net: {result['net']:+.4f} USDT\n"
-                    "Account-wide (may include manual trades). Not merged with PAPER. No orders sent.")
-            else:
-                await self.tg.send_text(f"BITGET ledger unavailable: {result.get('detail','unknown')}")
+        if cmd in ("/livecheck","/livehistory","/bitgetledger","/livefills","/liveorders"):
+            if self.cfg.exchange_id!="bitget":
+                await self.tg.send_text("Bitget report unavailable: configured exchange is not Bitget.")
+                return
+            kind={"/livecheck":"check","/livehistory":"history","/bitgetledger":"history","/livefills":"fills","/liveorders":"orders"}[cmd]
+            report=await real_history.read(kind)
+            _LOG.info("%s",real_history.audit_line(report))
+            for chunk in real_history.chunks(real_history.render(report,display_name(self))):
+                await self.tg.send_text(chunk)
             return
 
         if cmd in ("/stats", "/statsdetail"):
@@ -1286,6 +1287,16 @@ async def _main():
             pass
     # Independent signal-only worker. Only outbound Telegram callbacks and its
     # own alert dedup file are provided; no trading client or state is shared.
+    async def history_startup_audit():
+        for kind in ("check","history","fills","orders"):
+            try:
+                report=await real_history.read(kind)
+                _LOG.info("%s",real_history.audit_line(report))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                _LOG.warning("[BITGET REAL REPORT] startup %s failed: %s",kind,type(exc).__name__)
+    history_task=asyncio.create_task(history_startup_audit()) if bot.cfg.exchange_id=="bitget" else None
     xau_task = None
     try:
         try:
@@ -1299,6 +1310,9 @@ async def _main():
             xau_task = asyncio.create_task(bot._xau_signal.run_forever(), name="xau-signal-only")
         await bot.run_forever()
     finally:
+        if history_task:
+            history_task.cancel()
+            await asyncio.gather(history_task,return_exceptions=True)
         if xau_task is not None:
             xau_task.cancel()
             try:
