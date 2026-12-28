@@ -67,6 +67,7 @@ MODULE_LABELS = dict(zip(ACTIVE_MODULES, ("BB + Trendline", "OB + Structure + VW
 MODULE_LABELS[v51cfg.MODULE]="Donchian Momentum / RVOL or ADX"
 MODULE_LABELS[v51cfg.FIB_MODULE]="EMA 10/50/200 + Fibonacci 0.618–0.786"
 MODULE_LABELS[v51cfg.HUNTER_MODULE]="SMC Reversal Hunter V1.2 / M5"
+MODULE_LABELS[v51cfg.HYBRID_MODULE]="Hybrid Regime V1.1 / M15"
 MODULE_LABELS[v51cfg.LEGACY_FIXED_MODULE]="Legacy EMA Structure (exit only)"
 
 def module_name(row):
@@ -311,12 +312,14 @@ def render_paper_stats(s):
                   f"Module: {MODULE_LABELS.get(p['module'], p['module'])}", f"Entry : {fmt(p['entry'],',.6g')} | Now : {fmt(p['mark'],',.6g')}",
                   f"Size  : {fmt(p['amount'],'.8g')} | PnL : {usd(p['upnl'],True)}",
                   f"SL    : {fmt(p['sl'],',.8g')}" + (" (LOCK)" if p["locked"] else ""),
-                  "TP1   : N/A (single TP)" if p["module"]==v51cfg.HUNTER_MODULE else f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
-                  f"Runner: Chandelier 22/3 | Held: {held}" if p["module"] in v51cfg.RUNNER_MODULES else f"TP    : {fmt(number(p['tp2']),',.8g')} | Held: {held}" if p["module"]==v51cfg.HUNTER_MODULE else f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
+                  "TP1   : N/A (single TP)" if p["module"] in v51cfg.FIXED_MODULES else f"TP1   : {fmt(number(p['tp1']),',.8g')} {hit}",
+                  f"Runner: Chandelier 22/3 | Held: {held}" if p["module"] in v51cfg.RUNNER_MODULES else f"TP    : {fmt(number(p['tp2']),',.8g')} | Held: {held}" if p["module"] in v51cfg.FIXED_MODULES else f"TP2   : {fmt(number(p['tp2']),',.8g')} | Held: {held}"]
         if v51:
             scope = "active" if (is_v53_trade(p) if v53 else is_v52_trade(p) if v52 else is_v51_trade(p)) else f"legacy / excluded from {vers}"
             lines.append(f"Entry version: {entry_version_label(p)} ({scope})")
-        if p["module"]==v51cfg.HUNTER_MODULE:
+        if p["module"]==v51cfg.HYBRID_MODULE:
+            lines.append("Exit: fixed TP 1.50R / 100%; hard SL, 24h time exit")
+        elif p["module"]==v51cfg.HUNTER_MODULE:
             lines.append("Exit: fixed TP 1.35R / 100%; hard SL, no runner")
         elif p["module"] in v51cfg.RUNNER_MODULES:
             lines.append("Exit: TP1 1.50R / 50% | BE+0.15R | Chandelier runner (no fixed TP2)")
