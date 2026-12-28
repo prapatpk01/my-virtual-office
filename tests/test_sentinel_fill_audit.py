@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from trading.sentinel_fill_audit import audit_fill_evidence
+from trading.sentinel_fill_audit import audit_fill_evidence, audit_position_snapshot
 
 
 def fill(fid="a", qty="0.4", price="100", **extra):
@@ -50,12 +50,66 @@ class FillAuditTests(unittest.TestCase):
     def test_invalid_numeric_input(self):
         self.assertIn("INCOMPLETE_FILL", audit([fill(price="NaN")])["issues"])
 
+    def test_invalid_identity_or_fee_currency(self):
+        self.assertIn("INCOMPLETE_FILL", audit([fill(fill_id=[])])["issues"])
+        self.assertIn("INCOMPLETE_FILL", audit([fill(fee_currency={})])["issues"])
+
     def test_excess_quantity(self):
         self.assertIn("EXCESS_QUANTITY", audit([fill(qty="1.1")])["issues"])
 
     def test_currency_not_combined(self):
         result = audit([fill(), fill("b", "0.6", fee_currency="BGB")])
         self.assertEqual(result["fees"], {"USDT": "0.01", "BGB": "0.01"})
+
+
+class PositionSnapshotTests(unittest.TestCase):
+    def snapshot(self, *, remaining="0.5", close_orders=None, fills=None, side="long"):
+        if close_orders is None:
+            close_orders = [dict(order_id="close-1", quantity="0.5")]
+        if fills is None:
+            fills = [fill("entry", "1", position_side=side),
+                     fill("exit1", "0.5", "105", order_id="close-1", position_side=side)]
+        return audit_position_snapshot(symbol="SOL/USDT:USDT", side=side,
+                    entry_order=dict(order_id="order-1", quantity="1"),
+                    close_orders=close_orders, fills=fills, observed_remaining=remaining)
+
+    def test_partial_close_and_restart_both_sides(self):
+        for side in ("long", "short"):
+            with self.subTest(side=side):
+                result = self.snapshot(side=side)
+                self.assertEqual(result["status"], "MATCHED_EVIDENCE")
+                self.assertEqual(result["calculated_remaining"], "0.5")
+
+    def test_full_close_after_partial(self):
+        result = self.snapshot(remaining="0", close_orders=[
+            dict(order_id="close-1", quantity="0.5"), dict(order_id="close-2", quantity="0.5")],
+            fills=[fill("e", "1"), fill("c1", "0.5", order_id="close-1"),
+                   fill("c2", "0.5", order_id="close-2")])
+        self.assertEqual(result["status"], "MATCHED_EVIDENCE")
+        self.assertEqual(result["calculated_remaining"], "0.0")
+
+    def test_restart_mismatch(self):
+        self.assertIn("RESTART_QUANTITY_MISMATCH", self.snapshot(remaining="1")["issues"])
+
+    def test_uncertain_close(self):
+        result = self.snapshot(close_orders=[dict(order_id="close-1", quantity="0.5", pending=True)])
+        self.assertIn("close-1:UNRESOLVED_ORDER", result["issues"])
+
+    def test_duplicate_order_id(self):
+        result = self.snapshot(close_orders=[dict(order_id="order-1", quantity="0.5")])
+        self.assertIn("DUPLICATE_ORDER_ID", result["issues"])
+
+    def test_reused_fill_id_across_orders(self):
+        result = self.snapshot(fills=[fill("same", "1"), fill("same", "0.5", order_id="close-1")])
+        self.assertIn("FILL_ID_REUSED_ACROSS_ORDERS", result["issues"])
+
+    def test_close_exceeds_entry(self):
+        result = self.snapshot(remaining="0", close_orders=[dict(order_id="close-1", quantity="1.5")],
+                               fills=[fill("e", "1"), fill("c", "1.5", order_id="close-1")])
+        self.assertIn("CLOSE_EXCEEDS_ENTRY", result["issues"])
+
+    def test_malformed_receipt(self):
+        self.assertIn("MALFORMED_FILL", self.snapshot(fills=[None])["issues"])
 
 
 if __name__ == "__main__":
