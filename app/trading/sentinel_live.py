@@ -358,6 +358,30 @@ class Live:
                     await self.notify(sym+" submission uncertain, reconciliation pending")
 
 
+def credential_status(value):
+    if not value or not value.strip():
+        return "EMPTY"
+    v = value.strip()
+    if v.startswith("$"+"{{") or set(v)=={"*"}:
+        return "PLACEHOLDER"
+    if len(v)>1 and v[0]==v[-1] and v[0] in ("'", chr(34)):
+        return "QUOTED"
+    if any(not ch.isprintable() for ch in v):
+        return "CONTROL_CHARACTER"
+    return "PRESENT" if v==value else "OUTER_WHITESPACE"
+
+
+async def verify_access(exchange, config):
+    for attr, key in (("apiKey","api_key"),("secret","api_secret"),("password","api_passphrase")):
+        if not config.get(key) or getattr(exchange,attr,None)!=config[key]:
+            raise RuntimeError("CCXT credential mapping failed")
+    log.info("PREFLIGHT credential mapping verified")
+    balance = await exchange.fetch_balance({"productType":"USDT-FUTURES"})
+    if not isinstance(balance,dict) or not isinstance(balance.get("USDT"),dict):
+        raise ValueError("Missing USDT account")
+    log.info("PREFLIGHT signed USDT balance verified")
+
+
 async def run(config, strategies, telegram, session):
     from .connectors.bitget_conn import BitgetConnector
     preflight = os.getenv("SENTINEL_LIVE_ARMED", "").lower() != "true"
@@ -368,7 +392,7 @@ async def run(config, strategies, telegram, session):
         name = "BITGET_"+key.upper()
         value = os.environ.get(name)
         config[key] = str(value or "").strip()
-        log.info("Credential %s %s",name,"ABSENT" if value is None else "PRESENT" if config[key] else "EMPTY")
+        log.info("Credential %s %s",name,"ABSENT" if value is None else credential_status(value))
     if not all(config[k] for k in ("api_key","api_secret","api_passphrase")):
         log.error("Sentinel LIVE LOCKED missing Bitget credentials")
         while True:
@@ -391,6 +415,8 @@ async def run(config, strategies, telegram, session):
         await conn._exchange.load_markets()
         log.info("PREFLIGHT markets loaded")
         live = Live(config,conn,strategies,notify,"/data/sentinel_live_v53.json")
+        if preflight:
+            await verify_access(conn._exchange,config)
         inventory = await live.positions()
         if preflight:
             for sym in live.strategies:
@@ -441,6 +467,9 @@ async def run(config, strategies, telegram, session):
             await asyncio.sleep(15)
     except Exception as exc:
         log.error("Sentinel startup failed %s code=%s",type(exc).__name__,error_code(exc))
+        if error_code(exc)=="40012" and preflight:
+            log.error("LOCKED | Bitget 40012 | Check API key and its passphrase in Railway, then redeploy.")
+            await asyncio.Event().wait()
         raise RuntimeError("LIVE startup failed") from None
     finally:
         await conn.close()

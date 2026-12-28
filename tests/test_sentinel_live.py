@@ -109,3 +109,18 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await scope["_private"](SimpleNamespace(_exchange=SimpleNamespace(request=request)),"v2/mix/position/all-position",method,{"productType":"USDT-FUTURES"})
             self.assertEqual(request.await_args.args[1],["private","mix"])
             self.assertEqual(request.await_args.args[2],method)
+
+    async def test_credentials_mapped(self):
+        from trading.sentinel_live import verify_access
+        ex=SimpleNamespace(apiKey="fake",secret="fake",password="other",fetch_balance=AsyncMock(return_value={"USDT":{"free":0}}))
+        with self.assertRaises(RuntimeError):
+            await verify_access(ex,self.config)
+        ex.fetch_balance.assert_not_awaited()
+        ex.password="fake"
+        await verify_access(ex,self.config)
+        ex.fetch_balance.assert_awaited_once_with({"productType":"USDT-FUTURES"})
+
+    def test_safe_status(self):
+        from trading.sentinel_live import credential_status
+        for value, status in [("abc","PRESENT"),(" abc","OUTER_WHITESPACE"),('"abc"',"QUOTED"),("abc\u200b","CONTROL_CHARACTER"),("*****","PLACEHOLDER")]:
+            self.assertEqual(credential_status(value),status)
