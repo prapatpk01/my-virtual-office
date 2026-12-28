@@ -54,7 +54,7 @@ def v52_watch_payload(q,reason):
 def v53_watch_payload(q,reason):
     if reason=="HARD_VETO_WAIT_NEXT_BAR":
         rows=[dict(module=m,side=q.get(k+"_candidate"),missing=["OPPOSING_CANDIDATE"],values=q.get(k) or {})
-              for m,k in ((v51cfg.MODULE,"donchian"),(v51cfg.FIB_MODULE,"fib"),(v51cfg.HUNTER_MODULE,"hunter"))
+              for m,k in ((v51cfg.MODULE,"donchian"),(v51cfg.FIB_MODULE,"fib"),(v51cfg.HUNTER_MODULE,"hunter"),(v51cfg.HYBRID_MODULE,"hybrid"))
               if q.get(k+"_candidate") in ("long","short")]
         return dict(status="CANDIDATE VETO WAIT",rows=rows,plan=None,version=v51cfg.TRI_VERSION) if len({r["side"] for r in rows})>1 else None
     p=v52_watch_payload(q,reason)
@@ -75,6 +75,8 @@ def v52_caption(symbol,price,q,payload):
         elif r["module"]==v51cfg.HUNTER_MODULE:
             lines.extend([f"M5 SMC {v.get('zone','N/A')} | H1/M15 {v.get('h1','N/A')}/{v.get('m15','N/A')}",
                           f"Sweep {_fmt(v.get('sweep'))} | Fib 38.2–78.6% {_fmt(v.get('fib_low'))}–{_fmt(v.get('fib_high'))}"])
+        elif r["module"]==v51cfg.HYBRID_MODULE:
+            lines.extend([f"H1 regime {v.get('regime','N/A')} | ADX {_fmt(v.get('adx'))}",f"Zone {_fmt(v.get('zone_low'))}–{_fmt(v.get('zone_high'))} | TP 1.50R"])
         elif r["module"]==v51cfg.MODULE:
             lines.extend([f"4H bias: {v.get('context','N/A')} | H1 Donchian 24H: {_fmt(v.get('channel_low'))}–{_fmt(v.get('channel_high'))}",
                           f"ADX H1 {_fmt(v.get('adx'),'.1f')} | RVOL H1 {_fmt(v.get('rvol'),'.2f')}"])
@@ -170,6 +172,11 @@ def render_watch(candles,symbol,q,payload):
                 line("Fib low",lo,"#c084fc");line("Fib high",hi,"#c084fc")
             line("Sweep",v.get("sweep"),"#fbbf24")
             line("HTF zone low",v.get("zone_low"),"#38bdf8");line("HTF zone high",v.get("zone_high"),"#38bdf8")
+        elif module==v51cfg.HYBRID_MODULE:
+            lo,hi=v.get("zone_low"),v.get("zone_high")
+            if lo is not None and hi is not None and 0<float(lo)<float(hi):
+                zones.append((float(lo),float(hi),"Hybrid regime area of interest"))
+                line("AOI low",lo,"#c084fc");line("AOI high",hi,"#c084fc")
         elif module==v51cfg.MODULE:
             # On a mixed M15/M5 chart, these are H1 context levels, not M15 bands.
             if timeframe!="1H":

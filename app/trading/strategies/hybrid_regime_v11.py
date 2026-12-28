@@ -185,6 +185,7 @@ def evaluate(m15,h1,sym,t):
     s,counts=signals(m15,sym,ctx,COST_CAPS[sym])
     raw=ctx.iloc[-1]
     diag=dict(reason='WAIT_SETUP',regime=str(raw['mode']),adx=round(float(raw['h_adx']),2),bias=int(raw['bias']),cost_cap=COST_CAPS[sym],bars_h1=len(h1),bars_m15=len(m15))
+    diag.update(zone_low=float(raw["zlo"]) if np.isfinite(raw["zlo"]) else None,zone_high=float(raw["zhi"]) if np.isfinite(raw["zhi"]) else None)
     if t in s:
         candidate=dict(s[t]);candidate.pop('zoneid',None)
         candidate={k:(v.item() if isinstance(v,np.generic) else v) for k,v in candidate.items()}

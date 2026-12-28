@@ -13,6 +13,7 @@ MODULE_SHORT = {
     v51cfg.MODULE: "DONCHIAN",
     v51cfg.FIB_MODULE: "EMA/FIB",
     v51cfg.HUNTER_MODULE: "SMC HUNTER",
+    v51cfg.HYBRID_MODULE: "HYBRID REGIME V1.1",
 }
 
 
@@ -63,7 +64,9 @@ def scan(version, symbol, price, closed_at, kind, signal_type, reason, q, module
         if str(version)==v51cfg.TRI_VERSION:
             h=q.get("hunter") or {}
             parts.insert(-1,f"SMC HUNTER={h.get('reason','WAIT_DATA')} H1/M15={h.get('h1','N/A')}/{h.get('m15','N/A')} Zone={h.get('zone','N/A')} Fib={_value(h.get('fib_low'),'.6g')}-{_value(h.get('fib_high'),'.6g')} CostR={_value(h.get('cost_r'))}/0.25 History={h.get('bars5','N/A')}/{h.get('bars4h','N/A')}")
-            parts[-1]=f"VETO={q.get('veto','WAIT')} Selected={q.get('selected_module') or 'NONE'} | RR={_value(q.get('net_rr'))} | Hunter fixed TP=1.35R; Native TP1=1.5R runner=Chandelier22/3"
+            r=q.get("hybrid") or {}
+            parts.insert(-1,f"HYBRID V1.1={r.get('reason','WAIT_DATA')} Mode={r.get('regime','N/A')} H1 ADX={_value(r.get('adx'))} CostR={_value(r.get('cost_r'))}/{_value(r.get('cost_cap'))} Zone={_value(r.get('zone_low'),'.6g')}-{_value(r.get('zone_high'),'.6g')}")
+            parts[-1]=f"VETO={q.get('veto','WAIT')} Selected={q.get('selected_module') or 'NONE'} | RR={_value(q.get('net_rr'))} | Hunter TP=1.35R; Hybrid TP=1.50R; Native TP1=1.5R runner=Chandelier22/3"
         if reason=="POST_EXIT_COOLDOWN":parts.append(f"CooldownRemaining={q.get('cooldown_remaining_min','N/A')}m")
         return " | ".join(parts)
     if str(version)==v51cfg.VERSION:
