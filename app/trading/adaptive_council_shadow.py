@@ -1,6 +1,8 @@
 """PAPER shadow Council: exact strategy signal analysis, review advice only.
 No order methods or account mutations. Runtime can discard this result safely."""
-import math
+import math, logging
+from .adaptive_cost_audit import compare
+from .adaptive_hybrid_v93s import RULES as STRICT_RULES
 import numpy as np
 from . import aegis, adaptive_council as c, adaptive_v84_indicator as i84, indicator_engine as i92
 from . import adaptive_simple_v93 as simple, adaptive_sk_quality as sk
@@ -30,30 +32,42 @@ def view(version,family,side,strong,candidate=None,fresh=True):
     if candidate in c.SIDES:return c.Opinion(version,family,candidate,True,fresh,True)
     return c.Opinion(version,family,side,False,fresh,strong)
 
-def side84(ind,price,fee=.0006,slip=.0001):
+def side84(ind,price,fee=.0006,slip=.0001,*,limit=.15):
     if bool(ind.get('long_signal'))==bool(ind.get('short_signal')):return None
     side='LONG' if ind.get('long_signal') else 'SHORT';sg=1 if side=='LONG' else -1
     sl=float(ind.get('sl') or 0);r=sg*(price-sl)
     if min(price,sl,r)<=0:return None
     r=max(r,.0025*price)
-    return side if r<=.03*price and 2*(fee+slip)*price/r<=.15 else None
+    return side if r<=.03*price and 2*(fee+slip)*price/r<=limit else None
 
 class Shadow:
     def __init__(self):
         self.sk_cache={}
         self.reviews={}
         self.plans={};self.indicators={}
-    def opinions(self,symbol,all5,all15,all1,all4,sk_rows,bar,price,fee=.0006,slip=.0001):
+    def opinions(self,symbol,all5,all15,all1,all4,sk_rows,bar,price,fee=.0006,slip=.0001,*,live_entry=False):
         base=symbol.split('/')[0];f5=all5[-179:];f15=all15[-139:];f1=all1[-89:]
         crypto=base in ("BTC","SOL")
         valid=bool(len(f5)>=70 and len(f15)>=50 and len(f1)>=60 and valid_window(f5,300,bar,crypto) and valid_window(f15,900,bar,crypto) and valid_window(f1,3600,bar,crypto))
         old=i84.compute(f5,f15,f1) if valid else {};strict=i92.compute(f5,f15,f1) if valid else {}
         self.plans[symbol]={};self.indicators[symbol]={'V8.4':old,'V9.2':strict,'SIMPLE':{},'SK':{}}
         a84,st84=context(old);a92,st92=context(strict)
-        sd84=side84(old,price,fee,slip) if valid else None
+        def approved(version,plan,reason):
+            result=compare(version,base,plan,reason,fee,slip)
+            if not result:return False
+            logging.getLogger(__name__).info(
+                "[COST LIVE] %s %s %s cost=%.4fR netRR=%.4f old=%s entry_gate=%s",
+                symbol,version,result["side"],result["cost_r"],result["net_rr"],reason,result["proposed"])
+            if result["proposed"]!="PASS":return False
+            plan["net_rr"]=result["net_rr"]
+            return True
+        sd84=side84(old,price,fee,slip,limit=math.inf if live_entry else .15) if valid else None
         if sd84:
             sg=1 if sd84=='LONG' else -1;r=max(sg*(price-float(old['sl'])),.0025*price)
-            self.plans[symbol]['V8.4']=dict(side=sd84,entry=price,sl=price-sg*r,tp1=price+sg*1.22*r,tp2=price+sg*1.68*r,style='SMC_MTF_V2',profile='',quality=float(old.get('quality_score',0)),cycle=str(old.get('amd_cycle_id','')),trigger=old.get('trigger','V8.4 SMC')+' | V8.4 COST15')
+            self.plans[symbol]['V8.4']=dict(side=sd84,entry=price,sl=price-sg*r,tp1=price+sg*1.22*r,tp2=price+sg*1.68*r,style='SMC_MTF_V2',profile='',quality=float(old.get('quality_score',0)),cycle=str(old.get('amd_cycle_id','')),trigger=old.get('trigger','V8.4 SMC')+(' | V8.4 COST20' if live_entry else ' | V8.4 COST15'))
+            if live_entry and not approved('V8.4',self.plans[symbol]['V8.4'],'PASS' if side84(old,price,fee,slip) else 'COST_R_GATE'):
+                del self.plans[symbol]['V8.4']
+                sd84=None
         o84=view('V8.4','SMC84',a84,st84,sd84,valid)
         if base=='BTC':
             ref=stamp(all15,900)
@@ -63,7 +77,8 @@ class Shadow:
             b=d.get('bias_4h',0);e9=d.get('ema9');e21=d.get('ema21')
             side='LONG' if b==1 and e9 is not None and e21 is not None and e9>=e21 else 'SHORT' if b==-1 and e9 is not None and e21 is not None and e9<=e21 else 'NEUTRAL'
             strong=side in c.SIDES and e9!=e21
-            plan,_=simple.build_plan(d,price,1000,1000,fee=fee,slip=slip) if ref==bar else (None,'NOT_FRESH_TRIGGER')
+            plan,reason=simple.build_plan(d,price,1000,1000,fee=fee,slip=slip) if ref==bar else (None,'NOT_FRESH_TRIGGER')
+            if live_entry and reason=='NET_RR':logging.getLogger(__name__).info('[COST LIVE] BTC SIMPLE NET_RR blocked')
             self.indicators[symbol]['SIMPLE']=d
             candidate=plan['side'] if plan else None
             if plan:
@@ -71,6 +86,11 @@ class Shadow:
                 self.plans[symbol].update({'V9.3H-SK':p,'V9.3S':p})
             return [view('V9.3H-SK','SIMPLE',side,strong,candidate,ready),view('V9.3S','SIMPLE',side,strong,candidate,ready),o84]
         p,_,_=pre93(symbol,strict,price,fee,slip) if valid else (None,'STALE',None)
+        if live_entry and base=='CL' and valid:
+            raw,reason,cost=pre93(symbol,strict,price,fee,slip,rules={**STRICT_RULES,'CL':dict(STRICT_RULES['CL'],cost_r=None)})
+            if raw:
+                p=dict(raw) if approved('V9.3S',raw,'PASS' if cost<=.15 else 'COST_R_GATE') else None
+            elif reason=='NET_RR':logging.getLogger(__name__).info('[COST LIVE] CL NET_RR blocked')
         def smc_plan(p):
             side=p['direction'];suffix='long' if side=='LONG' else 'short'
             return dict(p,side=side,style='SMC_MTF_V2',quality=p['quality_score'],cycle=str(strict.get('v92_event_'+suffix,'')),trigger=str(strict.get('trigger','V9.2 STRICT')))
@@ -78,6 +98,8 @@ class Shadow:
         o93=view('V9.3S','SMC92',a92,st92,p['direction'] if p else None,valid)
         if base=='CL':
             p,_,_=preh(symbol,strict,price,fee,slip) if valid else (None,'STALE',None)
+            if live_entry and valid and raw:
+                p=dict(raw) if approved('V9.3H-SK',raw,'PASS' if cost<=.18 else 'COST_R_GATE') else None
             if p:self.plans[symbol]['V9.3H-SK']=smc_plan(p)
             oh=view('V9.3H-SK','SMC92',a92,st92,p['direction'] if p else None,valid)
         elif base in ('SOL','XAU'):
@@ -102,7 +124,11 @@ class Shadow:
                 if fresh and bar==hclose:
                     d=sk.diagnose(symbol,sk_rows,hclose,price,fee,slip)
                     self.indicators[symbol]['SK']=d
-                    if d.get('status')=='CANDIDATE':
+                    candidate=d.get('status')=='CANDIDATE'
+                    if live_entry and (candidate or d.get('reason')=='COST_R_GATE'):
+                        candidate=approved('V9.3H-SK',d,d['reason'])
+                        if candidate:d.update(status='CANDIDATE',reason='PASS')
+                    if candidate:
                         cand=d.get('side')
                         self.plans[symbol]['V9.3H-SK']=dict(d,style='SPECIAL_K_QUALITY',profile='',quality=0,cycle=str(hclose),trigger='H1 SPECIAL K + QUALITY')
             oh=view('V9.3H-SK','SK',side,True,cand,fresh)

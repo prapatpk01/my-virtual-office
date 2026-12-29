@@ -94,7 +94,14 @@ class CouncilPaperBot(HybridSKBot):
             if q<self._required_quality() or (cycle and cycle==self.blocked_amd_cycle_id):return None
         fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
         if not all(math.isfinite(x) and 0<=x<=.01 for x in (fee,slip)):return None
-        if origin=="V8.4" and 2*(fee+slip)*price/abs(e-sl)>.15:return None
+        if self.paper and origin=="V8.4" and 2*(fee+slip)*price/abs(e-sl)>.15:return None
+        if not self.paper:
+            from .adaptive_cost_audit import compare
+            result=compare(origin,self.symbol.split('/')[0],plan,'PASS',fee,slip)
+            if not result or result['proposed']!='PASS':
+                self.last_signal=result['proposed'] if result else 'INVALID_ECONOMICS'
+                return None
+            plan=dict(plan,net_rr=result['net_rr'])
         actual=e*(1+sg*slip);stop=sl*(1-sg*slip);unit=sg*(actual-stop)+fee*(actual+stop)
         scale=1. if origin=="V8.4" or style==SIMPLE else .5
         budget=scale*min(risk_cap,.005*max(0,min(cash,equity)))

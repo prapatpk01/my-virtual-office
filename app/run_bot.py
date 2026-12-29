@@ -1168,6 +1168,10 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
     profile = v92.active_profile()
     sol, xau = SK_RULES["SOL"], SK_RULES["XAU"]
     cl_cost = rule_for("CL")["cost_r"]
+    if not paper:
+        sol,xau=dict(sol,cost_r=.25),dict(xau,cost_r=.25)
+        cl_cost=.25
+        strict_rules={**strict_rules,"CL":dict(strict_rules["CL"],cost_r=.25)}
     q = quality_by_symbol or {}
     routes = {
         "BTC": "Simple / Simple / SMC84",
@@ -1201,7 +1205,7 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         f"SL structure 0.25–3% of price; TP1 {profile.tp1_r:g}R 50% → cost-aware BE lock; TP2 {profile.tp2_r:g}R. Closed-bar structure invalidation can exit.",
         "",
         "V8.4 SMC84: H1 WMA10/20 + RSI/SMA; M15 structure + EMA20/ADX; M5 liquidity sweep/MSS, IFVG, BOS and retest/rejection. RSI, MACD, ADX, Bollinger score; KDJ veto.",
-        "SL structure 0.25–3% of price, Cost≤0.15R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R.",
+        f"SL structure 0.25–3% of price, Cost≤{'.15' if paper else '.20'}R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R.",
         f"SMC quality base {BASE_QUALITY:g}; 2 losses in last 3 → {LOSS_QUALITY:g}; 3 losses → pause {LOSS_PAUSE_MIN}m. Current Q by symbol: " + (", ".join(f"{simple_asset(symbol)} {q[symbol]:g}" for symbol in symbols if symbol in q) or "N/A"),
         "",
         "3️⃣ AEGIS V2.2 · separate guard, NOT a voter",
@@ -2042,7 +2046,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created and paper:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤0.20R · XAU RVOL≥1.10 · Cost≤0.22R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤0.18R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | fixed margin ${}'.format(margin)+' | SL risk cap ${}'.format(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -2197,7 +2201,7 @@ async def main() -> None:
     council_enabled=env_bool("COUNCIL_SHADOW_ENABLED",True)
     council_tasks={};council_seen={};council_alerted={}
     council_lock=asyncio.Semaphore(1)
-    async def council_opinions(symbol,all5,base_close,price):
+    async def council_opinions(symbol,all5,base_close,price,*,live_entry=False):
         all15=await get_closed_cached(symbol,"15m",421,900)
         all1=await get_closed_cached(symbol,"1h",421,3600)
         all4=await get_closed_cached(symbol,"4h",421,14400) if simple_asset(symbol)=="BTC" else []
@@ -2209,7 +2213,7 @@ async def main() -> None:
                 await asyncio.sleep(2)
                 sk_rows=sk_history.snapshot(symbol)
         fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
-        return await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip)
+        return await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip,live_entry=live_entry)
     def queue_candidate_watch(symbol,base_close,ops,plans,vote,shock,fallback,*,emergency=None,checks=None,guard="N/A",shadow=False):
         # Candidate/watch alerts are separate from actual entry fills and from
         # position-only AEGIS alerts. The caller owns existing alert dedup.
@@ -2257,6 +2261,7 @@ async def main() -> None:
         except asyncio.CancelledError:raise
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
+    if not paper:logger.info("[COST LIVE] new entries V8.4=0.20R SK/CL=0.25R all NetRR>=1.10")
     logger.info("[COUNCIL MODE] %s | 3 entry sources | AEGIS separate (not a vote) | legacy positions unchanged", "ACTIVE "+mode_text if council_active else "SHADOW ONLY")
     logger.info("[COUNCIL SHADOW] %s | legacy positions only when active | closed M5", "ENABLED" if council_enabled else "DISABLED")
     sk_task=asyncio.create_task(sk_history_worker())
@@ -2403,7 +2408,7 @@ async def main() -> None:
                             continue
                         try:
                             async with council_lock:
-                                ops=await council_opinions(symbol,all5,base_close,live_price)
+                                ops=await council_opinions(symbol,all5,base_close,live_price,live_entry=not paper and not bot.position_open)
                             if not 0<=time.time()-base_close<300:continue
                             quote_fresh=quote_current and time.monotonic()-quote_received<=30
                             inds=council_shadow.indicators.get(symbol,{})
