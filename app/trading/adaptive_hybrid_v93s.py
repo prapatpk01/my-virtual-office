@@ -12,12 +12,12 @@ RULES={
 }
 def rule_for(symbol):
     return RULES.get(asset(symbol))
-def smc_preflight(symbol,i,price,fee=.0006,slip=.0001,*,rules=RULES):
+def smc_preflight(symbol,i,price,fee=.0006,slip=.0001,*,rules=RULES,profile=None):
     rule=rules.get(asset(symbol))
     if not rule or rule["engine"]!="V9.2_SMC":return None,"ROUTE_DISABLED",None
     if not i.get("long_signal") and not i.get("short_signal"):return None,"WAIT_SETUP",None
     if i.get("long_signal") and i.get("short_signal"):return None,"CONFLICT",None
-    plan,why=v92.entry_plan(i,price,v92.active_profile(),65.,fee=fee,slip=slip)
+    plan,why=v92.entry_plan(i,price,profile or v92.active_profile(),65.,fee=fee,slip=slip)
     if plan is None:return None,why,None
     cost_r=2*(fee+slip)*plan["entry"]/abs(plan["entry"]-plan["sl"])
     if plan["quality_score"]<rule["quality"]:return None,"QUALITY_GATE",cost_r
