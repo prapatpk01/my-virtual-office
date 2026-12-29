@@ -34,3 +34,14 @@ class FlexTest(unittest.TestCase):
                 rr,reason=f.execution_quality(dict(bid=99.99,ask=100),100,100-d*risk,side,.0006,.6,2)
                 self.assertEqual(reason,expected)
                 if rr is not None:self.assertGreaterEqual(rr,1)
+
+    def test_live_cost_and_reward_limits(self):
+        from trend_hunter_v22.entry_base import PB
+        self.assertEqual(PB.cost_r,.25)
+        self.assertEqual(f.regime.COST_CAPS['BTCUSDT'],.25)
+        for side,d in [('long',1),('short',-1)]:
+            for risk,expected in [(.65,'PASS'),(.58,'NET_RR_BLOCK'),(.55,'COST_R')]:
+                rr,reason=f.execution_quality(dict(bid=99.99,ask=100),100,100-d*risk,side,.0006,.6,2.)
+                self.assertEqual(reason,expected)
+                if rr is not None:self.assertEqual(rr>=1.05,reason=='PASS')
+            self.assertEqual(f.execution_quality(dict(bid=99.8,ask=100),100,100-d,side,.0006,.6,2.)[1],'SPREAD_BLOCK')

@@ -5,6 +5,8 @@ from dataclasses import replace
 import pandas as pd
 from adaptive_v2 import AdaptiveV2Router, risk_ok
 
+LIVE_COST_CAP = 0.25
+LIVE_MIN_NET_RR = 1.05
 
 def execution_quality(ticker, entry, stop, side, fee_rate, trim=0.7, tp2_r=1.68):
     """Expected weighted TP1+TP2 net reward / full-stop net loss, excluding funding/slippage."""
@@ -27,12 +29,12 @@ def execution_quality(ticker, entry, stop, side, fee_rate, trim=0.7, tp2_r=1.68)
         if tp2_r==2.0:
             # Same spread reserve as live sizing, in addition to fees.
             reserve=max(spread,.0002*entry)
-            if (2*fee_rate*max(entry,stop)+reserve)/risk>.20:
+            if (2*fee_rate*max(entry,stop)+reserve)/risk>LIVE_COST_CAP:
                 return None,'COST_R'
             gain-=reserve
             loss+=reserve
         net_rr = gain/loss
-        return net_rr, "PASS" if net_rr >= 1.0 else "NET_RR_BLOCK"
+        return net_rr, "PASS" if net_rr >= (LIVE_MIN_NET_RR if tp2_r==2.0 else 1.0) else "NET_RR_BLOCK"
     except (TypeError, ValueError, KeyError, ZeroDivisionError):
         return None, "SPREAD_UNAVAILABLE"
 

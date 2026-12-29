@@ -25,7 +25,7 @@ from live_entry_fills import entry_display, small_drift, apply_late_history
 from live_rejected_entry import reconcile_rejected
 from bitget_real_history import parse_response
 from adaptive_v2 import risk_ok
-from adaptive_v22 import execution_quality
+from adaptive_v22 import execution_quality, LIVE_COST_CAP, LIVE_MIN_NET_RR
 import primary_runtime as pr
 from fx_session import fx_entry_session
 
@@ -377,7 +377,9 @@ class Runner:
         except EntryConstraint as exc:
             LOG.info('[LIVE ENTRY BLOCK] %s | %s | before order',s,str(exc));return
         rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty),TP2_R)
-        if quality!='PASS' or (2*FEE*entry+max(q[2]-q[1],.0002*entry))/risk>.2:return
+        if quality!='PASS':
+            LOG.info('[V5.1 QUALITY] %s %s net_rr=%s',s,quality,rr)
+            return
         self.scan_stage='ENTRY_ACCOUNT_PREFLIGHT'
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s in self.data['positions'] or len(self.data['positions'])>=4:return
@@ -636,7 +638,7 @@ async def run(core):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=V5.1 FIVE | native=%s | XAU=FIVE | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
+                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=V5.1 FIVE | cost_cap=%sR net_rr_min=%s | native=%s | XAU=FIVE | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',LIVE_COST_CAP,LIVE_MIN_NET_RR,candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
                 if is_armed:
                     runner=candidate
                     runner.telegram=tg

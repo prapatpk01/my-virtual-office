@@ -14,7 +14,7 @@ import pandas as pd
 FEE=.0006
 SLIP=.0002
 TARGET_R=1.50
-COST_CAPS={"BTCUSDT":.20,"SOLUSDT":.25,"XAUUSDT":.35,"CLUSDT":.35}
+COST_CAPS={"BTCUSDT":.25,"SOLUSDT":.25,"XAUUSDT":.35,"CLUSDT":.35}
 def feats(d):
     d=d.copy();h,l,c=d.high,d.low,d.close
     tr=pd.concat([h-l,(h-c.shift()).abs(),(l-c.shift()).abs()],axis=1).max(axis=1)
@@ -108,7 +108,7 @@ def missing_bars(index,minutes,symbol):
             skipped+=1
     return skipped
 
-def signals(m15,sym,ctx,costcap=.20):
+def signals(m15,sym,ctx,costcap=.25):
     variant='flex';volume='score';min_room=1.50
     e=feats(m15).join(ctx.reindex(m15.index,method='ffill'))
     records={};pending=None;counts={};labels={}
