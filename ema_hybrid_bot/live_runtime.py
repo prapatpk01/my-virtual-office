@@ -280,32 +280,14 @@ class Runner:
         for s in self.symbols:
             try:
                 async with asyncio.timeout(15):
-                    if s==live_xau.SYMBOL:
-                        xp=live_xau.xp
-                        m15=xp.m15_profile()
-                        stamp=pd.Timestamp(asof,unit='s',tz='UTC')
-                        if not m15 and asof%3600!=0:continue
-                        if not xp.entry_session(stamp):
-                            LOG.info('[EMA LIVE | PREVIEW] %s | XAU %s | SESSION_CLOSED | ENTRY LOCKED | NO ORDER',s,xp.profile_name(m15));continue
-                        cal=xp.Calendar()
-                        if m15:
-                            a,b=await asyncio.gather(self._frame(s,'15m',15,1000),self._frame(s,'1h',60,1000))
-                            reason,plan,frame=xp.evaluate_m15(a,b,stamp,cal.events)
-                        else:
-                            a=await self._frame(s,'1h',60,1000)
-                            reason,plan,frame=xp.evaluate(a,stamp,cal.events)
-                        q={} if frame is None or not len(frame) else frame.iloc[-1].to_dict()
-                        f=self._display_number
-                        if not cal.known(stamp):reason='CALENDAR_UNVERIFIED / '+reason
-                        LOG.info('[EMA LIVE | PREVIEW] %s | XAU %s | CLOSED %s | %s | Price=%s EMA9/21=%s/%s VWAP=%s ATR=%s ADX=%s CHOP=%s | ENTRY LOCKED | NO ORDER',
-                                 s,xp.profile_name(m15),stamp,reason,f(q.get('close')),f(q.get('e9')),f(q.get('e21')),f(q.get('vwap')),f(q.get('atr')),f(q.get('adx')),f(q.get('chop')))
-                        continue
                     data=await pr.frames(self,s)
                     ticker=await self.t.ex.fetch_ticker(s)
                     q=pr.quote(ticker)
                     if q is None:
                         LOG.info('[EMA LIVE | PREVIEW] %s | QUOTE_UNAVAILABLE | ENTRY LOCKED | NO ORDER',s);continue
                     result=pr.evaluate(view,s,data,ticker,asof,deepcopy(self.data['states'].get(s,{})),True)
+                    decision,votes,_=await five_vote.poll(self,s,data,result,asof,q)
+                    LOG.info('[FIVE PREVIEW] %s %s %s | ENTRY LOCKED | NO ORDER',s,votes,decision)
                     details=pr.scan_details(result,data,q,asof,pr.is_selective(view))
                     LOG.info('[EMA LIVE | PREVIEW 15M] %s | %s | ENTRY LOCKED | NO ORDER',s,' || '.join(details))
             except asyncio.CancelledError:raise
@@ -317,7 +299,6 @@ class Runner:
         from copy import deepcopy
         view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
         for s in self.symbols:
-            if s==live_xau.SYMBOL:continue
             try:
                 data=await pr.frames(self,s)
                 ticker=await self.t.ex.fetch_ticker(s)
@@ -328,12 +309,13 @@ class Runner:
                 LOG.warning('[FIVE PREVIEW] %s unavailable %s',s,type(exc).__name__)
 
     async def scan(self, s, snap):
-        if s==live_xau.SYMBOL:return await live_xau.scan(self,s,snap)
+        gold=s==live_xau.SYMBOL
+        if gold and not (getattr(self,'pilot',False) and live_xau.xau_pilot_enabled(self.t.env)):return
         if getattr(self,'pilot',False):
             if not pilot_can_open(self.data,self.t.env,s):
                 return
         if s in self.data['positions'] or len(self.data['positions'])>=4: return
-        if pr.root(s)=='CL' and not fx_entry_session(preopen_hours=0).entries_allowed: return
+        if pr.root(s) in ('CL','XAU') and not fx_entry_session(preopen_hours=0).entries_allowed: return
         st=self.data['states'].setdefault(s,{})
         now=int(time.time()); asof=now//900*900
         if now-asof>120 or st.get('scan',0)>=asof or now-st.get('last_exit',0)<1800: return
@@ -347,6 +329,15 @@ class Runner:
             LOG.exception('[FIVE] %s entry unavailable',s)
             return
         LOG.info('[FIVE ENTRY] %s %s candidates=%s %s',s,ballots,list(plans),d)
+        if gold:
+            # Preserve gold news controls independently of strategy selection.
+            now_utc=pd.Timestamp.now(tz='UTC')
+            cal=live_xau.calendar(self)
+            cal.refresh(now_utc)
+            if not cal.known(now_utc) or cal.blackout(now_utc):
+                reason='USD_NEWS_BLACKOUT' if cal.known(now_utc) else 'NEWS_CALENDAR_UNAVAILABLE'
+                LOG.info('[FIVE XAU] entry veto %s',reason)
+                d=five_vote.Decision('WAIT',reason)
         if plans:self.vote_chart(s,data,ballots,plans,result,d,asof)
         LOG.info('[LIVE SCAN] %s %s:%s %s',s,d.action,d.reason,d.selected)
         try:LOG.info('[EMA LIVE | SCAN 15M] %s | %s | Decision=%s:%s Selected=%s',s,' || '.join(pr.scan_details(result,data,q,asof,pr.is_selective(self))),d.action,d.reason,d.selected)
@@ -390,6 +381,7 @@ class Runner:
         if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
             LOG.warning('[LIVE ENTRY BLOCK] API permissions not safe for trading');return
         market=self.market(s)['id'];self.t.check_account(await self.t.account(market))
+        if gold and not await live_xau.market_allowed(self,qty,entry,sl):return
         quote=pr.quote(await self.t.ex.fetch_ticker(s))
         if not quote:return
         live_entry=quote[2] if side=='long' else quote[1]
@@ -402,6 +394,9 @@ class Runner:
         if quality!='PASS':return
         planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
         LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
+        if gold:
+            check=pd.Timestamp.now(tz='UTC')
+            if not cal.known(check) or cal.blackout(check):return
         self.scan_stage='ENTRY_ORDER'
         filled,fill,oid=await self.t.order(market,side,'open',qty,new_client_oid(),str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
@@ -632,7 +627,7 @@ async def run(core):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=%s | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
+                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=V5.0 FIVE | native=%s | XAU=FIVE | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
                 if is_armed:
                     runner=candidate
                     runner.telegram=tg

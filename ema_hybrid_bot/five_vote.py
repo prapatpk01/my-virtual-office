@@ -51,7 +51,7 @@ def closed(frame, minutes, ts, minimum, session=False):
     return x
 
 def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
-    m5,m,h,h4=[closed(x,n,ts,k,symbol=="CLUSDT") for x,n,k in zip(frames,(5,15,60,240),(80,202,203,40))]
+    m5,m,h,h4=[closed(x,n,ts,k,symbol in ("CLUSDT","XAUUSDT")) for x,n,k in zip(frames,(5,15,60,240),(80,202,203,40))]
     if not 0<bid<=ask or not isfinite(ask) or ts%900:
         raise ValueError('invalid quote or time')
     def fb(x,step):

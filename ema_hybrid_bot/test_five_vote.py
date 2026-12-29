@@ -37,6 +37,27 @@ class Consensus(unittest.TestCase):
         frames[0]=frames[0].iloc[:-2]
         with self.assertRaises(ValueError):run()
 
+    def test_xau_five(self):
+        ts=1798502400//14400*14400
+        def frame(n):
+            t=pd.date_range(end=pd.Timestamp(ts,unit='s',tz='UTC'),periods=301,freq=f'{n}min')
+            c=100+np.sin(np.arange(len(t))*.2)
+            return pd.DataFrame(dict(open=c-.1,high=c+.5,low=c-.6,close=c,volume=120.),index=t)
+        frames=list(map(frame,[5,15,60,240]))
+        import primary_runtime as pr
+        m,h=[x.iloc[:-1] for x in frames[1:3]]
+        pair=pr.evaluate(NS(strat=NS()),"XAU/USDT:USDT",(m,h,m,h,15,60),dict(last=100,bid=99.99,ask=100.01),ts,{},True)
+        self.assertTrue(all(v.enabled and v.ready for v in pair.votes))
+        self.assertNotEqual(pair.hunter_status.get('reason'),'SYMBOL_DISABLED')
+        self.assertEqual(set(fv.evaluate(pair,'XAUUSDT',frames,ts,99.99,100.01,held=-1)[1]),set(fv.NAMES))
+        def run():return fv.evaluate(pair,'XAUUSDT',frames,ts,99.99,100.01)
+        a=run()
+        self.assertEqual(len(a[1]),5)
+        frames[0].iloc[-1,0]=9999
+        self.assertEqual(run(),a)
+        frames[0]=frames[0].iloc[:-2]
+        with self.assertRaises(ValueError):run()
+
     def test_remaining_close(self):
         # Isolate the actual manager method without importing exchange clients.
         import ast, asyncio, logging

@@ -1,5 +1,5 @@
 """Research signal adapter. BTC/SOL use original V2, CL alternative 30m/2h candidate;
-XAU is deliberately disabled (no robust profile). No execution or network."""
+XAU shares the M15/H1 profile. No execution or network."""
 from dataclasses import replace
 from .core import Config,Decision,_levels
 from .multi_tf import evaluate as core
@@ -7,7 +7,7 @@ from .quality import Quality,gate,structure_series,chop_series
 PB=Quality(engines='PULLBACK',cost_r=.20,structure='same',extension=.9)
 def evaluate(symbol,bars,context,*,as_of,position='FLAT',last_evaluated_ts=None,last_entry_ts=None,last_exit_ts=None,entry_quote=None,cl_adx=22):
     symbol=symbol.upper().split('/')[0].removesuffix('USDT')
-    if symbol not in ('BTC','SOL','CL'):
+    if symbol not in ('BTC','SOL','CL','XAU'):
         return Decision(None,'HOLD' if position!='FLAT' else 'WAIT',position,reason='HOST_MANAGES_POSITION' if position!='FLAT' else 'SYMBOL_DISABLED')
     if cl_adx not in (20,22):raise ValueError('CL research profiles ADX20 or ADX22')
     tf=1800 if symbol=='CL' else 900

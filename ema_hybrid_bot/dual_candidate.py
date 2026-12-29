@@ -36,7 +36,7 @@ def evaluate_pair(strategy,symbol,native_h1,native_m15,hunter_bars,hunter_contex
     """Caller supplies completed UTC frames/candles and current executable quote.
     Native pandas timestamps are bar-open; Hunter Candle timestamps are bar-close.
     Both engines retain distinct original stops and setup states; selected signal is merely advisory.
-    A stale supported engine is not treated as a neutral vote. XAU TH is intentionally disabled.
+    A stale supported engine is not treated as a neutral vote. XAU uses the M15/H1 profile.
     """
     if not isinstance(as_of,int) or as_of<=0 or as_of%900:
         raise ValueError('evaluate_pair requires aligned M15 close timestamp')
@@ -55,7 +55,7 @@ def evaluate_pair(strategy,symbol,native_h1,native_m15,hunter_bars,hunter_contex
             if quote_ok(price,float(ns.entry_price),nst['ema13'],float(ns.atr15),stop,side,ema_distance=quote_distance_limit(nst.get('trigger'))) and execution_quality({'bid':bid,'ask':ask},price,stop,side,.0006)[1]=='PASS':
                 nside=_sign(side)
             else: ns=None;nst={**nst,'arbitration':'QUOTE_OR_EXEC_BLOCK'}
-    short=symbol.upper().split('/')[0].removesuffix('USDT');enabled=short in ('BTC','SOL','CL');step=1800 if short=='CL' else 900
+    short=symbol.upper().split('/')[0].removesuffix('USDT');enabled=short in ('BTC','SOL','CL','XAU');step=1800 if short=='CL' else 900
     hready=not enabled or (valid_quote and _candles_fresh(hunter_bars,as_of,step,150) and _candles_fresh(hunter_context,as_of,step*4,165))
     hb=hside=0;hstrong=False
     if enabled and hready:
