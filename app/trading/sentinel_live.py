@@ -242,6 +242,12 @@ class Live:
             state.pop("move",None)
             self.save()
 
+    def leverage_for(self, settings):
+        lev = self.c["leverage"]
+        if settings.get("marginMode")!="crossed" or settings["posMode"]!="hedge_mode" or positive(settings["crossedMarginLeverage"])!=lev:
+            raise RuntimeError("account mismatch")
+        return lev
+
     async def scan(self, sym, active, allowed):
         from .strategies.sentinel_v52_runtime import validate_execution
         from .strategies.sentinel_quant_strategy import risk_size, FEE
@@ -261,7 +267,7 @@ class Live:
         price = positive((await self.ex.fetch_ticker(sym))["last"])
         sig = await strategy.analyze(history["15m"],price,history)
         meta = sig.metadata or {}
-        log.info("Sentinel LIVE scan %s %s",sym,meta.get("hold_reason") or meta.get("selected_strategy"))
+        log.info("Sentinel %s scan %s %s", "READ-ONLY" if self.c.get("paper") else "LIVE", sym,meta.get("hold_reason") or meta.get("selected_strategy"))
         if not allowed or previous.get("qty") or not meta.get("v51_candidate"):
             return
         candidate = meta["v51_candidate"]
@@ -280,9 +286,7 @@ class Live:
             raise RuntimeError("hedge mode required")
         await self.conn.setup_futures(sym)
         settings = await self.api("account/account",sym,marginCoin="USDT")
-        lev = self.c["leverage"]
-        if settings.get("marginMode")!="crossed" or settings["posMode"]!="hedge_mode" or positive(settings["crossedMarginLeverage"])!=lev:
-            raise RuntimeError("account mismatch")
+        lev = self.leverage_for(settings)
         equity, free = positive(settings["accountEquity"]),positive(settings["available"])
         px = self.ex.price_to_precision(sym,meta["limit_price"])
         stop = self.ex.price_to_precision(sym,meta["stop_loss"])

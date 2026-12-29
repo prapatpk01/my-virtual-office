@@ -44,7 +44,7 @@ async def inspect(exchange, symbols):
              result["pending_orders"], len(supported), len(symbols))
     return result
 
-async def run(config):
+async def run(config, probe=None):
     log.info("Sentinel V5.3 OKX READ-ONLY | no order submissions; Bitget journals unchanged")
     missing = [k for k in CREDENTIALS if not str(config.get(k) or "").strip()]
     if missing:
@@ -62,6 +62,8 @@ async def run(config):
         exchange.has["fetchCurrencies"] = False
         result = await inspect(exchange, config["symbols"])
         await inspect_execution_settings(exchange, result["supported"], config["leverage"])
+        if probe is not None:
+            await probe(exchange,result["supported"])
     except Exception as exc:
         # Never echo server messages that may contain credential fragments.
         log.error("OKX PREFLIGHT failed | %s | check API credentials, region/domain and permissions", type(exc).__name__)
@@ -77,8 +79,9 @@ async def inspect_execution_settings(exchange, symbols, leverage):
             data = rows(await exchange.private_get_account_leverage_info({"instId":inst,"mgnMode":"cross"}))
             values = {r.get("posSide"):str(r.get("lever")) for r in data if r.get("instId")==inst and r.get("mgnMode")=="cross"}
             match = (set(values)=={"long","short"} and len(data)==2
-                     and all(Decimal(v)==Decimal(str(leverage)) for v in values.values()))
-            log.info("OKX READINESS %s | cross LONG=%s SHORT=%s expected=%sx match=%s",
+                     and Decimal(values["long"])==Decimal(values["short"])
+                     and 0 < Decimal(values["long"]) <= Decimal(str(leverage)))
+            log.info("OKX READINESS %s | cross LONG=%s SHORT=%s cap=%sx within_cap=%s",
                      sym, values.get("long","unknown"), values.get("short","unknown"), leverage, match)
             if match:
                 good.append(sym)
@@ -94,6 +97,6 @@ async def inspect_execution_settings(exchange, symbols, leverage):
         except Exception as exc:
             complete=False
             log.warning("OKX READINESS %s algo inventory unavailable | %s",kind,type(exc).__name__)
-    log.info("OKX READINESS cross leverage matches=%d/%d | pending_algo=%d complete=%s",
+    log.info("OKX READINESS cross leverage within cap=%d/%d | pending_algo=%d complete=%s",
              len(good),len(symbols),algo_count,complete)
     return dict(leverage_matches=good,pending_algo=algo_count,algo_complete=complete)

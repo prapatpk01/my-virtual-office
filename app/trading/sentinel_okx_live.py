@@ -116,16 +116,28 @@ class OKXLive(Live):
         if conf.get("posMode")!="long_short_mode" or "trade" not in str(conf.get("perm","")).split(","):
             raise RuntimeError("OKX requires hedge mode and trade permission")
         data = rows(await self.ex.private_get_account_leverage_info({"instId":self.inst(sym),"mgnMode":"cross"}))
-        if {r.get("posSide") for r in data}!={"long","short"} or any(
-            r.get("instId")!=self.inst(sym) or r.get("mgnMode")!="cross" or dec(r["lever"])!=dec(self.c["leverage"]) for r in data):
-            raise RuntimeError("OKX cross leverage does not match configuration")
+        if len(data)!=2 or {r.get("posSide") for r in data}!={"long","short"} or any(
+            r.get("instId")!=self.inst(sym) or r.get("mgnMode")!="cross" for r in data):
+            raise RuntimeError("OKX cross leverage inventory incomplete")
+        values={dec(r["lever"]) for r in data}
+        if len(values)!=1:
+            raise RuntimeError("OKX long/short leverage differs")
+        lev=values.pop()
+        if not 0 < lev <= dec(self.c["leverage"]):
+            raise RuntimeError("OKX leverage exceeds configured cap")
         bal = one(await self.ex.private_get_account_balance({"ccy":"USDT"}))
         usdt = [r for r in bal.get("details",[]) if r.get("ccy")=="USDT"]
         if len(usdt)!=1:
             raise RuntimeError("USDT account unavailable")
         r = usdt[0]
-        return dict(posMode="hedge_mode",marginMode="crossed",crossedMarginLeverage=self.c["leverage"],
+        return dict(posMode="hedge_mode",marginMode="crossed",crossedMarginLeverage=float(lev),
                     accountEquity=positive(r["eq"]),available=positive(r["availEq"]))
+
+    def leverage_for(self, settings):
+        actual=positive(settings["crossedMarginLeverage"])
+        if settings.get("marginMode")!="crossed" or settings.get("posMode")!="hedge_mode" or actual>self.c["leverage"]:
+            raise RuntimeError("OKX account mismatch")
+        return actual
 
     async def api(self, endpoint, symbol=None, write=False, **params):
         # Only the two read operations consumed by Live.scan/cycle are bridged.
@@ -325,7 +337,25 @@ class OKXLive(Live):
 async def run(config,strategies,telegram,session):
     if not enabled(config):
         from .sentinel_okx_preflight import run as preflight
-        return await preflight(config)
+        async def probe(ex, supported):
+            import tempfile
+            from pathlib import Path
+            async def quiet(message):
+                log.info("OKX READ-ONLY %s",message)
+            with tempfile.TemporaryDirectory() as tmp:
+                scanner=OKXLive(dict(config,paper=True),OKXConnector(ex),
+                                [s for s in strategies if s.symbol in supported],
+                                quiet,Path(tmp)/"probe.json")
+                try:
+                    for sym in supported:
+                        try:
+                            await scanner.scan(sym,{},False)
+                            log.info("OKX READ-ONLY SCAN %s PASS",sym)
+                        except Exception as exc:
+                            log.warning("OKX READ-ONLY SCAN %s FAIL %s",sym,type(exc).__name__)
+                finally:
+                    scanner.lock.close()
+        return await preflight(config, probe=probe)
     import ccxt.async_support as ccxt
     ex=ccxt.okx({"apiKey":config["api_key"].strip(),"secret":config["api_secret"].strip(),
                  "password":config["api_passphrase"].strip(),"enableRateLimit":True,

@@ -140,3 +140,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.ex.posts[-1]["newSz"],"1")
             self.assertEqual(state["amend_pending"]["sl"],"101")
             self.assertEqual(self.ex.posts[-1]["cxlOnFail"],False)
+
+    def test_lower_leverage_within_cap(self):
+        self.assertEqual(self.live.leverage_for(dict(marginMode="crossed",posMode="hedge_mode",crossedMarginLeverage=3)),3)
+        with self.assertRaises(RuntimeError):
+            self.live.leverage_for(dict(marginMode="crossed",posMode="hedge_mode",crossedMarginLeverage=21))
