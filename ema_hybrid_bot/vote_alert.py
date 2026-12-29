@@ -37,7 +37,7 @@ def caption(symbol,p,event,tf,entry,source,fmt):
     elif p.get('entry_warning'):
         status='ยืนยัน SL ไม่ได้ · ตรวจ Bitget ทันที' if p.get('sl_unverified') else 'SL verified'
         head=[f"⚠️ ENTRY FILL · {symbol} · {p['side'].upper()}",
-              f"{p['entry_warning']} · งดไม้ใหม่ · {status}",
+              f"{p['entry_warning']} · {status}",
               f"Fill {fmt(entry)} · {source} · Qty {p['qty']}",
               f"SL {fmt(p['sl'])} · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}"]
     elif p.get('emergency_exit'):

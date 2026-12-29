@@ -61,44 +61,12 @@ def pilot_slots(env=os.environ):
     except (ArithmeticError,TypeError,ValueError):return 0
 
 def pilot_can_open(state,env,symbol):
-    allowed=pilot_symbols(env)
-    market=next((m for m,s in PILOT_MARKETS.items() if s==symbol),None)
-    used=pilot_used(state)
-    reviewed=state.get('reviewed_xau_exit') or {}
-    # One new setup after the verified historical exit. Keep original attempt history.
-    xau_grant = (market=='XAUUSDT' and market in used and reviewed
-        and reviewed.get('entry') and reviewed.get('exit') and 'xau_reentry_used' not in state
-        and [r.get('entry_order') for r in state['closed'] if r.get('market')==market]==[reviewed['entry']]
-        and any(r.get('market')==market and r.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT'
-                and r.get('emergency_reason')=='SL_OR_FILL_INVALID'
-                and len(r.get('exit_orders',[]))==1 and r['exit_orders'][0].get('id')==reviewed['exit']
-                for r in state['closed']))
-    sol=state.get('reviewed_sol_exit') or {}
-    sol_grant=(market=='SOLUSDT' and sol.get('entry') and sol.get('exit')
-               and 'sol_reentry_used' not in state
-               and [r.get('entry_order') for r in state['closed'] if r.get('market')==market]==[sol['entry']])
-    if (symbol not in allowed or (market in used and not (xau_grant or sol_grant)) or state['pending'] is not None
-        or symbol in state['positions'] or len(state['positions'])>=pilot_slots(env) or state.get('pilot_halted')):
-        return False
-    # Another leg is eligible only if it is bot-owned, already consumed,
-    # and its durable lifecycle has no unresolved protection transition.
-    for key,p in state['positions'].items():
-        if (PILOT_MARKETS.get(p.get('market'))!=key or p.get('market') not in used
-                or p.get('emergency_exit') or p.get('needs_lock')):
-            return False
-    # Any prior close not attributed to an already consumed pilot blocks rollout.
-    for row in state['closed']:
-        if row.get('market') not in used:
-            return False
-        if (row.get('market')=='SOLUSDT' and sol.get('entry') and sol.get('exit')
-                and row.get('entry_order')==sol['entry'] and row.get('emergency_reason')=='SL_NOT_VERIFIED'
-                and len(row['exit_orders'])==1 and row['exit_orders'][0]['id']==sol['exit']):
-            continue
-        if row.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT' and not (
-                reviewed and row.get('market')=='XAUUSDT' and row.get('entry_order')==reviewed['entry']
-                and len(row['exit_orders'])==1 and row['exit_orders'][0]['id']==reviewed['exit']):
-            return False
-    return True
+    """Only current account state matters. Historical attempts never consume a slot."""
+    positions=state['positions']
+    return (symbol in pilot_symbols(env) and state['pending'] is None
+            and symbol not in positions and len(positions)<pilot_slots(env)
+            and all(PILOT_MARKETS.get(p.get('market'))==key and p.get('entry_order')
+                    for key,p in positions.items()))
 
 def armed(env=os.environ):
     return (live_requested(env) and env.get('BITGET_LIVE_ARMED', '').strip().lower() == 'true'
@@ -286,7 +254,7 @@ class Transport:
             raise
 
     def enforce_pilot(self,method,args,intent):
-        # Persist one attempt per allowed market, at most the configured number (hard maximum two) globally.
+        # Enforce current exposure and ownership, without historical quotas.
         state=self.ledger.data
         market=args.get('symbol')
         symbol=PILOT_MARKETS.get(market)
@@ -297,15 +265,9 @@ class Transport:
             if (method!='privateMixPostV2MixOrderPlaceOrder' or args.get('tradeSide')!='open'
                 or not pilot_can_open(state,self.env,symbol)):
                 raise RuntimeError('pilot entry limit')
-            if market=='XAUUSDT' and market in pilot_used(state):
-                state['xau_reentry_used']=True
-            if market=='SOLUSDT' and market in pilot_used(state):
-                state['sol_reentry_used']=True
-            state['pilot_attempted_markets']=sorted(pilot_used(state)|{market})
-            state['pilot_attempted']=True
         elif kind in ('close','lock'):
             p=state['positions'].get(symbol)
-            if market not in pilot_used(state) or not p or p.get('market')!=market:
+            if not p or not p.get('entry_order') or p.get('market')!=market:
                 raise RuntimeError('pilot requires owned position')
             if kind=='close':
                 if intent.get('reason') not in ('SL','TP1','TP2','HEALTH_EXIT'):
@@ -359,6 +321,28 @@ class Transport:
                 break
         raise RuntimeError('fill unresolved; intent retained')
 
+    async def clear_unfilled_entry(self,snap):
+        """Recheck a terminal, zero-fill order. Never clear ambiguous submissions."""
+        p=self.ledger.data.get('pending') or {}
+        a=p.get('args') or {}
+        market=a.get('symbol')
+        oid=p.get('oid')
+        if (p.get('kind')!='open' or p.get('confirmed_fill') or market not in PILOT_MARKETS
+                or not oid or oid!=a.get('clientOid') or a.get('tradeSide')!='open'
+                or PILOT_MARKETS[market] in self.ledger.data['positions']
+                or any(snap.get(k)!=[] for k in ('orders','trigger','trailing'))
+                or any(x.get('symbol')==market for k in ('positions','protection') for x in snap[k])):
+            return False
+        d=payload(await self.ex.privateMixGetV2MixOrderDetail(dict(
+            symbol=market,productType=PRODUCT,clientOid=oid)))
+        if (d.get('clientOid')!=oid or d.get('symbol')!=market or d.get('tradeSide')!='open'
+                or d.get('state') not in ('cancelled','canceled','rejected')
+                or _numeric(d.get('baseVolume'))!=0):
+            return False
+        self.commit()
+        LOG.info('[EMA ENTRY] %s confirmed terminal zero fill; waiting for a fresh setup',market)
+        return True
+
     def confirmed_fill_metadata(self):
         pending=self.ledger.data.get('pending') or {}
         return dict(pending.get('confirmed_fill') or {})
@@ -398,114 +382,3 @@ class DemoTransport(Transport):
                 and self.ex.headers.get('paptrading')=='1'
                 and self.ex.apiKey==self.env.get(DEMO_KEYS[0])
                 and self.ex.apiKey!=self.env.get(KEYS[0],''))
-
-
-async def review_xau_exit(t, snap, readiness):
-    """One reviewed legacy exit only. Never release a subsequent safety halt."""
-    state = t.ledger.data
-    if (state.get('pilot_halted') is not True or 'reviewed_xau_exit' in state
-            or not pilot_requested(t.env) or not armed(t.env)
-            or not readiness.get('readiness_ok') or not readiness.get('flat')
-            or state['positions'] or state['pending'] is not None
-            or pilot_used(state) != {'XAUUSDT'} or len(state['closed']) != 1):
-        return False
-    row = state['closed'][0]
-    if (row.get('market') != 'XAUUSDT' or row.get('side') != 'short'
-            or row.get('reason') != 'UNVERIFIED_SL_EMERGENCY_EXIT'
-            or row.get('emergency_reason') != 'SL_OR_FILL_INVALID'
-            or not row.get('emergency_exit') or not row.get('entry_order')
-            or abs(row['closed_at'] - 1798456526) > 3
-            or positive(row['sl']) != Decimal('3630.11')
-            or positive(row['initial_qty']) != Decimal('0.09')
-            or len(row['exit_orders']) != 1):
-        return False
-    exit_order = row['exit_orders'][0]
-    def flat(s):
-        return all(s.get(k) == [] for k in ('positions','orders','trigger','trailing','protection'))
-    if not flat(snap) or not exit_order.get('id'):
-        return False
-    for action, oid, price in [('open',row['entry_order'],'3604.1'),('close',exit_order['id'],'3603.75')]:
-        detail = payload(await t.ex.privateMixGetV2MixOrderDetail(
-            dict(productType=PRODUCT, symbol='XAUUSDT', orderId=str(oid))))
-        if (str(detail.get('orderId')) != str(oid) or detail.get('symbol') != 'XAUUSDT'
-                or detail.get('state') != 'filled' or detail.get('tradeSide') != action
-                or detail.get('posSide') != 'short' or detail.get('marginCoin') != 'USDT'
-                or positive(detail['baseVolume']) != Decimal('0.09')
-                or positive(detail['priceAvg']) != Decimal(price)):
-            LOG.warning('[EMA XAU REVIEW] %s identity/quantity mismatch; lock retained', action)
-            return False
-    if not flat(await t.snapshot()):
-        return False
-    before = dict(state)
-    state['reviewed_xau_exit'] = dict(entry=row['entry_order'], exit=exit_order['id'], at=int(time.time()))
-    state['pilot_halted'] = False
-    try:
-        t.ledger.save()
-    except Exception:
-        state.clear()
-        state.update(before)
-        raise
-    LOG.info('[EMA XAU REVIEW] entry and exit verified; flat twice; XAU review complete; fresh setups only')
-    return True
-
-async def review_sol_exit(t, snap, readiness):
-    """One reviewed legacy exit only. Never release a subsequent safety halt."""
-    state = t.ledger.data
-    if (state.get('pilot_halted') is not True or 'reviewed_sol_exit' in state
-            or not pilot_requested(t.env) or not armed(t.env)
-            or not readiness.get('readiness_ok') or not readiness.get('flat')
-            or state['positions'] or state['pending'] is not None
-            or pilot_used(state) != {'XAUUSDT','SOLUSDT'} or len(state['closed']) != 2):
-        return False
-    row = state['closed'][-1]
-    if (row.get('market') != 'SOLUSDT' or row.get('engine') != 'FIB' or row.get('side') != 'short'
-            or row.get('reason') != 'UNVERIFIED_SL_EMERGENCY_EXIT'
-            or row.get('emergency_reason') != 'SL_NOT_VERIFIED'
-            or not row.get('emergency_exit') or not row.get('entry_order')
-            or abs(row['closed_at'] - 1798560936) > 3
-            or positive(row['sl']) != Decimal('59.785')
-            or positive(row['initial_qty']) != Decimal('5.5')
-            or len(row['exit_orders']) != 1):
-        return False
-    exit_order = row['exit_orders'][0]
-    def flat(s):
-        return all(s.get(k) == [] for k in ('positions','orders','trigger','trailing','protection'))
-    if not flat(snap) or not exit_order.get('id'):
-        return False
-    for action, oid, price in [('open',row['entry_order'],'59.351'),('close',exit_order['id'],'59.331')]:
-        detail = payload(await t.ex.privateMixGetV2MixOrderDetail(
-            dict(productType=PRODUCT, symbol='SOLUSDT', orderId=str(oid))))
-        if (str(detail.get('orderId')) != str(oid) or detail.get('symbol') != 'SOLUSDT'
-                or detail.get('state') != 'filled' or detail.get('tradeSide') != action
-                or detail.get('posSide') != 'short' or detail.get('marginCoin') != 'USDT'
-                or positive(detail['baseVolume']) != Decimal('5.5')
-                or (action=='open' and positive(detail['presetStopLossPrice'])!=Decimal('59.785'))
-                or positive(detail['priceAvg']) != Decimal(price)):
-            LOG.warning('[EMA SOL REVIEW] %s identity/quantity mismatch; lock retained', action)
-            return False
-    from live_emergency_audit import matching_plans
-    history=payload(await t.ex.privateMixGetV2MixOrderOrdersPlanHistory(dict(
-        productType=PRODUCT,planType='profit_loss',symbol='SOLUSDT',
-        startTime=str(int(row['opened_at'])*1000-5000),endTime=str(int(row['closed_at'])*1000+5000),limit='100')))
-    plans=matching_plans(history.get('entrustedList'),row)
-    if len(plans)!=1 or plans[0].get('planStatus')!='cancelled' or plans[0].get('planType')!='loss_plan':
-        return False
-    if not flat(await t.snapshot()):
-        return False
-    before = dict(state)
-    state['reviewed_sol_exit'] = dict(entry=row['entry_order'], exit=exit_order['id'], at=int(time.time()))
-    state['pilot_halted'] = False
-    try:
-        if not pilot_can_open(state,t.env,PILOT_MARKETS['SOLUSDT']):
-            state.clear()
-            state.update(before)
-            return False
-        state['states']={k:dict(v,scan=max(v.get('scan',0),int(time.time())//900*900)) for k,v in state['states'].items()}
-        t.ledger.save()
-    except Exception:
-        state.clear()
-        state.update(before)
-        raise
-
-    LOG.info('[EMA SOL REVIEW] signed fills and cancelled SL verified, flat twice, pilot restored for fresh signals')
-    return True

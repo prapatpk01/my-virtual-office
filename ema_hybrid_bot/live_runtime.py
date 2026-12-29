@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from decimal import Decimal
 
-from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_used, pilot_can_open, pilot_slots, armed, positive, PRODUCT, new_client_oid, exchange_error_code
+from bitget_live import Ledger, Transport, DemoTransport, demo_requested, pilot_requested, pilot_symbols, pilot_can_open, pilot_slots, armed, positive, PRODUCT, new_client_oid, exchange_error_code
 from live_readiness import audit, log_report, configured_symbols, audit_xau
 from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
@@ -49,8 +49,6 @@ class RoutineLogCadence(logging.Filter):
             msg = record.getMessage()
             if msg.startswith('[EMA SYSTEM 30M]'):
                 key = 'snapshot'
-            elif msg.startswith('[LIVE PILOT] no remaining eligible attempts;'):
-                key = 'pilot_locked'
             elif msg.startswith('[EMA LIVE READINESS]'):
                 key = 'readiness:' + msg.split(' | ', 1)[0].split('] ', 1)[-1].split('=', 1)[0]
             elif msg.startswith('[EMA XAU READ ONLY]'):
@@ -224,13 +222,12 @@ class Runner:
             if p.get('strategy_version')!='FIVE_V1':raise
             if not p.get('sl_unverified'):
                 p['sl_unverified']=True
-                self.data['pilot_halted']=True
                 self.t.ledger.save()
-                self.alert(f"⚠️ {s} ตรวจสอบ SL บน Bitget ทันที · ยืนยันไม่ได้ · เฝ้าราคา {p['sl']} สำรอง · งดไม้ใหม่")
+                self.alert(f"⚠️ {s} ตรวจสอบ SL บน Bitget ทันที · ยืนยันไม่ได้ · เฝ้าราคา {p['sl']} สำรอง")
             return False
         if p.pop('sl_unverified',False):
             self.t.ledger.save()
-            self.alert(f"{s} SL verified again · new entries still paused for review")
+            self.alert(f"{s} SL verified again")
         return True
 
     def check_leg(self, row, p):
@@ -290,29 +287,6 @@ class Runner:
     def log_vote(self,kind,s,ts,q,decision,votes,plans):
         try:LOG.info('%s',live_log.scan(kind,s,ts,q,decision,votes,plans))
         except Exception as exc:LOG.warning('[EMA LOG] %s %s %s %s',s,kind,decision.action,type(exc).__name__)
-
-    async def locked_scan_preview(self,asof):
-        """Market-data-only scan; a fresh strategy and copied diagnostic state.
-        Called only while entry is locked and there are no owned positions.
-        Never calls scan(), order(), reconcile(), ledger.save() or mutate().
-        """
-        from types import SimpleNamespace
-        from copy import deepcopy
-        view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
-        view.strat.live_tp_profile=LIVE_TP
-        for s in self.symbols:
-            try:
-                async with asyncio.timeout(15):
-                    data=await pr.frames(self,s)
-                    ticker=await self.t.ex.fetch_ticker(s)
-                    q=pr.quote(ticker)
-                    if q is None:
-                        LOG.info('[EMA LIVE | PREVIEW] %s | QUOTE_UNAVAILABLE | ENTRY LOCKED | NO ORDER',s);continue
-                    result=pr.evaluate(view,s,data,ticker,asof,deepcopy(self.data['states'].get(s,{})),True)
-                    decision,votes,plans=await five_vote.poll(self,s,data,result,asof,q)
-                    self.log_vote('LOCKED PREVIEW',s,asof,q,decision,votes,plans)
-            except asyncio.CancelledError:raise
-            except Exception as exc:LOG.warning('[EMA LIVE | PREVIEW] %s unavailable %s | NO ORDER',s,type(exc).__name__)
 
     async def five_preview(self,ts):
         """Once at startup outside entry window, no orders or state changes."""
@@ -400,7 +374,7 @@ class Runner:
         self.scan_stage='ENTRY_ACCOUNT_PREFLIGHT'
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if s in self.data['positions'] or len(self.data['positions'])>=4:return block("POSITION_LIMIT")
-        if getattr(self,'pilot',False) and not pilot_can_open(self.data,self.t.env,s):return block("PILOT_LOCK")
+        if getattr(self,'pilot',False) and not pilot_can_open(self.data,self.t.env,s):return block("CURRENT_EXPOSURE")
         available=fresh['balance'].get('cross_available')
         if available is None:return block('CROSS_MARGIN_UNKNOWN')
         if available<Decimal('21'):return block('CROSS_MARGIN_BELOW_21_USDT')
@@ -492,9 +466,8 @@ class Runner:
                 reason='RISK_CAP_AFTER_FILL' if cap_breach else ('INVALID_FILL_GEOMETRY' if not geometry_ok else 'SL_NOT_VERIFIED')
                 p['entry_warning']=reason
                 p['sl_unverified']=not stop_ok
-                self.data['pilot_halted']=True
                 LOG.warning('[ENTRY REVIEW] %s %s risk=%s SL_verified=%s | no forced close',s,reason,fill_risk,stop_ok)
-                self.alert(f"⚠️ {s} {reason} · ตรวจสอบ Bitget ทันที · SL {sl} verified={stop_ok} · งดไม้ใหม่")
+                self.alert(f"⚠️ {s} {reason} · ตรวจสอบ Bitget ทันที · SL {sl} verified={stop_ok}")
         else:
             self.stop(after,p)
             if cap_breach:raise ValueError('fill risk above cap; native stop retained; manual review')
@@ -546,8 +519,7 @@ class Runner:
         if p.get('strategy_version')!='FIVE_V1':return
         if not p.get('fixed_targets') and apply_late_history(p,live_xau.xp.RR):
             if p.get('history_review_required'):
-                self.data['pilot_halted']=True
-                self.alert(f'⚠️ {s} Fill History mismatch. New entries paused. Check position and SL.')
+                self.alert(f'⚠️ {s} Fill History mismatch. Check position and SL.')
             else:
                 self.alert(f"Bitget Fill History verified {s} | Entry {p['entry']} | SL unchanged {p['sl']} | TP2 {p['tp2']}")
             self.t.ledger.save()
@@ -610,7 +582,7 @@ class Runner:
 
 
 async def run(core):
-    ledger=None;t=None;tg=None;preview_task=None;preview_bucket=None
+    ledger=None;t=None;tg=None;preview_task=None
     try:
         demo=demo_requested()
         ledger=Ledger(os.environ.get('STATE_DIR','state'),demo=demo)
@@ -625,7 +597,7 @@ async def run(core):
             LOG.warning('[EMA BITGET] arming blocked: persistent Railway volume not verified')
         pilot=pilot_requested() and not demo
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
-            ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | one attempt per asset | max '+str(pilot_slots(t.env))+' open | Cross | Risk $3/$5' if pilot else 'LIVE ARMED EXPERIMENTAL')
+            ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | repeat entries enabled | max '+str(pilot_slots(t.env))+' open | Cross | Risk $3/$5' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
         LOG.info('[EMA SYSTEM] V5.1 · Bitget · %s',mode)
         if not demo and not is_armed and persistent and sync_requested():
@@ -663,7 +635,6 @@ async def run(core):
         LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / closed M15 opposite vote >=3 of 5 only')
         last_audit = 0.0
         readiness = {}
-        emergency_audited = False
         while True:
             try:
                 async with asyncio.timeout(90):
@@ -672,11 +643,6 @@ async def run(core):
                         ('DEMO' if demo else ('PILOT' if pilot else 'ARMED')) if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
                     tg.update(snap)
-                    if not emergency_audited and ledger.data.get('pilot_halted') and not snap['positions'] and not snap['orders'] and ledger.data['pending'] is None:
-                        emergency_audited=True
-                        from live_emergency_audit import audit_closed_emergency
-                        try:await audit_closed_emergency(ledger.data,t.ex)
-                        except Exception as exc:LOG.warning('[EMA EMERGENCY AUDIT] unavailable %s',type(exc).__name__)
                     if time.monotonic()-last_audit >= 300 or last_audit == 0:
                         readiness=await audit(t,snap,persistent,dict(os.environ,SYMBOLS=','.join(pilot_symbols())) if pilot else os.environ)
                         log_report(LOG,readiness)
@@ -685,18 +651,12 @@ async def run(core):
                         tg.update(snap,readiness)
                         last_audit=time.monotonic()
                     if runner:
-                        if pilot and ledger.data.get('pilot_halted') and not ledger.data['positions']:
-                            from bitget_live import review_xau_exit, review_sol_exit
-                            if await review_sol_exit(t,snap,readiness):
-                                await asyncio.sleep(20)
-                                continue
-                            if await review_xau_exit(t,snap,readiness):
-                                tg.notify('EMA Hybrid — XAU exit verified. Fresh setups only.')
-                                await asyncio.sleep(20)
-                                continue
                         if ledger.data['pending'] is not None:
                             if ledger.data['pending'].get('kind')=='lock':
                                 runner.confirm_lock(snap)
+                            elif pilot and await t.clear_unfilled_entry(snap):
+                                await asyncio.sleep(20)
+                                continue
                             elif pilot and await reconcile_rejected(t,snap):
                                 tg.notify('EMA HYBRID — rejected SOL entry reconciled; no fills/orders found. Fresh setup only; old order not replayed.')
                                 # Do not evaluate any entry in this recovery cycle.
@@ -715,14 +675,6 @@ async def run(core):
                                 preview_task=asyncio.create_task(runner.five_preview(now//900*900))
                         runner.reconcile(snap)
                         runner.position_health_log(snap)
-                        if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):
-                            LOG.info('[LIVE PILOT] no remaining eligible attempts; new entries locked; manual review required')
-                            # A separate read-only task, once per closed 15m boundary.
-                            # No extra monitor task while a position or pending intent exists.
-                            bucket=int(time.time())//900
-                            if ledger.data.get('pilot_halted') and ledger.data['pending'] is None and (preview_task is None or preview_task.done()) and preview_bucket!=bucket:
-                                preview_bucket=bucket
-                                preview_task=asyncio.create_task(runner.locked_scan_preview(bucket*900))
                         for s in list(ledger.data['positions']):
                             fresh=await t.snapshot();runner.reconcile(fresh)
                             p=ledger.data['positions'].get(s)

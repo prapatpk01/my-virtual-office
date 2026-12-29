@@ -24,7 +24,7 @@ class ExitPolicy(unittest.IsolatedAsyncioTestCase):
             bot.positions.return_value={}
             bot.stop.side_effect=ValueError('missing')
             env['check_protection'](bot,'SOL',p,{})
-            self.assertTrue(bot.data['pilot_halted'])
+            self.assertNotIn('pilot_halted',bot.data)
             t.ex.fetch_ticker=AsyncMock(return_value=(100,99.99,100.01))
             await env['manage'](bot,'SOL',p,{})
             self.assertNotIn('health_ts',p)
