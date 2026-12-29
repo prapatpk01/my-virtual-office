@@ -65,8 +65,15 @@ def pilot_can_open(state,env,symbol):
     market=next((m for m,s in PILOT_MARKETS.items() if s==symbol),None)
     used=pilot_used(state)
     reviewed=state.get('reviewed_xau_exit') or {}
-    if reviewed and market=='XAUUSDT':return False
-    if (symbol not in allowed or market in used or state['pending'] is not None
+    # One new setup after the verified historical exit. Keep original attempt history.
+    xau_grant = (market=='XAUUSDT' and market in used and reviewed
+        and reviewed.get('entry') and reviewed.get('exit') and 'xau_reentry_used' not in state
+        and [r.get('entry_order') for r in state['closed'] if r.get('market')==market]==[reviewed['entry']]
+        and any(r.get('market')==market and r.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT'
+                and r.get('emergency_reason')=='SL_OR_FILL_INVALID'
+                and len(r.get('exit_orders',[]))==1 and r['exit_orders'][0].get('id')==reviewed['exit']
+                for r in state['closed']))
+    if (symbol not in allowed or (market in used and not xau_grant) or state['pending'] is not None
         or symbol in state['positions'] or len(state['positions'])>=pilot_slots(env) or state.get('pilot_halted')):
         return False
     # Another leg is eligible only if it is bot-owned, already consumed,
@@ -265,6 +272,8 @@ class Transport:
             if (method!='privateMixPostV2MixOrderPlaceOrder' or args.get('tradeSide')!='open'
                 or not pilot_can_open(state,self.env,symbol)):
                 raise RuntimeError('pilot entry limit')
+            if market=='XAUUSDT' and market in pilot_used(state):
+                state['xau_reentry_used']=True
             state['pilot_attempted_markets']=sorted(pilot_used(state)|{market})
             state['pilot_attempted']=True
         elif kind in ('close','lock'):
@@ -407,5 +416,5 @@ async def review_xau_exit(t, snap, readiness):
         state.clear()
         state.update(before)
         raise
-    LOG.info('[EMA XAU REVIEW] entry and exit verified; flat twice; XAU locked; fresh setups only')
+    LOG.info('[EMA XAU REVIEW] entry and exit verified; flat twice; XAU review complete; fresh setups only')
     return True

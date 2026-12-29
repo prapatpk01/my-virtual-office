@@ -171,7 +171,7 @@ class LiveTelegram:
         if state.get('pilot_halted'):
             result.append('ENTRY LOCKED — emergency review required')
         elif state.get('reviewed_xau_exit'):
-            result.append('XAU entry locked after emergency exit')
+            result.append('XAU fresh pilot attempt: ' + ('USED' if state.get('xau_reentry_used') else 'AVAILABLE subject to checks'))
         for s,x in r.get('symbols',{}).items():
             result.append(f"{s.split('/')[0]}: x{x.get('leverage','?')} | {'OK' if x.get('ready') else 'BLOCK'}")
         result.append(f"Runtime configuration: {r.get('runtime_config','N/A')}")

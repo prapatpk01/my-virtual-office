@@ -589,7 +589,7 @@ async def run(core):
                         if pilot and ledger.data.get('pilot_halted') and not ledger.data['positions']:
                             from bitget_live import review_xau_exit
                             if await review_xau_exit(t,snap,readiness):
-                                tg.notify('EMA Hybrid — XAU exit verified. XAU locked. BTC/SOL/CL eligible on new setups only.')
+                                tg.notify('EMA Hybrid — XAU exit verified. Fresh setups only.')
                                 await asyncio.sleep(20)
                                 continue
                         if ledger.data['pending'] is not None:
@@ -601,6 +601,10 @@ async def run(core):
                                 await asyncio.sleep(20)
                                 continue
                             else:raise RuntimeError('unresolved intent')
+                        if pilot and not getattr(runner,'eligibility_logged',False):
+                            LOG.info('[EMA PILOT] eligible before signal/session checks: %s',
+                                     ','.join(s.split('/')[0] for s in runner.symbols if pilot_can_open(ledger.data,t.env,s)) or 'none')
+                            runner.eligibility_logged=True
                         runner.reconcile(snap)
                         runner.position_health_log(snap)
                         if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):

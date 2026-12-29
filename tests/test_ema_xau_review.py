@@ -26,7 +26,7 @@ class Review(unittest.IsolatedAsyncioTestCase):
     async def test_scoped_once(self):
         self.assertTrue(await self.review())
         for m,s in PILOT_MARKETS.items():
-            self.assertEqual(pilot_can_open(self.state,self.env,s),m!='XAUUSDT')
+            self.assertTrue(pilot_can_open(self.state,self.env,s))
         self.state['pilot_halted']=True
         self.assertFalse(await self.review())
         self.assertFalse(pilot_can_open(self.state,self.env,PILOT_MARKETS['BTCUSDT']))
@@ -43,3 +43,14 @@ class Review(unittest.IsolatedAsyncioTestCase):
         self.t.ledger.save.side_effect=OSError()
         with self.assertRaises(OSError):await self.review()
         self.assertTrue(self.state['pilot_halted'])
+
+    async def test_one_fresh_attempt(self):
+        from bitget_live import Transport
+        self.assertTrue(await self.review())
+        t=Transport(self.t.ex,self.t.ledger,self.env)
+        t.enforce_pilot('privateMixPostV2MixOrderPlaceOrder',dict(symbol='XAUUSDT',tradeSide='open'),dict(kind='open'))
+        self.assertFalse(pilot_can_open(self.state,self.env,PILOT_MARKETS['XAUUSDT']))
+    async def test_wrong_review(self):
+        self.assertTrue(await self.review())
+        self.state['reviewed_xau_exit']['exit']='other'
+        self.assertFalse(pilot_can_open(self.state,self.env,PILOT_MARKETS['XAUUSDT']))
