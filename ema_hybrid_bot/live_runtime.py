@@ -95,6 +95,20 @@ def validate_risk_config(env, pilot):
         if (slots not in (1,2,3,4) if pilot else slots!=4):raise StartupBlock('MAX_POSITIONS_INVALID')
     except ArithmeticError as exc:raise StartupBlock('RISK_CONFIG_NOT_NUMERIC') from exc
 
+def resize_entry(bot,s,qty,sl,side,quote):
+    # Never exceed the original size or change the stop to accommodate a fresh quote.
+    _,bid,ask=quote
+    px=ask if side=='long' else bid
+    ceiling=lr.desired_qty(px,sl,side,bid,ask)
+    if qty>ceiling:
+        qty=bot.amount(s,ceiling)
+    trim=bot.amount(s,qty*TP1_SHARE)
+    if not 0<trim<qty or bot.amount(s,qty-trim)!=qty-trim:
+        raise EntryConstraint('TP_SPLIT_AFTER_REQUOTE')
+    if lr.estimate(qty,px,sl,side,bid,ask)>lr.TARGET:
+        raise EntryConstraint('RISK_AFTER_RESIZE')
+    return qty,trim
+
 class Runner:
     def __init__(self, transport, core):
         self.t = transport
@@ -348,65 +362,84 @@ class Runner:
                 d=five_vote.Decision('WAIT',reason)
         if plans:self.vote_chart(s,data,ballots,plans,result,d,asof)
         self.log_vote('SCAN',s,asof,q,d,ballots,plans)
-        if d.action!='ENTER' or d.side not in (-1,1):return
+        if d.action!='ENTER':return
+        self.scan_stage='ENTRY_SIGNAL'
+        def block(reason):
+            LOG.info('[LIVE ENTRY BLOCK] %s | %s | %s | %s',s,d.selected,self.scan_stage,reason)
+            self.alert(f'🟠 ENTRY BLOCK · {s} · {d.selected}\n{reason} · no order sent')
+        if d.side not in (-1,1):return block('INVALID_SIDE')
         side='long' if d.side==1 else 'short'; entry=q[2] if side=='long' else q[1]
         if d.selected=='TH_V22':
             h=result.hunter_signal
-            if not h or not h.levels or h.action!='ENTER' or h.side.lower()!=side or not result.votes[1].ready or h.diagnostics.get('quality_score',0)<80:return
+            if not h or not h.levels or h.action!='ENTER' or h.side.lower()!=side or not result.votes[1].ready or h.diagnostics.get('quality_score',0)<80:return block("TH_SIGNAL_INVALID")
             risk=abs(h.levels.entry_reference-h.levels.stop);sl,_,_=pr.plan(entry,risk,side);atr=None
         elif d.selected=='EMA_V31B':
             n=result.native_signal;ns=result.native_status or {}
-            if not n or not result.votes[0].ready or ns.get('score',0)<75 or not ns.get('event') or n.side.value.lower()!=side:return
-            if pr.is_selective(self) and (result.votes[1].bias!=d.side or not result.votes[1].strong):return
+            if not n or not result.votes[0].ready or ns.get('score',0)<75 or not ns.get('event') or n.side.value.lower()!=side:return block("EMA_SIGNAL_INVALID")
+            if pr.is_selective(self) and (result.votes[1].bias!=d.side or not result.votes[1].strong):return block("SELECTIVE_CONTEXT")
             sl=float(n.stop_loss);atr=float(n.atr15)
-            if not risk_ok(entry,sl,atr,side):return
+            if not risk_ok(entry,sl,atr,side):return block("EMA_STOP_RANGE")
             risk=abs(entry-sl)
         elif d.selected in ('FIB','REGIME','SMC'):
             sl=d.stop
             risk=abs(entry-sl)
             atr=None
-        else:return
+        else:return block("UNKNOWN_ENGINE")
         self.scan_stage='ENTRY_PRECISION'
         try:
             sl=self.price(s,sl)
             qty=self.amount(s,lr.desired_qty(entry,sl,side,q[1],q[2])); trim=self.amount(s,qty*TP1_SHARE)
             if lr.estimate(qty,entry,sl,side,q[1],q[2])>lr.TARGET:
-                LOG.info('[LIVE ENTRY BLOCK] %s | RISK_TARGET',s);return
+                return block('RISK_TARGET')
             if self.amount(s,qty-trim)!=qty-trim or trim>=qty:
-                LOG.info('[LIVE ENTRY BLOCK] %s | TP_SPLIT_PRECISION',s);return
+                return block('TP_SPLIT_PRECISION')
         except EntryConstraint as exc:
-            LOG.info('[LIVE ENTRY BLOCK] %s | %s | before order',s,str(exc));return
+            return block(str(exc))
         rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty),TP2_R)
         if quality!='PASS':
-            LOG.info('[V5.1 QUALITY] %s %s net_rr=%s',s,quality,rr)
-            return
+            return block(f'{quality} netRR={live_log.num(rr,3)}')
         self.scan_stage='ENTRY_ACCOUNT_PREFLIGHT'
         fresh=await self.t.snapshot();self.reconcile(fresh)
-        if s in self.data['positions'] or len(self.data['positions'])>=4:return
-        if getattr(self,'pilot',False) and not pilot_can_open(self.data,self.t.env,s):return
-        if fresh['balance']['cross_available'] is None or fresh['balance']['cross_available']<Decimal('21'):return
+        if s in self.data['positions'] or len(self.data['positions'])>=4:return block("POSITION_LIMIT")
+        if getattr(self,'pilot',False) and not pilot_can_open(self.data,self.t.env,s):return block("PILOT_LOCK")
+        available=fresh['balance'].get('cross_available')
+        if available is None:return block('CROSS_MARGIN_UNKNOWN')
+        if available<Decimal('21'):return block('CROSS_MARGIN_BELOW_21_USDT')
         permissions=await self.t.permissions()
         if not permissions['order_write'] or not permissions['position_write'] or permissions['withdrawal_write']:
-            LOG.warning('[LIVE ENTRY BLOCK] API permissions not safe for trading');return
+            return block('API permissions not safe for trading')
         market=self.market(s)['id'];self.t.check_account(await self.t.account(market))
-        if gold and not await live_xau.market_allowed(self,qty,entry,sl):return
+        if gold and not await live_xau.market_allowed(self,qty,entry,sl):return block("CONTRACT_BLOCK")
         quote=pr.quote(await self.t.ex.fetch_ticker(s))
-        if not quote:return
+        if not quote:return block("QUOTE_UNAVAILABLE")
         live_entry=quote[2] if side=='long' else quote[1]
-        if time.time()-asof>120 or abs(live_entry-entry)>.05*risk:return
-        if lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])>lr.TARGET:return
-        if not lr.entry_ok(qty,live_entry,sl,side,quote[1],quote[2],fresh['balance']['cross_available']):
-            LOG.info('[LIVE ENTRY BLOCK] %s | RISK_OR_MARGIN_AFTER_REQUOTE',s);return
+        self.scan_stage='ENTRY_REQUOTE'
+        if time.time()-asof>120:return block('SIGNAL_EXPIRED')
+        drift=abs(live_entry-entry)/risk
+        if drift>.05:return block(f'PRICE_DRIFT {drift:.4f}R > 0.05R')
+        if atr is not None and not risk_ok(live_entry,float(sl),atr,side):
+            return block('EMA_STOP_AFTER_REQUOTE')
+        try:
+            new_qty,new_trim=resize_entry(self,s,qty,sl,side,quote)
+        except (ValueError,ArithmeticError) as exc:
+            return block(str(exc) if isinstance(exc,EntryConstraint) else 'INVALID_REQUOTE_GEOMETRY')
+        if new_qty<qty:
+            LOG.info('[LIVE RESIZE] %s qty %s -> %s | target $%s | unchanged SL %s',s,qty,new_qty,lr.TARGET,sl)
+            qty,trim=new_qty,new_trim
+            if gold and not await live_xau.market_allowed(self,qty,live_entry,sl):
+                return block('RESIZED_CONTRACT_BLOCK')
+        if not lr.entry_ok(qty,live_entry,sl,side,quote[1],quote[2],available,limit=lr.TARGET):
+            return block('RISK_OR_MARGIN_AFTER_REQUOTE')
         # Recheck the existing execution-quality gate against the fresh quote.
-        _,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty),TP2_R)
+        rr,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty),TP2_R)
         if quality!='PASS':
-            LOG.info('[V5.1 REQUOTE] %s %s',s,quality)
-            return
+            return block(f'{quality} netRR={live_log.num(rr,3)}')
         planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
         LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
         if gold:
             check=pd.Timestamp.now(tz='UTC')
-            if not cal.known(check) or cal.blackout(check):return
+            if not cal.known(check) or cal.blackout(check):return block("NEWS_OR_CALENDAR")
+        if time.time()-asof>120:return block('SIGNAL_EXPIRED')
         self.scan_stage='ENTRY_ORDER'
         filled,fill,oid=await self.t.order(market,side,'open',qty,new_client_oid(),str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
@@ -695,6 +728,9 @@ async def run(core):
                         if pilot and not getattr(runner,'eligibility_logged',False):
                             LOG.info('[EMA PILOT] eligible before signal/session checks: %s',
                                      ','.join(s.split('/')[0] for s in runner.symbols if pilot_can_open(ledger.data,t.env,s)) or 'none')
+                            available=snap['balance'].get('cross_available')
+                            LOG.info('[EMA ENTRY CHECK] cross margin %s | target $%s | requote resize enabled',
+                                     'UNKNOWN' if available is None else ('PASS' if available>=Decimal('21') else 'BELOW_21_USDT'),lr.TARGET)
                             runner.eligibility_logged=True
                             now=int(time.time())
                             if 120<now%900<800 and not snap['positions'] and not ledger.data['positions'] and ledger.data['pending'] is None:
