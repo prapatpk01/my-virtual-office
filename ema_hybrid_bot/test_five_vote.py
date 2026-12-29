@@ -1,0 +1,77 @@
+import unittest
+from itertools import product
+from types import SimpleNamespace as NS
+import five_vote as fv
+import pandas as pd
+import numpy as np
+
+class Consensus(unittest.TestCase):
+    def test_all_ballots(self):
+        for vals in product((-1,0,1),repeat=5):
+            votes=dict(zip(fv.NAMES,vals))
+            self.assertEqual(fv.decide(votes,{}).action,'WAIT')
+            for side in (-1,1):
+                health=fv.decide(votes,{},side)
+                self.assertEqual(health.action=='EXIT',vals.count(-side)>=3)
+                for name in fv.NAMES:
+                    entry=fv.decide(votes,{name:100})
+                    self.assertEqual(entry.side==side,votes[name]==side and vals.count(side)>=3)
+                self.assertEqual(fv.decide(votes,{},side,'SHOCK').action,'WAIT')
+
+    def test_real_uploads(self):
+        ts=1798502400//14400*14400
+        def frame(n):
+            t=pd.date_range(end=pd.Timestamp(ts,unit='s',tz='UTC'),periods=301,freq=f'{n}min')
+            c=100+np.sin(np.arange(len(t))*.2)
+            return pd.DataFrame(dict(open=c-.1,high=c+.5,low=c-.6,close=c,volume=120.),index=t)
+        frames=list(map(frame,[5,15,60,240]))
+        import primary_runtime as pr
+        m,h=[x.iloc[:-1] for x in frames[1:3]]
+        pair=pr.evaluate(NS(strat=NS()),"BTC/USDT:USDT",(m,h,m,h,15,60),dict(last=100,bid=99.99,ask=100.01),ts,{},True)
+        self.assertTrue(all(v.ready for v in pair.votes))
+        def run():return fv.evaluate(pair,'BTCUSDT',frames,ts,99.99,100.01)
+        a=run()
+        self.assertEqual(len(a[1]),5)
+        frames[0].iloc[-1,0]=9999
+        self.assertEqual(run(),a)
+        frames[0]=frames[0].iloc[:-2]
+        with self.assertRaises(ValueError):run()
+
+    def test_remaining_close(self):
+        # Isolate the actual manager method without importing exchange clients.
+        import ast, asyncio, logging
+        from pathlib import Path
+        from decimal import Decimal
+        from unittest.mock import AsyncMock,Mock
+        tree=ast.parse(Path(__file__).with_name('live_runtime.py').read_text())
+        method=next(x for x in ast.walk(tree) if isinstance(x,ast.AsyncFunctionDef) and x.name=='manage')
+        quote=(100.,99.99,100.01)
+        pr=NS(quote=lambda t:quote,frames=AsyncMock(),evaluate=Mock())
+        poll=AsyncMock()
+        env=dict(pr=pr,five_vote=NS(poll=poll),time=NS(time=lambda:9001),
+                 live_xau=NS(ENGINE='XAU',xp=NS(RR=1.35)),apply_late_history=lambda *_:False,
+                 LOG=logging.getLogger(),positive=Decimal,Decimal=Decimal,new_client_oid=lambda:'mock')
+        exec(compile(ast.Module([method],type_ignores=[]),'manager','exec'),env)
+        for side in ('long','short'):
+            for trimmed in (True,False):
+                for action in ('HOLD','EXIT','WAIT'):
+                    qty=Decimal('0.3' if trimmed else '1')
+                    p=dict(side=side,market='BTCUSDT',engine='SMC',strategy_version='FIVE_V1',
+                           opened_at=8500,qty=str(qty),trimmed=trimmed,exit_orders=[],
+                           tp1=105 if side=='long' else 95,tp2=110 if side=='long' else 90)
+                    t=Mock()
+                    t.ex.fetch_ticker=AsyncMock()
+                    t.snapshot=AsyncMock()
+                    t.order=AsyncMock(return_value=(qty,100,'mock'))
+                    t.confirmed_fill_metadata.return_value={}
+                    bot=Mock(t=t,data=dict(positions={'BTC':p},states={},closed=[]))
+                    bot.positions.return_value={}
+                    poll.return_value=(fv.Decision(action,'TEST'),{}, {})
+                    asyncio.run(env['manage'](bot,'BTC',p,{}))
+                    if action=='EXIT':
+                        t.order.assert_awaited_once_with('BTCUSDT',side,'close',qty,'mock')
+                        self.assertEqual(bot.data['closed'][0]['reason'],'HEALTH_EXIT')
+                    else:
+                        asyncio.run(env['manage'](bot,'BTC',p,{}))
+                        t.order.assert_not_awaited()
+        self.assertEqual(poll.await_count,12)

@@ -19,6 +19,7 @@ from live_protection import stop_for, plan_side, STOP_TYPES
 from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
 import live_xau
+import five_vote
 import live_risk as lr
 from live_entry_fills import entry_display, small_drift, apply_late_history
 from live_rejected_entry import reconcile_rejected
@@ -306,7 +307,12 @@ class Runner:
         if not q:return
         result=pr.evaluate(self,s,data,ticker,asof,st,True)
         st['scan']=asof; self.t.ledger.save()
-        d=result.decision
+        try:
+            d,ballots,plans=await five_vote.poll(self,s,data,result,asof,q)
+        except Exception:
+            LOG.exception('[FIVE] %s entry unavailable',s)
+            return
+        LOG.info('[FIVE ENTRY] %s %s candidates=%s %s',s,ballots,list(plans),d)
         LOG.info('[LIVE SCAN] %s %s:%s %s',s,d.action,d.reason,d.selected)
         try:LOG.info('[EMA LIVE | SCAN 15M] %s | %s | Decision=%s:%s Selected=%s',s,' || '.join(pr.scan_details(result,data,q,asof,pr.is_selective(self))),d.action,d.reason,d.selected)
         except Exception as exc:LOG.warning('[EMA LIVE | SCAN DETAILS] %s unavailable %s',s,type(exc).__name__)
@@ -323,6 +329,10 @@ class Runner:
             sl=float(n.stop_loss);atr=float(n.atr15)
             if not risk_ok(entry,sl,atr,side):return
             risk=abs(entry-sl)
+        elif d.selected in ('FIB','REGIME','SMC'):
+            sl=d.stop
+            risk=abs(entry-sl)
+            atr=None
         else:return
         self.scan_stage='ENTRY_PRECISION'
         try:
@@ -348,6 +358,8 @@ class Runner:
         quote=pr.quote(await self.t.ex.fetch_ticker(s))
         if not quote:return
         live_entry=quote[2] if side=='long' else quote[1]
+        if time.time()-asof>120 or abs(live_entry-entry)>.05*risk:return
+        if lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])>lr.TARGET:return
         if not lr.entry_ok(qty,live_entry,sl,side,quote[1],quote[2],fresh['balance']['cross_available']):
             LOG.info('[LIVE ENTRY BLOCK] %s | RISK_OR_MARGIN_AFTER_REQUOTE',s);return
         # Recheck the existing execution-quality gate against the fresh quote.
@@ -371,7 +383,7 @@ class Runner:
         except ValueError:geometry_ok=False;tp1=tp2=0
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
-        p=dict(entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=now,exit_orders=[])
         self.fill_chart(s,p,data[2] if d.selected=='TH_V22' else data[0],str(data[4])+'m' if d.selected=='TH_V22' else '15m')
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
@@ -407,7 +419,7 @@ class Runner:
             if cap_breach:raise ValueError('fill risk above cap; native stop retained; manual review')
         self.data['positions'][s]=p
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
-        else:st.setdefault('v31b',{})['consumed_event']=ns['event']
+        elif d.selected=='EMA_V31B':st.setdefault('v31b',{})['consumed_event']=ns['event']
         self.t.commit();LOG.info('[LIVE FILLED] %s %s actual qty=%s entry=%s SL=%s',s,side,filled,fill,sl)
         entry_report,entry_source=entry_display(p)
         self.alert(f'🟢 EMA HYBRID — ENTRY {s} {side.upper()}\nEngine: {d.selected} | Qty: {filled}\nFill: {entry_report} ({entry_source}) | SL: {sl} (verified)\nTP1: {tp1:.6g} | TP2: {tp2:.6g}')
@@ -501,13 +513,32 @@ class Runner:
         d=1 if p['side']=='long' else -1;px=q[1] if d==1 else q[2]
         qty=positive(p['qty']); hit2=d*(px-p['tp2'])>=0
         hit1=not p['trimmed'] and d*(px-p['tp1'])>=0
-        if not hit1 and not hit2:return
+        reason='TP2'
+        if not hit1 and not hit2:
+            if p.get('strategy_version')!='FIVE_V1':return
+            now=int(time.time())
+            ts=now//900*900
+            if now-ts>120 or ts<=max(p['opened_at'],p.get('health_ts',0)):return
+            p['health_ts']=ts
+            try:
+                data=await pr.frames(self,s)
+                pair=pr.evaluate(self,s,data,ticker,ts,self.data['states'].get(s,{}),True)
+                decision,votes,_=await five_vote.poll(self,s,data,pair,ts,q,d)
+            except Exception:
+                LOG.exception('[FIVE HEALTH] %s unavailable; keep native protection',s)
+                return
+            p['health_votes']=votes
+            p['health_action']=decision.action
+            self.t.ledger.save()
+            LOG.info('[FIVE HEALTH] %s %s %s %s',s,votes,decision.action,decision.reason)
+            if decision.action!='EXIT' or time.time()-ts>120:return
+            reason='HEALTH_EXIT'
         trim=self.amount(s,qty*Decimal('.7')) if hit1 else qty
         if hit1 and (trim>=qty or self.amount(s,qty-trim)!=qty-trim):
             raise ValueError('invalid TP1 runner quantity')
         # GET immediately before close; do not send on stale snapshot.
         fresh=await self.t.snapshot();self.reconcile(fresh)
-        if s not in self.data['positions']:return
+        if self.data['positions'].get(s) is not p or positive(p['qty'])!=qty:return
         actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,new_client_oid())
         if actual!=trim:raise ValueError('close fill mismatch')
         p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
@@ -516,9 +547,9 @@ class Runner:
         after=await self.t.snapshot();row=self.positions(after).get((p['market'],p['side']))
         if remaining==0:
             if row is not None:raise ValueError('close reconciliation failed')
-            self.data['closed'].append(dict(p,closed_at=int(time.time()),reason='TP2',net_pnl=None))
+            self.data['closed'].append(dict(p,closed_at=int(time.time()),reason=reason,net_pnl=None))
             del self.data['positions'][s];self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
-            self.t.commit();self.alert(f'🎯 EMA HYBRID — TP2 closed\n{s} | Qty {actual} | Fill {fill}\nNet PnL pending reconciliation');return
+            self.t.commit();self.alert(f'EMA HYBRID — {reason} closed\n{s} | Qty {actual} | Fill {fill}\nNet PnL pending reconciliation');return
         if row is None or positive(row['total'])!=remaining:raise ValueError('partial reconciliation failed')
         p['qty']=str(remaining);p['trimmed']=True;p['needs_lock']=True;p['pretrim_qty']=str(qty)
         self.check_leg(row,p)
