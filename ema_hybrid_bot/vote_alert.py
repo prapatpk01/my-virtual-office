@@ -1,0 +1,42 @@
+"""Reporting only. Never recalculate signals or send exchange orders."""
+LABELS={'TH_V22':'Trend Hunter','EMA_V31B':'EMA V3.1B','REGIME':'Hybrid Regime','FIB':'EMA Fibonacci','SMC':'SMC Reversal'}
+DIR={1:'🟢 LONG',-1:'🔴 SHORT',0:'⚪ NEUTRAL'}
+
+def lines(votes,plans,pair):
+    n=pair.native_status or {}
+    h=pair.hunter_status or {}
+    basis={'TH_V22':'EMA21/55','EMA_V31B':'WMA10/20','REGIME':'แนวโน้ม H1',
+           'FIB':'EMA20/50 H1','SMC':'โครงสร้าง M15'}
+    setup={'TH_V22':'Pullback + BOS','EMA_V31B':n.get('trigger') or 'Momentum',
+           'REGIME':'Trend / Range setup','FIB':'Fib + EMA200 + reclaim','SMC':'Sweep + retest'}
+    counts=list(votes.values()).count
+    out=[f'Long {counts(1)}/5   Short {counts(-1)}/5   Neutral {counts(0)}/5']
+    for key,label in LABELS.items():
+        side=votes[key]
+        if key in plans:
+            why='★ '+str(setup[key])
+        else:
+            why=basis[key]+(' ไม่ชัด' if not side else ' ขึ้น' if side==1 else ' ลง')
+            if key=='TH_V22':why+=' · '+str(h.get('reason') or '')[:32]
+            if key=='EMA_V31B':why+=' · '+str(n.get('arbitration') or '')[:32]
+        out.append(f'{DIR[side]}  {label} · {why}')
+    return '\n'.join(out)
+
+def report(votes,plans,pair,d,ts):
+    import datetime as dt
+    stamp=dt.datetime.fromtimestamp(ts,dt.timezone.utc).strftime('%d %b %H:%M UTC')
+    return dict(vote_text=lines(votes,plans,pair),vote_time=stamp,
+                vote_result='ผ่านโหวต รอตรวจความเสี่ยง' if d.action=='ENTER' else 'WAIT · '+d.reason,
+                vote_label=' / '.join(f'{LABELS[k]} {DIR[votes[k]]}' for k in plans))
+
+def caption(symbol,p,event,tf,entry,source,fmt):
+    if event=='CANDIDATE VOTE':
+        head=['🗳 EMA HYBRID · CANDIDATE VOTE',f"{symbol} · {p['vote_time']}",
+              'ยังไม่ได้เปิด Position',p['vote_label'],p['vote_result'],
+              f"ราคาปิด {fmt(p['reference'])}"]
+    else:
+        head=[f"✅ EMA HYBRID · ENTRY FILL · {p['side'].upper()}",f"{symbol} · รอบโหวต {p['vote_time']}",
+              f"{LABELS.get(p['engine'],p['engine'])} · Qty {p['qty']}",
+              f"Fill {fmt(entry)} · {source}",f"SL {fmt(p['sl'])} ✓ · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}",
+              f"ความเสี่ยงประมาณ {fmt(p.get('fill_risk_usdt'))} USDT"]
+    return '\n'.join(head+[p['vote_text'],'★ Candidate · '+tf+' · EMA10/50/200 · RSI14 · Volume'])

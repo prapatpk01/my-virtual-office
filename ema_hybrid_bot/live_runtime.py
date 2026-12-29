@@ -180,6 +180,24 @@ class Runner:
             if tg:tg.notify_chart(frame.tail(250),s,p,'ENTRY FILL',tf)
         except Exception as exc:LOG.warning('[EMA LIVE TG] Entry chart skipped %s',type(exc).__name__)
 
+    def vote_chart(self,s,data,ballots,plans,result,d,asof,position=None):
+        try:
+            from vote_alert import report
+            tg=getattr(self,'telegram',None)
+            if not tg:return
+            info=report(ballots,plans,result,d,asof)
+            if position is None:
+                if not plans:return
+                sides={ballots[k] for k in plans}
+                side={1:'LONG',-1:'SHORT'}.get(next(iter(sides)),'MIXED') if len(sides)==1 else 'MIXED'
+                info.update(side=side,reference=float(data[0].close.iloc[-1]))
+                tg.notify_chart(data[0].tail(250),s,info,'CANDIDATE VOTE','15m')
+            else:
+                frame,tf=(data[2],str(data[4])+'m') if d.selected=='TH_V22' else (data[0],'15m')
+                tg.notify_chart(frame.tail(250),s,dict(position,**info),'ENTRY FILL',tf)
+        except Exception as exc:
+            LOG.warning('[EMA LIVE TG] vote chart skipped %s',type(exc).__name__)
+
     def exit_chart(self,s,p,fill):
         try:
             cached=getattr(self,'_chart_frames',{}).pop(s,None)
@@ -329,6 +347,7 @@ class Runner:
             LOG.exception('[FIVE] %s entry unavailable',s)
             return
         LOG.info('[FIVE ENTRY] %s %s candidates=%s %s',s,ballots,list(plans),d)
+        if plans:self.vote_chart(s,data,ballots,plans,result,d,asof)
         LOG.info('[LIVE SCAN] %s %s:%s %s',s,d.action,d.reason,d.selected)
         try:LOG.info('[EMA LIVE | SCAN 15M] %s | %s | Decision=%s:%s Selected=%s',s,' || '.join(pr.scan_details(result,data,q,asof,pr.is_selective(self))),d.action,d.reason,d.selected)
         except Exception as exc:LOG.warning('[EMA LIVE | SCAN DETAILS] %s unavailable %s',s,type(exc).__name__)
@@ -400,7 +419,10 @@ class Runner:
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         p=dict(entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=now,exit_orders=[])
-        self.fill_chart(s,p,data[2] if d.selected=='TH_V22' else data[0],str(data[4])+'m' if d.selected=='TH_V22' else '15m')
+        try:
+            self._chart_frames=getattr(self,'_chart_frames',{})
+            self._chart_frames[s]=(data[0].tail(250).copy(),'15m')
+        except Exception:pass
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
         if row is None:raise ValueError('fill/position mismatch')
@@ -437,8 +459,7 @@ class Runner:
         if d.selected=='TH_V22':st.setdefault('hunter',{})['last_entry_ts']=h.ts
         elif d.selected=='EMA_V31B':st.setdefault('v31b',{})['consumed_event']=ns['event']
         self.t.commit();LOG.info('[LIVE FILLED] %s %s actual qty=%s entry=%s SL=%s',s,side,filled,fill,sl)
-        entry_report,entry_source=entry_display(p)
-        self.alert(f'🟢 EMA HYBRID — ENTRY {s} {side.upper()}\nEngine: {d.selected} | Qty: {filled}\nFill: {entry_report} ({entry_source}) | SL: {sl} (verified)\nTP1: {tp1:.6g} | TP2: {tp2:.6g}')
+        self.vote_chart(s,data,ballots,plans,result,d,asof,p)
 
     async def finish_lock(self,s,p,snap):
         """Resume only a known TP1 fill. Never cancel an existing stop."""

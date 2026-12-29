@@ -31,6 +31,9 @@ def entry_evidence(pos):
 
 def caption(symbol, pos, event, tf, exit_price=None):
     entry,source,verified=entry_evidence(pos)
+    if pos.get('vote_text') and event in ('CANDIDATE VOTE','ENTRY FILL'):
+        from vote_alert import caption as vote_caption
+        return vote_caption(symbol,pos,event,tf,entry,source,fmt)
     fields=[f"EMA HYBRID | {event} | {symbol} {str(pos.get('side','?')).upper()}",
             f"Engine: {pos.get('engine','N/A')} | Qty: {fmt(pos.get('initial_qty',pos.get('qty')))}",
             f"Entry: {fmt(entry)} ({source}) | SL (planned): {fmt(pos.get('sl'))}",
@@ -90,4 +93,6 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
     ticks=list(range(0,len(df),max(1,len(df)//6)));rs.set_xticks(ticks,[str(df.index[i])[:16] for i in ticks],rotation=20,ha='right')
     ax.set_xlim(-1,len(df));fig.suptitle(f'{symbol} | {event} | {str(pos.get("side","?")).upper()} | {tf} CLOSED',color=fg,fontsize=16,fontweight='bold')
     ax.set_title(f'Entry {fmt(entry)} [{source}] | Qty {fmt(pos.get("initial_qty",pos.get("qty")))} | Risk {fmt(pos.get("fill_risk_usdt"))} USDT | {pos.get("engine","N/A")}',color=fg,fontsize=10)
+    if event=='CANDIDATE VOTE':
+        ax.set_title(f"REFERENCE CLOSE {fmt(pos.get('reference'))} | {pos['vote_time']} | NO FILL",color=fg,fontsize=10)
     out=io.BytesIO();fig.savefig(out,format='png',facecolor=bg);fig.clear();return out.getvalue()

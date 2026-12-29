@@ -64,16 +64,24 @@ class LiveTelegram:
         if not self.enabled:return
         try:
             report=dict(pos,entry_fill_metadata=dict(pos.get('entry_fill_metadata') or {}))
+            if event=='CANDIDATE VOTE' and self.chart_queue.qsize()>=9:
+                LOG.warning('[EMA LIVE TG] reserving chart capacity for fills')
+                return
             self.chart_queue.put_nowait((frame.copy(),symbol,report,event,tf,exit_price))
-        except Exception as exc:LOG.warning('[EMA LIVE TG] CHART QUEUE SKIP %s',type(exc).__name__)
+        except Exception as exc:
+            LOG.warning('[EMA LIVE TG] CHART QUEUE SKIP %s',type(exc).__name__)
+            if pos.get('vote_text'):
+                from live_trade_chart import caption
+                self.notify(caption(symbol,pos,event,tf,exit_price))
 
     async def chart_sender(self):
         from live_trade_chart import render,caption
         while True:
             args=await self.chart_queue.get()
+            text=None
             try:
-                png=await asyncio.to_thread(render,*args)
                 text=caption(*args[1:])
+                png=await asyncio.to_thread(render,*args)
                 form=aiohttp.FormData()
                 form.add_field('chat_id',self.chat_id)
                 form.add_field('caption',text[:1024])
@@ -83,9 +91,12 @@ class LiveTelegram:
                                             data=form,timeout=aiohttp.ClientTimeout(total=12)) as response:
                         if response.status!=200 or (await response.json()).get('ok') is not True:
                             raise RuntimeError('photo not accepted')
-                LOG.info('[EMA LIVE TG] CHART SEND OK')
+                LOG.info('[EMA LIVE TG] CHART SEND OK %s %s',args[1],args[3])
             except asyncio.CancelledError:raise
-            except Exception as exc:LOG.warning('[EMA LIVE TG] CHART SEND FAILED %s; text unaffected',type(exc).__name__)
+            except Exception as exc:
+                LOG.warning('[EMA LIVE TG] CHART SEND FAILED %s %s',args[3],type(exc).__name__)
+                if text and args[2].get('vote_text'):
+                    self.notify(text+'\n⚠️ ส่งกราฟไม่สำเร็จ')
             finally:self.chart_queue.task_done()
 
     async def send(self,text):
