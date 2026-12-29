@@ -1,4 +1,4 @@
-"""Read-only investigation of the most recent owned XAU emergency closure.
+"""Read-only investigation of the most recent owned emergency closure.
 No position, order, ledger or safety-lock mutations. Historical plan status is
 not evidence of what was pending during the original stop verification.
 """
@@ -23,7 +23,7 @@ def enum(v,allowed):
     return v if v in allowed else 'UNKNOWN'
 
 def latest_closed(state):
-    rows=[p for p in state.get('closed',[]) if p.get('market')=='XAUUSDT' and p.get('emergency_exit') and p.get('entry_order') and dec(p.get('closed_at')) is not None]
+    rows=[p for p in state.get('closed',[]) if p.get('market') in ('XAUUSDT','SOLUSDT','BTCUSDT','CLUSDT') and p.get('emergency_exit') and p.get('entry_order') and dec(p.get('closed_at')) is not None]
     return max(rows,key=lambda p:dec(p['closed_at'])) if rows else None
 
 def classify(p,cap=Decimal('5')):
@@ -65,16 +65,23 @@ async def audit_closed_emergency(state,exchange):
     p=latest_closed(state)
     if p is None:return
     ex=(p.get('exit_orders') or [{}])[-1]
+    if ex.get('id'):
+        try:
+            async with asyncio.timeout(6):
+                close=body(await exchange.privateMixGetV2MixOrderDetail(dict(symbol=p['market'],productType='USDT-FUTURES',orderId=str(ex['id']))))
+            if str(close.get('orderId'))==str(ex['id']) and close.get('symbol','').upper()==p['market']:
+                LOG.info('[SL AUDIT] %s exit avg=%s qty=%s fee=%s',p['market'],fmt(close.get('priceAvg')),fmt(close.get('baseVolume')),fmt(close.get('fee')))
+        except Exception as exc:LOG.warning('[SL AUDIT] exit GET unavailable %s',type(exc).__name__)
     matched=(state.get('reporting_v1') or {}).get('matches',{}).get(str(p['entry_order']),{})
-    LOG.info('[EMA EMERGENCY AUDIT] historical owned XAU %s | entry=%s qty=%s SL=%s exit=%s risk_planned=%s risk_fill=%s net=%s | reason=%s | classification=%s | GET-only lock retained',
-             enum(p.get('side'),('long','short')),fmt(p.get('entry')),fmt(p.get('initial_qty')),fmt(p.get('sl')),fmt(ex.get('price')),fmt(p.get('planned_risk_usdt')),fmt(p.get('fill_risk_usdt')),fmt(matched.get('net')),
+    LOG.info('[EMA EMERGENCY AUDIT] historical owned %s %s | entry=%s qty=%s SL=%s exit=%s risk_planned=%s risk_fill=%s net=%s | reason=%s | classification=%s | GET-only lock retained',
+             p['market'],enum(p.get('side'),('long','short')),fmt(p.get('entry')),fmt(p.get('initial_qty')),fmt(p.get('sl')),fmt(ex.get('price')),fmt(p.get('planned_risk_usdt')),fmt(p.get('fill_risk_usdt')),fmt(matched.get('net')),
              enum(p.get('emergency_reason'),('RISK_CAP_AFTER_FILL','SL_OR_FILL_INVALID','SL_NOT_VERIFIED','INVALID_FILL_GEOMETRY')),classify(p))
     try:
         async with asyncio.timeout(6):
             order=body(await exchange.privateMixGetV2MixOrderDetail(dict(symbol=p['market'],productType='USDT-FUTURES',orderId=str(p['entry_order']))))
         if str(order.get('orderId'))==str(p['entry_order']) and str(order.get('symbol','')).upper()==p['market']:
-            LOG.info('[EMA EMERGENCY AUDIT] historical entry detail | exchange preset SL=%s | order price avg=%s | filled qty=%s | preset SL not proof of pending protection',
-                     fmt(order.get('presetStopLossPrice')),fmt(order.get('priceAvg')),fmt(order.get('baseVolume')))
+            LOG.info('[EMA EMERGENCY AUDIT] historical entry detail | exchange preset SL=%s | order price avg=%s | filled qty=%s fee=%s | preset SL not proof of pending protection',
+                     fmt(order.get('presetStopLossPrice')),fmt(order.get('priceAvg')),fmt(order.get('baseVolume')),fmt(order.get('fee')))
         else:LOG.warning('[EMA EMERGENCY AUDIT] entry order identity not verified')
     except Exception as exc:LOG.warning('[EMA EMERGENCY AUDIT] entry detail unavailable %s',type(exc).__name__)
     try:
@@ -84,6 +91,10 @@ async def audit_closed_emergency(state,exchange):
         rows=d.get('entrustedList');matches=matching_plans(rows,p)
         LOG.info('[EMA EMERGENCY AUDIT] historical stop plan GET | rows=%s exact-window matches=%d | historic only, not original pending snapshot',
                  len(rows) if isinstance(rows,list) else 'N/A',len(matches))
+        for row in (rows or [])[:5]:
+            if row.get('symbol','').upper()!=p['market']:continue
+            LOG.info('[SL AUDIT] historical %s fields=%s',p['market'],
+                     {k:str(row.get(k))[:24] for k in ('symbol','planType','planStatus','triggerType','triggerPrice','executePrice','orderType','marginCoin','posSide','holdSide','tradeSide','size','stopLossTriggerPrice')})
         if len(matches)==1:
             x=matches[0]
             LOG.info('[EMA EMERGENCY AUDIT] matching historical plan | type=%s status=%s trigger=%s size=%s execute=%s orderType=%s',
