@@ -293,6 +293,22 @@ class Runner:
             except asyncio.CancelledError:raise
             except Exception as exc:LOG.warning('[EMA LIVE | PREVIEW] %s unavailable %s | NO ORDER',s,type(exc).__name__)
 
+    async def five_preview(self,ts):
+        """Once at startup outside entry window, no orders or state changes."""
+        from types import SimpleNamespace
+        from copy import deepcopy
+        view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
+        for s in self.symbols:
+            if s==live_xau.SYMBOL:continue
+            try:
+                data=await pr.frames(self,s)
+                ticker=await self.t.ex.fetch_ticker(s)
+                pair=pr.evaluate(view,s,data,ticker,ts,deepcopy(self.data['states'].get(s,{})),True)
+                decision,votes,_=await five_vote.poll(self,s,data,pair,ts,pr.quote(ticker))
+                LOG.info('[FIVE PREVIEW] %s %s %s | NO ORDER',s,votes,decision)
+            except Exception as exc:
+                LOG.warning('[FIVE PREVIEW] %s unavailable %s',s,type(exc).__name__)
+
     async def scan(self, s, snap):
         if s==live_xau.SYMBOL:return await live_xau.scan(self,s,snap)
         if getattr(self,'pilot',False):
@@ -648,6 +664,9 @@ async def run(core):
                             LOG.info('[EMA PILOT] eligible before signal/session checks: %s',
                                      ','.join(s.split('/')[0] for s in runner.symbols if pilot_can_open(ledger.data,t.env,s)) or 'none')
                             runner.eligibility_logged=True
+                            now=int(time.time())
+                            if 120<now%900<800 and not snap['positions'] and not ledger.data['positions'] and ledger.data['pending'] is None:
+                                preview_task=asyncio.create_task(runner.five_preview(now//900*900))
                         runner.reconcile(snap)
                         runner.position_health_log(snap)
                         if pilot and not ledger.data['positions'] and not any(pilot_can_open(ledger.data,t.env,s) for s in runner.symbols):
