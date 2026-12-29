@@ -1,0 +1,36 @@
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+import pandas as pd
+import five_vote as f
+
+class FlexTest(unittest.TestCase):
+    def test_score_band(self):
+        ts=1798502400//14400*14400
+        def frame(n):
+            t=pd.date_range(end=pd.Timestamp(ts,unit='s',tz='UTC'),periods=301,freq=f'{n}min')
+            return pd.DataFrame(dict(open=100,high=101,low=99,close=100,volume=10),index=t)
+        frames=list(map(frame,[5,15,60,240]))
+        nv=NS(bias=1,candidate=1,ready=True)
+        hv=NS(bias=1,candidate=0,ready=True)
+        pair=NS(native_signal=NS(stop_loss=99),native_status=dict(event='x',score=76),hunter_signal=None,hunter_status={},votes=[nv,hv])
+        def run():return f.evaluate(pair,'BTCUSDT',frames,ts,99.99,100)[0].action
+        with patch.object(f.regime,'evaluate',return_value=({'bias':1,'reason':'WAIT'},None)),patch.object(f.fib,'evaluate',return_value=({'reason':'WAIT'},None)) as fib:
+            self.assertEqual(run(),'WAIT')
+            fib.return_value=({'regime':'LONG','reason':'WAIT'},None)
+            self.assertEqual(run(),'ENTER')
+            pair.native_signal.stop_loss=99.8
+            self.assertEqual(run(),'WAIT')
+            pair.native_signal.stop_loss=99
+            pair.native_status['score']=74
+            self.assertEqual(run(),'WAIT')
+            pair.native_status['score']=80
+            fib.return_value=({'reason':'WAIT'},None)
+            self.assertEqual(run(),'ENTER')
+
+    def test_fee_guard(self):
+        for d,side in [(1,'long'),(-1,'short')]:
+            for risk,expected in [(1,'PASS'),(.4,'COST_R')]:
+                rr,reason=f.execution_quality(dict(bid=99.99,ask=100),100,100-d*risk,side,.0006,.6,2)
+                self.assertEqual(reason,expected)
+                if rr is not None:self.assertGreaterEqual(rr,1)

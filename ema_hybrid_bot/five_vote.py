@@ -1,4 +1,5 @@
 """One directional ballot per engine. No exchange mutations."""
+from adaptive_v22 import execution_quality
 import asyncio
 import logging
 LOG=logging.getLogger("ema_bitget_live")
@@ -60,34 +61,37 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
         return [fib.Bar(int(t.timestamp()-step)*1000,*row) for t,*row in x.itertuples(name=None)]
     def sb(x):
         return [smc.Bar(int(t.timestamp()),*row) for t,*row in x.itertuples(name=None)]
-    fd,fc=fib.evaluate(fb(m,900),fb(h,3600),symbol=symbol)
+    fd,fc=fib.evaluate(fb(m,900),fb(h,3600),symbol=symbol,shared=True)
     rd,rc=regime.evaluate(m,h,symbol,m.index[-1])
     bars=list(map(sb,(m5,m,h,h4)))
     trace={}
     setups=smc.scan_sentinel(*bars,start=ts,asof=ts,trace=trace)
     votes={}
     plans={}
+    filters={}
     def add(name,bias,side=0,stop=None):
         votes[name]=bias
         if side in (-1,1) and stop and isfinite(stop) and stop>0:
             price=ask if side==1 else bid
             risk=side*(price-stop)
-            if risk>0 and (.0012*price+max(ask-bid,.0002*price))<=.20*risk:
+            rr,reason=execution_quality(dict(bid=bid,ask=ask),price,float(stop),'long' if side==1 else 'short',.0006,.60,2.)
+            filters[name]=(reason,round(rr,4) if rr is not None else None)
+            if risk>0 and reason=='PASS':
                 votes[name]=side
                 plans[name]=float(stop)
     nv,hv=pair.votes
     n,hunter=pair.native_signal,pair.hunter_signal
     ns=pair.native_status or {}
-    valid=n and ns.get('event') and ns.get('score',0)>=80
+    valid=n and ns.get('event') and ns.get('score',0)>=75
     add(NAMES[0],nv.bias if nv.ready else 0,nv.candidate if nv.ready and valid else 0,n.stop_loss if valid else None)
-    valid=hunter and hunter.levels and hunter.action=='ENTER' and hunter.diagnostics.get('quality_score',0)>=85
+    valid=hunter and hunter.levels and hunter.action=='ENTER' and hunter.diagnostics.get('quality_score',0)>=80
     stop=None
     if valid and hv.candidate:
         stop=(ask if hv.candidate==1 else bid)-hv.candidate*abs(hunter.levels.entry_reference-hunter.levels.stop)
     add(NAMES[1],hv.bias if hv.ready else 0,hv.candidate if hv.ready else 0,stop)
     rp,rwhy=regime.plan(symbol,rc,ask if rc['side']==1 else bid) if rc else (None,rd['reason'])
     add('REGIME',rd.get('bias',0),rc['side'] if rp else 0,rp and rp['sl'])
-    fp,fwhy=fib.entry_at_open(fc,ask if fc['sign']==1 else bid) if fc else (None,fd['reason'])
+    fp,fwhy=fib.entry_at_open(fc,ask if fc['sign']==1 else bid,shared=True) if fc else (None,fd['reason'])
     add('FIB',SIGN.get(fd.get('regime'),0),fc['sign'] if fp else 0,fp and fp['sl'])
     sp=None; swhy='NO_CONFIRMED_SETUP'
     if setups and setups[-1]['asof']==ts:
@@ -99,6 +103,13 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
     if not nv.ready or not hv.ready or fd['reason']=='VOLATILITY_OR_DATA' or ('bias' not in rd and rd['reason']!='WAIT_GAP'):
         veto='DATA_OR_SHOCK'
     votes={name:int(side) for name,side in votes.items()}
+    if not held:
+        scores={'EMA_V31B':ns.get('score') or 0,'TH_V22':(getattr(hunter,'diagnostics',None) or {}).get('quality_score') or 0}
+        for name,standard in [('EMA_V31B',80),('TH_V22',85)]:
+            if name in plans and scores[name]<standard and list(votes.values()).count(votes[name])<4:
+                del plans[name]
+                filters[name]=('NEED_4_OF_5',scores[name])
+    if filters:LOG.info('[V5.1 FILTER] %s %s',symbol,filters)
     decision=decide(votes,plans,held,veto)
     if LOG.isEnabledFor(logging.INFO):
         try:

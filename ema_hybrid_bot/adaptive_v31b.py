@@ -6,7 +6,7 @@ from adaptive_v3 import AdaptiveV3Router, volume_ok, volume_profile, ob_near, re
 
 VERSION = "V3.1B"
 THRESHOLDS = {"PULLBACK":55,"CROSS":60,"BREAKOUT":65}
-CHASE_LIMITS = {"PULLBACK":1.0,"CROSS":1.0,"BREAKOUT":1.2}
+CHASE_LIMITS = {"PULLBACK":1.3,"CROSS":1.2,"BREAKOUT":1.5}
 
 def quote_distance_limit(setup):
     return CHASE_LIMITS.get(setup,.8)
@@ -105,4 +105,5 @@ class AdaptiveV31BRouter(AdaptiveV3Router):
         sig=replace(sig,trigger="MA_CROSS|V3.1B|ENGINE_TP2",reason=reason,q_1h=float(score),adx_1h=a,chop_1h=ch)
         s.update(selected="MA_CROSS",arbitration="V31B_"+trigger,order_type="MARKET")
         return sig,s
+
 

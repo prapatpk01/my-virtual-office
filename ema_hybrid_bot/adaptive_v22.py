@@ -24,6 +24,13 @@ def execution_quality(ticker, entry, stop, side, fee_rate, trim=0.7, tp2_r=1.68)
         target = entry+sign*weighted_r*risk
         gain = weighted_r*risk-fee_rate*(entry+target)
         loss = risk+fee_rate*(entry+stop)
+        if tp2_r==2.0:
+            # Same spread reserve as live sizing, in addition to fees.
+            reserve=max(spread,.0002*entry)
+            if (2*fee_rate*max(entry,stop)+reserve)/risk>.20:
+                return None,'COST_R'
+            gain-=reserve
+            loss+=reserve
         net_rr = gain/loss
         return net_rr, "PASS" if net_rr >= 1.0 else "NET_RR_BLOCK"
     except (TypeError, ValueError, KeyError, ZeroDivisionError):

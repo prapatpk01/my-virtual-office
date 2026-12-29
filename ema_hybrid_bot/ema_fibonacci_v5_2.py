@@ -177,7 +177,7 @@ def confirmed_fib(d,wing=3):
         if short:out[i,2:]=short
     return pd.DataFrame(out,index=d.index,columns=['fib_ll','fib_lh','fib_sl','fib_sh'])
 
-def entry_at_open(c,price):
+def entry_at_open(c,price,*,shared=False):
     try:
         if c.get('module')!=cfg.FIB_MODULE or c['side'] not in ('long','short'):return None,'INVALID_MODULE'
         sg=int(c['sign']);a=float(c['atr']);ha=float(c['hatr']);e=float(price);signal=float(c['signal_close']);struct=float(c['structural_stop'])
@@ -185,14 +185,18 @@ def entry_at_open(c,price):
         if abs(e-signal)>.5*a:return None,'ENTRY_GAP'
         risk=max(1.5*a,.75*ha,sg*(e-struct))
         if sg*(e-struct)<=0 or not 0<risk<=v5.RISK_LIMIT*e:return None,'SL_DISTANCE'
-        sl=e-sg*risk;tp1=e+sg*1.5*risk;tp2=e+sg*2.5*risk
+        sl=e-sg*risk
+        if shared:
+            # Quote and actual rounded split are checked by the host.
+            return dict(c,entry=e,sl=sl,risk=risk),'PASS'
+        tp1=e+sg*1.5*risk;tp2=e+sg*2.5*risk
         rr=net_rr(e,sl,tp2,c['side'],tp1,trim=.5);cost=.0014*e/risk
         if rr<v5.MIN_NET_RR:return None,'NET_RR'
         if cost>cfg.FIB_COST_MAX:return None,'COST_R'
         return dict(c,entry=e,sl=sl,tp1=tp1,tp2=tp2,risk=risk,net_rr_reference=rr,cost_r=cost),'PASS'
     except (KeyError,TypeError,ValueError,OverflowError):return None,'INVALID_PLAN'
 
-def evaluate(m15,h1,*,symbol=None):
+def evaluate(m15,h1,*,symbol=None,shared=False):
     if len(m15)<202 or len(h1)<201:return dict(reason='WARMUP',regime='WAIT_DATA',bars15=len(m15),bars1h=len(h1)),None
     now=m15[-1].timestamp+TF
     if not 0<=now-(h1[-1].timestamp+v5.HOUR)<v5.HOUR:return dict(reason='STALE_H1',regime='WAIT_DATA'),None
@@ -206,10 +210,10 @@ def evaluate(m15,h1,*,symbol=None):
     H=hc[['atr','shock','e20','e50','e200','close']].reindex(d.index,method='ffill').add_prefix('h_')
     d=d.join(H).join(confirmed_fib(d));c=d.close;a=d.atr
     bias=np.select([(d.h_e20>d.h_e50)&(d.h_close>d.h_e20),(d.h_e20<d.h_e50)&(d.h_close<d.h_e20)],[1,-1],default=0)
-    touch=(d.low<=d.e200+.5*a)&(d.high>=d.e200-.5*a)
+    touch=(d.low<=d.e200+.75*a)&(d.high>=d.e200-.75*a)
     fib_l=(d.low<=d.fib_lh)&(d.high>=d.fib_ll)&touch
     fib_s=(d.high>=d.fib_sl)&(d.low<=d.fib_sh)&touch
-    recent_l=fib_l.tail(5).any();recent_s=fib_s.tail(5).any()
+    recent_l=fib_l.tail(8).any();recent_s=fib_s.tail(8).any()
     up=(c>d.open)&(c>c.shift())&(c>d.e10)&(c.shift()<=d.e10.shift())
     dn=(c<d.open)&(c<c.shift())&(c<d.e10)&(c.shift()>=d.e10.shift())
     r=d.iloc[-1];sg=int(bias[-1]);long=sg==1 and r.e50>=r.e200 and recent_l and bool(up.iloc[-1]) and r.close>r.e200
@@ -228,7 +232,7 @@ def evaluate(m15,h1,*,symbol=None):
     side='long' if long else 'short';sg=1 if long else -1
     struct=float(d.low.tail(3).min() if long else d.high.tail(3).max())-sg*.15*float(r.atr)
     candidate=dict(module=cfg.FIB_MODULE,side=side,sign=sg,atr=float(r.atr),hatr=float(r.h_atr),structural_stop=struct,signal_close=float(r.close),level=float(r.close),ts=now)
-    p,why=entry_at_open(candidate,r.close)
+    p,why=entry_at_open(candidate,r.close,shared=shared)
     diag.update(side=side,reason='CANDIDATE' if p else why)
-    if p:diag.update(entry=p['entry'],sl=p['sl'],tp1=p['tp1'],net_rr_reference=p['net_rr_reference'],cost_r=p['cost_r'])
+    if p and not shared:diag.update(entry=p['entry'],sl=p['sl'],tp1=p['tp1'],net_rr_reference=p['net_rr_reference'],cost_r=p['cost_r'])
     return diag,candidate if p else None

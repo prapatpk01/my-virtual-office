@@ -367,7 +367,7 @@ def price_plan(p,c,*,entry,cost_price,market_shock=False):
 
 
 # Frozen profiles used by Sentinel V5.3, copied from sentinel_v53_runtime.py.
-HSET = SetupConfig("BALANCED_RETEST","support",.382,.786,.50,False,9,16,3)
+HSET = SetupConfig("BALANCED_RETEST","support",.382,.786,.45,False,9,20,3)
 HRISK = RiskConfig("MACRO_BAL",3.,5.,.25,1.35,0,room_mode="macro")
 
 def scan_sentinel(m5, m15, h1, h4, *, start, asof, trace=None):

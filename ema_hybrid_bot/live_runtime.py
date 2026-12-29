@@ -352,11 +352,11 @@ class Runner:
         side='long' if d.side==1 else 'short'; entry=q[2] if side=='long' else q[1]
         if d.selected=='TH_V22':
             h=result.hunter_signal
-            if not h or not h.levels or h.action!='ENTER' or h.side.lower()!=side or not result.votes[1].ready or h.diagnostics.get('quality_score',0)<85:return
+            if not h or not h.levels or h.action!='ENTER' or h.side.lower()!=side or not result.votes[1].ready or h.diagnostics.get('quality_score',0)<80:return
             risk=abs(h.levels.entry_reference-h.levels.stop);sl,_,_=pr.plan(entry,risk,side);atr=None
         elif d.selected=='EMA_V31B':
             n=result.native_signal;ns=result.native_status or {}
-            if not n or not result.votes[0].ready or ns.get('score',0)<80 or not ns.get('event') or n.side.value.lower()!=side:return
+            if not n or not result.votes[0].ready or ns.get('score',0)<75 or not ns.get('event') or n.side.value.lower()!=side:return
             if pr.is_selective(self) and (result.votes[1].bias!=d.side or not result.votes[1].strong):return
             sl=float(n.stop_loss);atr=float(n.atr15)
             if not risk_ok(entry,sl,atr,side):return
@@ -397,7 +397,9 @@ class Runner:
             LOG.info('[LIVE ENTRY BLOCK] %s | RISK_OR_MARGIN_AFTER_REQUOTE',s);return
         # Recheck the existing execution-quality gate against the fresh quote.
         _,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty),TP2_R)
-        if quality!='PASS':return
+        if quality!='PASS':
+            LOG.info('[V5.1 REQUOTE] %s %s',s,quality)
+            return
         planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
         LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
         if gold:
@@ -634,7 +636,7 @@ async def run(core):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=V5.0 FIVE | native=%s | XAU=FIVE | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
+                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=V5.1 FIVE | native=%s | XAU=FIVE | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
                 if is_armed:
                     runner=candidate
                     runner.telegram=tg

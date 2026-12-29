@@ -10,7 +10,7 @@ class BalancedTP(unittest.TestCase):
             sl,t1,t2=plan(100,1,side,2.)
             self.assertEqual((sl,t1,t2),(100-d,100+d*1.22,100+d*2))
             rr,status=execution_quality(dict(bid=100,ask=100),100,sl,side,0,.6,2.)
-            self.assertAlmostEqual(rr,1.532)
+            self.assertAlmostEqual(rr,(1.532-.02)/1.02)
             for profile,r in [({},1.68),({'tp2_r':2},2)]:
                 p=dict(**profile,side=side,qty='1',initial_qty='1',entry='100',entry_quote='100',
                     sl=str(sl),entry_bid='99.99',entry_ask='100.01',

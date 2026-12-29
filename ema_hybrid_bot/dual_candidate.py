@@ -63,7 +63,7 @@ def evaluate_pair(strategy,symbol,native_h1,native_m15,hunter_bars,hunter_contex
         f,s=(_ema([x.close for x in h],n)[-1] for n in (21,55))
         hb=1 if f>s else -1 if f<s else 0
         bos,age=structure_series(b)[-1];_,adx=_atr_adx(b,Config())
-        hstrong=bool(hb and bos==hb and age is not None and age<=12 and adx[-1] is not None and adx[-1]>=18)
+        hstrong=bool(hb and bos==hb and age is not None and age<=12 and adx[-1] is not None and adx[-1]>=(20 if short=='CL' else 16))
         # At intermediate M15 closes on CL, only current context votes; never re-enter an old M30 setup.
         if as_of%step==0:
             state=hunter_state or {}

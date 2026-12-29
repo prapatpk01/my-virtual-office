@@ -61,7 +61,7 @@ def context(h1,sym,variant='flex'):
         if all(np.isfinite(x) for x in [a,adx,e50,e200,row.slope]) and a>0:
             # A directional structure is established by the latest confirmed BOS,
             # then H1 EMA direction and slope must agree. No future pivots.
-            if adx>22 and abs(e50-e200)>=.5*a and imp and i-imp[0]<=24:
+            if imp and abs(e50-e200)>=.5*a and (adx>22 and i-imp[0]<=24 or 20<=adx<=22 and i-imp[0]<=6):
                 k,sg,L,H,broken,anchor=imp
                 if (sg*(e50-e200)>0 and sg*row.slope>0 and sg*(c[i]-e200)>0 and H>L and c[i]>L and c[i]<H+3*a):
                     mode='TREND';side=sg;zoneid=k
