@@ -21,6 +21,10 @@ def stop_for(rows, position, *, allow_old_size=None, target=None):
     if len(matches)!=1:
         raise ValueError('unique exchange stop not verified')
     row=matches[0]
+    if row.get('tradeSide') in ('open','open_long','open_short'):
+        raise ValueError('not a closing stop')
+    if row.get('orderType') not in (None,'','market'):
+        raise ValueError('not a market order')
     if not row.get('orderId') or row.get('planStatus')!='not_trigger':
         raise ValueError('stop is not verified pending')
     if str(row.get('marginCoin','')).upper()!='USDT':
@@ -37,6 +41,8 @@ def stop_for(rows, position, *, allow_old_size=None, target=None):
         raise ValueError('stop is not a market stop')
     if positive(row['triggerPrice'])!=positive(position['sl'] if target is None else target):
         raise ValueError('exchange stop price mismatch')
+    if row.get('stopLossTriggerPrice') not in (None,'') and Decimal(str(row['stopLossTriggerPrice'])) not in (Decimal(0),positive(row['triggerPrice'])):
+        raise ValueError('conflicting stop triggers')
     if row['planType']=='loss_plan':
         valid={positive(position['qty'])}
         if allow_old_size is not None:

@@ -472,8 +472,17 @@ class Runner:
             stop_ok=False
             for attempt in range(3):
                 try:
-                    self.stop(after,p);stop_ok=True;break
-                except (ValueError,KeyError,TypeError):
+                    self.stop(after,p)
+                    LOG.info('[SL CHECK] %s verified pending | trigger=%s qty=%s attempt=%d',market,sl,filled,attempt+1)
+                    stop_ok=True
+                    break
+                except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
+                    rows=[x for x in after.get('protection',[]) if x.get('symbol')==market]
+                    keys=('planType','planStatus','posSide','holdSide','tradeSide','size','marginCoin',
+                          'orderType','executePrice','triggerType','triggerPrice','stopLossTriggerPrice')
+                    LOG.warning('[SL CHECK] %s attempt=%d/3 expected=%s %s qty=%s reason=%s pending=%d fields=%s',
+                                market,attempt+1,side,sl,filled,str(exc)[:100],len(rows),
+                                [{k:str(x.get(k))[:24] for k in keys} for x in rows[:3]])
                     if attempt<2:
                         await asyncio.sleep(1)
                         after=await self.t.snapshot()

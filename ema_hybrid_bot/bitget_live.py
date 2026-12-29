@@ -194,6 +194,23 @@ class Transport:
             result[name] = rows
         result['balance'] = _account_fields(result['accounts'])
         result['positions'] = [p for p in result['positions'] if _numeric(p['total']) != 0]
+        # Only live pending orders can prove protection. Never import historical plans.
+        rows=result['protection']
+        for row in rows:
+            row['symbol']=str(row.get('symbol') or '').upper()
+        for market in {p.get('symbol') for p in result['positions']}:
+            if market not in PILOT_MARKETS or any(x['symbol']==market for x in rows):continue
+            try:
+                async with asyncio.timeout(1.5):
+                    reply=await self.ex.privateMixGetV2MixOrderOrdersPlanPending(
+                        dict(productType=PRODUCT,planType='profit_loss',symbol=market,limit='100'))
+                    scoped=_rows(reply,'entrustedList')
+                    if len(scoped)>=100 or any(str(x.get('symbol')).upper()!=market for x in scoped):
+                        raise ValueError('invalid scoped response')
+                    rows.extend(dict(x,symbol=market) for x in scoped)
+                    LOG.info('[SL CHECK] %s aggregate empty | scoped pending=%d',market,len(scoped))
+            except Exception as exc:
+                LOG.warning('[SL CHECK] %s scoped GET unavailable %s',market,type(exc).__name__)
         return result
 
     async def account(self, market_id):
