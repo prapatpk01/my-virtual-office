@@ -57,8 +57,11 @@ def _build_config() -> dict:
     config["candle_tf"] = "15m"
     config["interval"] = _env_int("SENTINEL_SCAN_SECONDS", 60)
     os.environ["CANDLE_TF"] = "15m"
-    if config.get("exchange") != "bitget" or not config.get("futures") or not config.get("hedge_mode"):
-        raise RuntimeError("Sentinel Structure requires Bitget USDT-M Futures in hedge mode; no exchange fallback")
+    if config.get("exchange") not in ("okx", "bitget") or not config.get("futures") or not config.get("hedge_mode"):
+        raise RuntimeError("Sentinel requires an explicit OKX or Bitget USDT-M Futures exchange in hedge mode")
+    if config["exchange"] == "okx":
+        logger.info("Sentinel V5.3 OKX READ-ONLY PREFLIGHT | four strategy engines unchanged | order routing disabled")
+        return config
     if not config.get("paper"):
         if os.getenv("PAPER_TRADING","").strip().lower() != "false":
             raise RuntimeError("Explicit PAPER_TRADING=false required")

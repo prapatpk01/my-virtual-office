@@ -76,6 +76,10 @@ def build_config() -> dict:
         api_key = os.environ.get("BITGET_API_KEY", "")
         api_secret = os.environ.get("BITGET_API_SECRET", "")
         api_passphrase = os.environ.get("BITGET_API_PASSPHRASE", "")
+    elif exchange == "okx":
+        api_key = os.environ.get("OKX_API_KEY", "")
+        api_secret = os.environ.get("OKX_API_SECRET", "")
+        api_passphrase = os.environ.get("OKX_API_PASSPHRASE", "")
     else:
         api_key = os.environ.get("EXCHANGE_API_KEY", "")
         api_secret = os.environ.get("EXCHANGE_API_SECRET", "")
@@ -838,6 +842,11 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
 
 async def main():
     config = build_config()
+    if config.get("sentinel_display_version") and config.get("exchange") == "okx":
+        # OKX lifecycle is not interchangeable with Bitget Classic. Until the
+        # OKX order/SL/TP and reconciliation path is validated, only read.
+        from trading.sentinel_okx_preflight import run
+        return await run(config)
     if config.get("sentinel_display_version") and not config["paper"]:
         from trading.sentinel_live import run
         return await run(config, _make_strategies(config["symbols"], config),
