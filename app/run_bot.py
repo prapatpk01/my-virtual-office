@@ -843,10 +843,11 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
 async def main():
     config = build_config()
     if config.get("sentinel_display_version") and config.get("exchange") == "okx":
-        # OKX lifecycle is not interchangeable with Bitget Classic. Until the
-        # OKX order/SL/TP and reconciliation path is validated, only read.
-        from trading.sentinel_okx_preflight import run
-        return await run(config)
+        # OKX uses a separate execution adapter and journal, with an
+        # explicit independent live gate; disarmed runs remain read-only.
+        from trading.sentinel_okx_live import run
+        return await run(config, _make_strategies(config["symbols"], config),
+                         _make_telegram(config), _fx_entry_session_status)
     if config.get("sentinel_display_version") and not config["paper"]:
         from trading.sentinel_live import run
         return await run(config, _make_strategies(config["symbols"], config),
