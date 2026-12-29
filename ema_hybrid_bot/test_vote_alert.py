@@ -33,5 +33,10 @@ class Alerts(unittest.TestCase):
             self.assertEqual('ยังไม่ได้เปิด' in msg,not i)
             self.assertTrue(render(*a).startswith(b'\x89PNG'))
         self.assertNotIn('vote_text',pos)
+        env['vote_chart'](*args,dict(pos,emergency_exit=True,emergency_reason='SL_NOT_VERIFIED'))
+        a=bot.telegram.notify_chart.call_args.args
+        self.assertIn('SL_NOT_VERIFIED',caption(*a[1:]))
+        self.assertNotIn('✓',caption(*a[1:]))
+        self.assertTrue(render(*a).startswith(b'\x89PNG'))
         self.assertIn('def fill_chart(',src)
-        self.assertLess(src.index('self.t.commit();LOG.info(\'[LIVE FILLED]'),src.index('result,d,asof,p)'))
+        self.assertLess(src.index('self.t.commit();LOG.info(\'[LIVE FILLED]'),src.rindex('result,d,asof,p)'))

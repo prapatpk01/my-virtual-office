@@ -34,11 +34,15 @@ def caption(symbol,p,event,tf,entry,source,fmt):
         head=['🗳 EMA HYBRID · CANDIDATE VOTE',f"{symbol} · {p['vote_time']}",
               'ยังไม่ได้เปิด Position',p['vote_label'],p['vote_result'],
               f"ราคาปิด {fmt(p['reference'])}"]
+    elif p.get('emergency_exit'):
+        head=[f"⚠️ ENTRY FILL · {symbol} · {p['side'].upper()}",
+              f"{p['emergency_reason']} · กำลังปิดฉุกเฉิน",
+              f"Fill {fmt(entry)} · {source} · Qty {p['qty']}",f"SL ตามแผน {fmt(p['sl'])}"]
     else:
         head=[f"✅ EMA HYBRID · ENTRY FILL · {p['side'].upper()}",f"{symbol} · รอบโหวต {p['vote_time']}",
               f"{LABELS.get(p['engine'],p['engine'])} · Qty {p['qty']}",
               f"Fill {fmt(entry)} · {source}",f"SL {fmt(p['sl'])} ✓ · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}",
               f"ความเสี่ยงประมาณ {fmt(p.get('fill_risk_usdt'))} USDT"]
-    if event=='ENTRY FILL' and p.get('tp1_share')=='0.60':
+    if event=='ENTRY FILL' and not p.get('emergency_exit') and p.get('tp1_share')=='0.60':
         head.append('เป้า TP1 1.22R × 60% · TP2 2R × 40% · BE +0.15R')
     return '\n'.join(head+[p['vote_text'],'★ Candidate · '+tf+' · EMA10/50/200 · RSI14 · Volume'])

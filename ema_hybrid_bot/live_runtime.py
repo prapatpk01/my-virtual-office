@@ -497,6 +497,7 @@ class Runner:
                 self.t.commit()
                 LOG.error('[LIVE PILOT] %s | fill_risk=%s | attempting owned-leg emergency exit',reason,fill_risk)
                 self.alert(f'⚠️ EMA HYBRID — {s} {reason}; attempting emergency exit')
+                self.vote_chart(s,data,ballots,plans,result,d,asof,p)
                 await self.emergency_close(s,p)
                 return
         else:
@@ -720,7 +721,10 @@ async def run(core):
                         last_audit=time.monotonic()
                     if runner:
                         if pilot and ledger.data.get('pilot_halted') and not ledger.data['positions']:
-                            from bitget_live import review_xau_exit
+                            from bitget_live import review_xau_exit, review_sol_exit
+                            if await review_sol_exit(t,snap,readiness):
+                                await asyncio.sleep(20)
+                                continue
                             if await review_xau_exit(t,snap,readiness):
                                 tg.notify('EMA Hybrid — XAU exit verified. Fresh setups only.')
                                 await asyncio.sleep(20)

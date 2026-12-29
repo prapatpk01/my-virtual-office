@@ -36,3 +36,33 @@ class Protection(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stop_for(snap['protection'],self.p)['size'],'5.5')
             else:
                 with self.assertRaises(ValueError):stop_for(snap['protection'],self.p)
+
+    async def test_sol_review_once(self):
+        from unittest.mock import Mock
+        row=dict(self.p,initial_qty='5.5',engine='FIB',opened_at=1798560920,closed_at=1798560936,
+                 emergency_exit=True,emergency_reason='SL_NOT_VERIFIED',reason='UNVERIFIED_SL_EMERGENCY_EXIT',
+                 entry_order='a',exit_orders=[dict(id='b')])
+        state=dict(pilot_halted=True,pending=None,positions={},states={},pilot_attempted_markets=['SOLUSDT','XAUUSDT'],
+            reviewed_xau_exit=dict(entry='x',exit='y'),closed=[dict(row,market='XAUUSDT',entry_order='x',exit_orders=[dict(id='y')]),row])
+        env=dict(PAPER_TRADING='false',BITGET_LIVE_ARMED='true',BITGET_DEMO='false',EXCHANGE_ID='bitget',
+                 EMA_LIVE_PILOT='true',EMA_LIVE_PILOT_SCOPE='ALL_ELIGIBLE')
+        snap=dict(positions=[],orders=[],trigger=[],trailing=[],protection=[])
+        def detail(args):
+            a=args['orderId']=='a'
+            return dict(code='00000',data=dict(args,state='filled',tradeSide='open' if a else 'close',posSide='short',
+                marginCoin='USDT',baseVolume='5.5',priceAvg='59.351' if a else '59.331',presetStopLossPrice='59.785'))
+        plan=dict(self.row,cTime='1798560923000')
+        ex=NS(privateMixGetV2MixOrderDetail=AsyncMock(side_effect=detail),
+              privateMixGetV2MixOrderOrdersPlanHistory=AsyncMock(return_value=dict(code='00000',data=dict(entrustedList=[plan]))))
+        t=NS(ledger=NS(data=state,save=Mock()),env=env,ex=ex,snapshot=AsyncMock(return_value=snap))
+        ready=dict(flat=True,readiness_ok=True)
+        self.assertFalse(await b.review_sol_exit(t,snap,ready))
+        plan['planStatus']='cancelled'
+        self.assertFalse(await b.review_sol_exit(t,dict(snap,orders=[1]),ready))
+        self.assertTrue(await b.review_sol_exit(t,snap,ready))
+        self.assertTrue(b.pilot_can_open(state,env,b.PILOT_MARKETS['SOLUSDT']))
+        state['sol_reentry_used']=True
+        self.assertFalse(b.pilot_can_open(state,env,b.PILOT_MARKETS['SOLUSDT']))
+        state['pilot_halted']=True
+        self.assertFalse(await b.review_sol_exit(t,snap,ready))
+        t.ledger.save.assert_called_once()
