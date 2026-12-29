@@ -33,7 +33,7 @@ class BalancedTP(unittest.TestCase):
         exec(compile(ast.Module([method],type_ignores=[]),'manage','exec'),env)
         for side,d in [('long',1),('short',-1)]:
             for profile,trim in [({'tp1_share':'0.60'},Decimal('.6')),({},Decimal('.7'))]:
-                p=dict(**profile,market='XAUUSDT',side=side,qty='1',trimmed=False,exit_orders=[],
+                p=dict(**profile,strategy_version='FIVE_V1',market='XAUUSDT',side=side,qty='1',trimmed=False,exit_orders=[],
                        tp1=100+d*1.22,tp2=100+d*(2 if profile else 1.68))
                 t=Mock(snapshot=AsyncMock())
                 t.ex.fetch_ticker=AsyncMock(side_effect=[(x,x,x) for x in (p['tp1'],p['tp2'])])

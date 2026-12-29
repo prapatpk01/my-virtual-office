@@ -69,7 +69,7 @@ class Consensus(unittest.TestCase):
         quote=(100.,99.99,100.01)
         pr=NS(quote=lambda t:quote,frames=AsyncMock(),evaluate=Mock())
         poll=AsyncMock()
-        env=dict(pr=pr,five_vote=NS(poll=poll),time=NS(time=lambda:9001),
+        env=dict(pr=pr,five_vote=NS(poll=poll,decide=fv.decide),time=NS(time=lambda:9001),
                  live_xau=NS(ENGINE='XAU',xp=NS(RR=1.35)),apply_late_history=lambda *_:False,
                  LOG=logging.getLogger(),positive=Decimal,Decimal=Decimal,new_client_oid=lambda:'mock')
         exec(compile(ast.Module([method],type_ignores=[]),'manager','exec'),env)
@@ -87,10 +87,10 @@ class Consensus(unittest.TestCase):
                     t.confirmed_fill_metadata.return_value={}
                     bot=Mock(t=t,data=dict(positions={'BTC':p},states={},closed=[]))
                     bot.positions.return_value={}
-                    poll.return_value=(fv.Decision(action,'TEST'),{}, {})
+                    poll.return_value=(fv.Decision(action,'TEST'),dict(zip(fv.NAMES,([-1 if side=='long' else 1]*3+[0,0]))), {})
                     asyncio.run(env['manage'](bot,'BTC',p,{}))
                     if action=='EXIT':
-                        t.order.assert_awaited_once_with('BTCUSDT',side,'close',qty,'mock')
+                        t.order.assert_awaited_once_with('BTCUSDT',side,'close',qty,'mock',reason='HEALTH_EXIT')
                         self.assertEqual(bot.data['closed'][0]['reason'],'HEALTH_EXIT')
                     else:
                         asyncio.run(env['manage'](bot,'BTC',p,{}))

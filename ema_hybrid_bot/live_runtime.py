@@ -217,15 +217,21 @@ class Runner:
         except Exception as exc:
             LOG.warning('[EMA LIVE TG] vote chart skipped %s',type(exc).__name__)
 
-    def exit_chart(self,s,p,fill):
+    def check_protection(self,s,p,snap):
         try:
-            cached=getattr(self,'_chart_frames',{}).pop(s,None)
-            from live_trade_chart import caption
-            tf=cached[1] if cached else 'N/A'
-            self.alert(caption(s,p,'EMERGENCY EXIT',tf,fill))
-            tg=getattr(self,'telegram',None)
-            if cached and tg:tg.notify_chart(cached[0],s,p,'EMERGENCY EXIT',tf,fill)
-        except Exception as exc:LOG.warning('[EMA LIVE TG] Exit chart skipped %s',type(exc).__name__)
+            self.stop(snap,p,allow_old_size=p.get('pretrim_qty') if p.get('needs_lock') else None)
+        except (ValueError,KeyError,TypeError,ArithmeticError):
+            if p.get('strategy_version')!='FIVE_V1':raise
+            if not p.get('sl_unverified'):
+                p['sl_unverified']=True
+                self.data['pilot_halted']=True
+                self.t.ledger.save()
+                self.alert(f"⚠️ {s} ตรวจสอบ SL บน Bitget ทันที · ยืนยันไม่ได้ · เฝ้าราคา {p['sl']} สำรอง · งดไม้ใหม่")
+            return False
+        if p.pop('sl_unverified',False):
+            self.t.ledger.save()
+            self.alert(f"{s} SL verified again · new entries still paused for review")
+        return True
 
     def check_leg(self, row, p):
         if (positive(row['total'])!=positive(p['qty']) or row.get('marginMode')!='crossed'
@@ -246,14 +252,7 @@ class Runner:
                 self.alert(f'🔴 EMA HYBRID — exchange position flat\n{s} {p["side"].upper()}\nExit reason and net PnL pending exchange history')
                 continue
             self.check_leg(row,p)
-            if p.get('emergency_exit') and getattr(self,'pilot',False):
-                # Exact owned leg already checked above. A failed initial stop
-                # verification can never be treated as protected.
-                continue
-            if p.get('needs_lock'):
-                self.stop(snap,p,allow_old_size=p.get('pretrim_qty'))
-            else:
-                self.stop(snap,p)
+            self.check_protection(s,p,snap)
         if actual or snap['orders'] or snap['trigger'] or snap['trailing']:
             raise ValueError('foreign exposure/orders; manual review required')
         expected={(p['market'],p['side']) for p in self.data['positions'].values()}
@@ -456,7 +455,7 @@ class Runner:
         except ValueError:geometry_ok=False;tp1=tp2=0
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
-        p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=int(time.time()),fixed_targets=True,exit_orders=[])
         try:
             self._chart_frames=getattr(self,'_chart_frames',{})
             self._chart_frames[s]=(data[0].tail(250).copy(),'15m')
@@ -491,15 +490,11 @@ class Runner:
                         self.check_leg(row,p)
             if not stop_ok or cap_breach or not geometry_ok:
                 reason='RISK_CAP_AFTER_FILL' if cap_breach else ('INVALID_FILL_GEOMETRY' if not geometry_ok else 'SL_NOT_VERIFIED')
-                p['emergency_exit']=True;p['emergency_reason']=reason
+                p['entry_warning']=reason
+                p['sl_unverified']=not stop_ok
                 self.data['pilot_halted']=True
-                self.data['positions'][s]=p
-                self.t.commit()
-                LOG.error('[LIVE PILOT] %s | fill_risk=%s | attempting owned-leg emergency exit',reason,fill_risk)
-                self.alert(f'⚠️ EMA HYBRID — {s} {reason}; attempting emergency exit')
-                self.vote_chart(s,data,ballots,plans,result,d,asof,p)
-                await self.emergency_close(s,p)
-                return
+                LOG.warning('[ENTRY REVIEW] %s %s risk=%s SL_verified=%s | no forced close',s,reason,fill_risk,stop_ok)
+                self.alert(f"⚠️ {s} {reason} · ตรวจสอบ Bitget ทันที · SL {sl} verified={stop_ok} · งดไม้ใหม่")
         else:
             self.stop(after,p)
             if cap_breach:raise ValueError('fill risk above cap; native stop retained; manual review')
@@ -508,6 +503,7 @@ class Runner:
         elif d.selected=='EMA_V31B':st.setdefault('v31b',{})['consumed_event']=ns['event']
         self.t.commit();LOG.info('[LIVE FILLED] %s %s actual qty=%s entry=%s SL=%s',s,side,filled,fill,sl)
         self.vote_chart(s,data,ballots,plans,result,d,asof,p)
+        if p.get('sl_unverified'):await self.manage(s,p,after)
 
     async def finish_lock(self,s,p,snap):
         """Resume only a known TP1 fill. Never cancel an existing stop."""
@@ -546,61 +542,27 @@ class Runner:
         LOG.info('[LIVE TP1] %s BE lock exchange verified=%s',pending['symbol'],p['sl'])
         self.alert(f'🎯 EMA HYBRID — TP1 locked\n{pending["symbol"]} | Remaining {p["qty"]} | SL {p["sl"]} (verified)')
 
-    async def emergency_close(self,s,p):
-        # One close attempt only, and only after exact owned leg confirmation
-        # from a fresh signed snapshot. A timeout retains the close intent.
-        if not getattr(self,'pilot',False) or not p.get('emergency_exit'):
-            raise RuntimeError('emergency path restricted to pilot')
-        fresh=await self.t.snapshot()
-        legs=self.positions(fresh);row=legs.get((p['market'],p['side']))
-        if row is None:
-            self.reconcile(fresh)
-            return
-        self.check_leg(row,p)
-        # With two slots, another *verified owned* leg is permissible; foreign
-        # exposure or unexpected orders still halt the emergency mutation.
-        try:self.reconcile(fresh)
-        except (ValueError,KeyError,TypeError) as exc:
-            raise RuntimeError('foreign exposure or orders during emergency') from exc
-        if s not in self.data['positions']:return
-        actual,fill,oid=await self.t.order(p['market'],p['side'],'close',
-                    positive(p['qty']),new_client_oid())
-        if actual!=positive(p['qty']):raise ValueError('emergency close fill mismatch')
-        after=await self.t.snapshot()
-        if self.positions(after).get((p['market'],p['side'])) is not None:
-            raise ValueError('emergency close not flat')
-        p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
-                                     **self.t.confirmed_fill_metadata()))
-        self.data['closed'].append(dict(p,closed_at=int(time.time()),
-                                     reason=('RISK_CAP_EMERGENCY_EXIT' if p.get('emergency_reason')=='RISK_CAP_AFTER_FILL' else 'UNVERIFIED_SL_EMERGENCY_EXIT'),net_pnl=None))
-        del self.data['positions'][s]
-        self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
-        self.t.commit()
-        LOG.error('[LIVE PILOT] emergency exit confirmed; new entries locked')
-        self.alert(f'⚠️ EMA HYBRID — emergency exit confirmed\n{s} | New entries blocked')
-        self.exit_chart(s,p,fill)
-
     async def manage(self,s,p,snap):
-        if p.get('emergency_exit'):
-            return await self.emergency_close(s,p)
-        if apply_late_history(p,live_xau.xp.RR):
+        if p.get('strategy_version')!='FIVE_V1':return
+        if not p.get('fixed_targets') and apply_late_history(p,live_xau.xp.RR):
             if p.get('history_review_required'):
                 self.data['pilot_halted']=True
                 self.alert(f'⚠️ {s} Fill History mismatch. New entries paused. Check position and SL.')
             else:
                 self.alert(f"Bitget Fill History verified {s} | Entry {p['entry']} | SL unchanged {p['sl']} | TP2 {p['tp2']}")
             self.t.ledger.save()
-        if p.get('engine')==live_xau.ENGINE:return await live_xau.manage(self,s,p,snap)
-        if p.get('needs_lock'):
+        if p.get('needs_lock') and not p.get('sl_unverified'):
             return await self.finish_lock(s,p,snap)
         ticker=await self.t.ex.fetch_ticker(s);q=pr.quote(ticker)
-        if not q:return
-        d=1 if p['side']=='long' else -1;px=q[1] if d==1 else q[2]
-        qty=positive(p['qty']); hit2=d*(px-p['tp2'])>=0
-        hit1=not p['trimmed'] and d*(px-p['tp1'])>=0
-        reason='TP2'
-        if not hit1 and not hit2:
-            if p.get('strategy_version')!='FIVE_V1':return
+        d=1 if p['side']=='long' else -1
+        qty=positive(p['qty'])
+        stop_hit=p.get('sl_unverified') and d*(positive(str(q[0] if q else ticker['last']))-positive(p['sl']))<=0
+        if not q and not stop_hit:return
+        px=None if stop_hit else (q[1] if d==1 else q[2])
+        hit2=not stop_hit and p['tp2']>0 and d*(px-p['tp2'])>=0
+        hit1=not stop_hit and not hit2 and not p['trimmed'] and p['tp1']>0 and d*(px-p['tp1'])>=0
+        reason='SL' if stop_hit else ('TP1' if hit1 else 'TP2')
+        if not stop_hit and not hit1 and not hit2:
             now=int(time.time())
             ts=now//900*900
             if now-ts>120 or ts<=max(p['opened_at'],p.get('health_ts',0)):return
@@ -616,7 +578,7 @@ class Runner:
             p['health_action']=decision.action
             self.t.ledger.save()
             self.log_vote('HEALTH VOTE',s,ts,q,decision,votes,plans)
-            if decision.action!='EXIT' or time.time()-ts>120:return
+            if decision.action!='EXIT' or five_vote.decide(votes,{},held=d).action!='EXIT' or time.time()-ts>120:return
             reason='HEALTH_EXIT'
         trim=self.amount(s,qty*Decimal(p.get('tp1_share','0.70'))) if hit1 else qty
         if hit1 and (trim>=qty or self.amount(s,qty-trim)!=qty-trim):
@@ -624,7 +586,9 @@ class Runner:
         # GET immediately before close; do not send on stale snapshot.
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if self.data['positions'].get(s) is not p or positive(p['qty'])!=qty:return
-        actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,new_client_oid())
+        if reason=='SL' and not p.get('sl_unverified'):return
+        if reason=='HEALTH_EXIT' and time.time()-ts>120:return
+        actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,new_client_oid(),reason=reason)
         if actual!=trim:raise ValueError('close fill mismatch')
         p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
                                      **self.t.confirmed_fill_metadata()))
@@ -640,8 +604,8 @@ class Runner:
         self.check_leg(row,p)
         # Some Bitget plans preserve the pre-trim size until modified. Require
         # the exact original protective trigger; only resize/tighten that plan.
-        self.stop(after,p,allow_old_size=qty)
         self.t.commit()
+        if not self.check_protection(s,p,after):return
         await self.finish_lock(s,p,after)
 
 
@@ -696,6 +660,7 @@ async def run(core):
                 if is_armed:
                     tg.mode='LIVE STARTUP BLOCKED'
                     tg.error(runtime_config)
+        LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / closed M15 opposite vote >=3 of 5 only')
         last_audit = 0.0
         readiness = {}
         emergency_audited = False
@@ -775,7 +740,7 @@ async def run(core):
             except Exception as exc:
                 LOG.warning('[EMA BITGET] HALT cycle | %s | pending_intent=%s; no blind retry',type(exc).__name__,bool(ledger.data['pending']))
                 tg.error(type(exc).__name__)
-            await asyncio.sleep(20 if is_armed else 60)
+            await asyncio.sleep(2 if any(p.get('sl_unverified') for p in ledger.data['positions'].values()) else (20 if is_armed else 60))
     except asyncio.CancelledError:raise
     except Exception as exc:
         code=str(exc) if isinstance(exc,StartupBlock) else type(exc).__name__

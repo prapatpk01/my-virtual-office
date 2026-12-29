@@ -34,6 +34,12 @@ def caption(symbol,p,event,tf,entry,source,fmt):
         head=['🗳 EMA HYBRID · CANDIDATE VOTE',f"{symbol} · {p['vote_time']}",
               'ยังไม่ได้เปิด Position',p['vote_label'],p['vote_result'],
               f"ราคาปิด {fmt(p['reference'])}"]
+    elif p.get('entry_warning'):
+        status='ยืนยัน SL ไม่ได้ · ตรวจ Bitget ทันที' if p.get('sl_unverified') else 'SL verified'
+        head=[f"⚠️ ENTRY FILL · {symbol} · {p['side'].upper()}",
+              f"{p['entry_warning']} · งดไม้ใหม่ · {status}",
+              f"Fill {fmt(entry)} · {source} · Qty {p['qty']}",
+              f"SL {fmt(p['sl'])} · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}"]
     elif p.get('emergency_exit'):
         head=[f"⚠️ ENTRY FILL · {symbol} · {p['side'].upper()}",
               f"{p['emergency_reason']} · กำลังปิดฉุกเฉิน",

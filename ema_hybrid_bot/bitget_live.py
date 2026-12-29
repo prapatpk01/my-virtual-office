@@ -308,6 +308,8 @@ class Transport:
             if market not in pilot_used(state) or not p or p.get('market')!=market:
                 raise RuntimeError('pilot requires owned position')
             if kind=='close':
+                if intent.get('reason') not in ('SL','TP1','TP2','HEALTH_EXIT'):
+                    raise RuntimeError('unauthorized close reason')
                 if (method!='privateMixPostV2MixOrderPlaceOrder' or args.get('tradeSide')!='close'
                     or args.get('side')!=('buy' if p['side']=='long' else 'sell')
                     or positive(args['size'])>positive(p['qty'])):
@@ -316,9 +318,9 @@ class Transport:
                 raise RuntimeError('pilot lock method not allowed')
         else:raise RuntimeError('pilot mutation not allowed')
 
-    async def order(self, market_id, side, trade_side, size, oid, stop=None):
+    async def order(self, market_id, side, trade_side, size, oid, stop=None, *, reason=None):
         a = self.args(market_id, side, trade_side, size, oid, stop)
-        await self.mutate('privateMixPostV2MixOrderPlaceOrder', a, dict(kind=trade_side, oid=oid))
+        await self.mutate('privateMixPostV2MixOrderPlaceOrder', a, dict(kind=trade_side, oid=oid, reason=reason))
         # Do not substitute the requested size/quote for actual fills.
         for _ in range(6):
             await asyncio.sleep(1)
