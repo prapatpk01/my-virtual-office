@@ -48,10 +48,21 @@ def identity(row,h):
     recorded.discard(None)
     if any(num(h.get(k))!=q for k in ('openTotalPos','closeTotalPos')) or num(h.get('openAvgPrice')) not in recorded:return False
     o=stamp(row.get('opened_at'))*1000;c=stamp(row.get('closed_at'))*1000
-    ho=stamp(h.get('ctime'));hc=stamp(h.get('utime',h.get('uTime')))
+    ho=stamp(h.get('ctime') or h.get('cTime'));hc=stamp(h.get('utime',h.get('uTime')))
     if not o or not c or not ho or not hc:return False
     if row.get('exchange_open_ms') is not None:
-        if stamp(row['exchange_open_ms'])!=ho:return False
+        if stamp(row['exchange_open_ms'])!=ho:
+            # Live position and historical position timestamps can differ.
+            # Require exact signed economics on BOTH orders and a tight fill window.
+            meta=row.get('entry_fill_metadata') or {}
+            exits=row.get('exit_orders') or []
+            if len(exits)!=1 or not exits[0].get('id') or meta.get('entry_source')!='BITGET_FILL_HISTORY':return False
+            x=exits[0]
+            if (abs(ho-stamp(meta.get('first_fill_ms')))>5000 or abs(hc-c)>15000
+                    or abs(ho-stamp(row['exchange_open_ms']))>5000 or not o-5000<=ho<=o+120000
+                    or num(x.get('qty'))!=q or num(meta.get('fill_qty'))!=q):return False
+            for value,key in [(x.get('price'),'closeAvgPrice'),(meta.get('fee'),'openFee'),(x.get('fee'),'closeFee')]:
+                if num(value) is None or num(value)!=num(h.get(key)):return False
     elif not o-5000<=ho<=o+120000:return False
     return c-120000<=hc<=c+120000 and ho<=hc
 
@@ -126,10 +137,18 @@ class LiveStats:
             used={m.get('position_id') for m in matches.values()}
             for row in missing:
                 candidates=[h for h in part['rows'] if identity(row,h)]
-                if len(candidates)!=1:continue
+                if len(candidates)!=1:
+                    for h in part['rows']:
+                        if row.get('market')==h.get('symbol') and abs(stamp(h.get('utime') or h.get('uTime'))-stamp(row.get('closed_at'))*1000)<120000:
+                            LOG.info('[STATS CHECK] %s history=%s open_delta_ms=%s',row['market'],
+                                {k:h.get(k) for k in ('holdSide','openAvgPrice','closeAvgPrice','openTotalPos','closeTotalPos','openFee','closeFee','netProfit','totalFunding','ctime','cTime','utime','uTime')},
+                                stamp(h.get('ctime') or h.get('cTime'))-stamp(row.get('exchange_open_ms')))
+                    continue
                 h=candidates[0];m=normalized(h)
+                if not m:LOG.info('[STATS CHECK] %s incomplete economics %s',row['market'],{k:h.get(k) for k in ('pnl','netProfit','totalFunding','openFee','closeFee','closeAvgPrice')})
                 if m and m['position_id'] not in used and sum(identity(r,h) for r in rows)==1:
                     found[own_key(row)]=m;used.add(m['position_id'])
+                    LOG.info('[STATS CHECK] %s matched gross=%s fees=%s funding=%s net=%s',row['market'],m['gross'],m['fees'],m['funding'],m['net'])
             if found:matches.update(found);self.persist()
             LOG.info('[EMA LIVE STATS] history GET OK | reconciled=%d pending=%d',len(matches),len(missing)-len(found))
         except asyncio.CancelledError:raise
@@ -202,6 +221,7 @@ def render(snap,state,report,mode,age,detail=False):
             '📈 OVERALL — SINCE START',SEP,
             f"Trades: {m['n']} ({m['w']}W / {m['l']}L / {m['be']}BE"+(f" / {m['pending']} pending" if m['pending'] else '')+')',
             f"Win rate: {m['wr']}",f"TP1: {tp1} | TP2: {tp2} | SL: {sl} | Locked: {locked}",
+            f"Emergency exits: {sum(str(r.get('reason')).endswith('EMERGENCY_EXIT') for r in rows)} | Vote exits: {sum(r.get('reason')=='HEALTH_EXIT' for r in rows)}",
             f"Single TP: {single} | Exchange-flat (reason unknown): {unknown}",
             f"Gross PnL: {usd(m['gross'],signed=True)} | Net: {usd(m['net'],signed=True)}",
             f"Fees: {usd(m['fees'],4)} | Funding cost: {usd(m['funding'],4,True)}",
