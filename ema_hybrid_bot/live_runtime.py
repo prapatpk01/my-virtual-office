@@ -269,7 +269,7 @@ class Runner:
                 except (ValueError,TypeError,ArithmeticError):score,label,buffer=None,'UNKNOWN',None
                 fmt=self._display_number
                 entry_report,entry_source=entry_display(p,row.get('openPriceAvg'))
-                LOG.info('[EMA HEALTH 5M] %s %s · %s\nMark %s · Entry %s (%s) · Qty %s · uPnL %s USDT\nSL %s %s · TP1 %s · TP2 %s\nRisk proximity %s/100 %s · SL buffer %sR · snapshot only',
+                LOG.info('[EMA HEALTH 5M] %s %s · %s  │  Mark %s · Entry %s (%s) · Qty %s · uPnL %s USDT  │  SL %s %s · TP1 %s · TP2 %s  │  Risk proximity %s/100 %s · SL buffer %sR · snapshot only',
                          s,p['side'].upper(),p.get('engine','N/A'),fmt(mark),entry_report,entry_source,fmt(row.get('total')),fmt(pnl),fmt(p.get('sl')),sl_state,
                          'N/A' if p.get('single_tp') else fmt(p.get('tp1')),fmt(p.get('tp2')),fmt(score),label,fmt(buffer))
             except Exception as exc:LOG.warning('[EMA LIVE | HEALTH 5M] %s unavailable %s',s,type(exc).__name__)
@@ -637,10 +637,10 @@ async def run(core):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA SYSTEM] V5.1 · CONFIG PASS · %s\n'
-                         'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s\n'
-                         'Cost ≤ %sR · net RR ≥ %s · TP1 1.22R (60%%) · TP2 %sR (40%%) · BE +0.15R\n'
-                         'Scan & vote 15M · health snapshot 5M · system 30M or change\n'
+                LOG.info('[EMA SYSTEM] V5.1 · CONFIG PASS · %s  │  '
+                         'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s  │  '
+                         'Cost ≤ %sR · net RR ≥ %s · TP1 1.22R (60%%) · TP2 %sR (40%%) · BE +0.15R  │  '
+                         'Scan & vote 15M · health snapshot 5M · system 30M or change  │  '
                          'TH 15M/1H (CL 30M/2H) · EMA/Regime/Fib 15M/1H · SMC 5M/15M/1H/4H',
                          ' '.join(pr.root(s) for s in candidate.symbols),lr.TARGET,lr.HARD_CAP,
                          pilot_slots(t.env) if pilot else 4,LIVE_COST_CAP,LIVE_MIN_NET_RR,TP2_R)

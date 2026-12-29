@@ -13,6 +13,7 @@ class Display(unittest.TestCase):
                 self.assertIn('LONG 2 · SHORT 1 · NEUTRAL 2',msg)
                 self.assertIn('TH 30M/2H' if sym=='CL' else 'TH 15M/1H',msg)
                 self.assertIn('SMC 5M/15M/1H/4H',msg)
+                self.assertEqual(len(msg.splitlines()),1)
                 self.assertNotIn('None',msg)
                 self.assertNotIn('254748',msg)
                 self.assertEqual(plans,{})

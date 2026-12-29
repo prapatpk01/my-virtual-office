@@ -48,4 +48,4 @@ def scan(kind,symbol,ts,q,d,votes,plans):
                 suffix=(' · score ' if why=='NEED_4_OF_5' else ' · net RR ')+num(val,0 if why=='NEED_4_OF_5' else 3)
             rows.append({1:'🟢 L',-1:'🔴 S',0:'⚪ N'}[votes[k]]+' '+line+suffix)
         if any(gaps):rows.append('Gaps 15M/1H '+ '/'.join('UNEXPECTED' if x<0 else str(x) for x in gaps))
-    return '\n'.join(rows)
+    return '  │  '.join(rows)
