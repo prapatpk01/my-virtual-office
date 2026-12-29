@@ -71,3 +71,42 @@ def entry_display(row, exchange_price=None):
             return nfmt(row.get('entry')),'Bitget Order Detail — fill history pending'
         if row.get('entry') is not None:return nfmt(row['entry']),'Bitget Order Detail / legacy'
     return nfmt(exchange_price),'Bitget Position Snapshot'
+
+
+def small_drift(reference, fill, stop):
+    ref, px, sl = map(num, (reference, fill, stop))
+    return (None not in (ref, px, sl) and min(ref, px, sl)>0
+            and (ref-sl)*(px-sl)>0
+            and abs(px-ref)<=min(ref*Decimal('.0005'),abs(ref-sl)*Decimal('.10')))
+
+
+def apply_late_history(p, single_rr):
+    """Called by the position manager only, before first reduction. Preserve exchange SL."""
+    m=p.get('entry_fill_metadata') or {}
+    if (m.get('entry_source')!='BITGET_FILL_HISTORY' or not p.get('entry_quote')
+            or p.get('exit_orders') or p.get('needs_lock') or p.get('emergency_exit')
+            or (p.get('trimmed') and not p.get('single_tp'))):
+        return False
+    px=num(m.get('fill_vwap'))
+    if px==num(p['entry']) or p.get('history_review_required'):
+        return False
+    from live_risk import estimate, HARD_CAP
+    q=num(p['qty'])
+    sl=num(p['sl'])
+    if (not small_drift(p['entry'],px,sl) or not small_drift(p['entry_quote'],px,sl)
+            or q is None or q<=0 or q!=num(m.get('fill_qty')) or q!=num(p['initial_qty'])
+            or p['side'] not in ('long','short') or (px>sl)!=(p['side']=='long')):
+        p['history_review_required']=True
+        return True
+    cost=estimate(q,px,sl,p['side'],p['entry_bid'],p['entry_ask'])
+    if cost>HARD_CAP or q*px>Decimal('404'):
+        p['history_review_required']=True
+        return True
+    delta=px-sl
+    tp1=Decimal(0) if p.get('single_tp') else px+delta*Decimal('1.22')
+    tp2=px+delta*(Decimal(str(single_rr)) if p.get('single_tp') else Decimal('1.68'))
+    if tp2<=0 or tp1<0:
+        p['history_review_required']=True
+        return True
+    p.update(entry=str(px),risk=str(abs(delta)),fill_risk_usdt=str(cost),tp1=float(tp1),tp2=float(tp2))
+    return True

@@ -10,7 +10,7 @@ from decimal import Decimal
 import pandas as pd
 import primary_runtime as pr
 import live_risk as lr
-from live_entry_fills import entry_display
+from live_entry_fills import entry_display, small_drift
 import xau_paper_engine as xp
 from bitget_live import new_client_oid, pilot_can_open, positive, PRODUCT, xau_pilot_enabled
 
@@ -124,10 +124,15 @@ async def scan(r,s,snap):
     risk=Decimal(p['side'])*(fill-Decimal(str(p['sl'])))
     reason,actual=xp.executable(p,float(fill),q2[1],q2[2],FEE)
     fill_risk=lr.estimate(filled,fill,p['sl'],side,q2[1],q2[2]) if risk>0 else None
-    invalid=(actual is None or risk<=0 or fill_risk is None or fill_risk>cap
+    tolerated=(actual is None and reason in ('STOP_RANGE','ANTI_CHASE','STRUCTURE_ROOM')
+               and r.t.confirmed_fill_metadata().get('entry_source')=='BITGET_FILL_HISTORY'
+               and small_drift(live_entry,fill,p['sl'])
+               and (2*FEE*float(fill)+max(q2[2]-q2[1],.0002*float(fill)))<=xp.COST_CAP*float(risk))
+    if tolerated:LOG.info('[EMA XAU FILL] small verified price drift accepted | %s',reason)
+    invalid=((actual is None and not tolerated) or risk<=0 or fill_risk is None or fill_risk>cap
              or filled*fill>Decimal('400')*Decimal('1.01'))
     # Keep exact owned leg in the durable ledger, even for an invalid slippage outcome.
-    pos=dict(planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(p['sl']),
+    pos=dict(entry_quote=str(live_entry),entry_bid=str(q2[1]),entry_ask=str(q2[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(p['sl']),
              risk=str(risk),tp1=0,tp2=float(fill+Decimal(p['side'])*Decimal(str(xp.RR))*risk),
              trimmed=True,single_tp=True,engine=ENGINE,strategy_version="XAU_V11_M15_LIVE" if m15 else "XAU_V11_LIVE",entry_order=oid,entry_fill_metadata=r.t.confirmed_fill_metadata(),
              opened_at=int(now.timestamp()),exit_orders=[])

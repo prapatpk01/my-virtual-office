@@ -20,7 +20,7 @@ from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
 import live_xau
 import live_risk as lr
-from live_entry_fills import entry_display
+from live_entry_fills import entry_display, small_drift, apply_late_history
 from live_rejected_entry import reconcile_rejected
 from bitget_real_history import parse_response
 from adaptive_v2 import risk_ok
@@ -360,13 +360,18 @@ class Runner:
         # Preserve actual exchange preset stop, never widen a live stop after fill.
         actual_risk=(fill-sl) if side=='long' else (sl-fill)
         geometry_ok=actual_risk>0 and (atr is None or risk_ok(float(fill),float(sl),atr,side))
+        if (not geometry_ok and actual_risk>0 and atr is not None
+                and self.t.confirmed_fill_metadata().get('entry_source')=='BITGET_FILL_HISTORY'
+                and risk_ok(float(live_entry),float(sl),atr,side) and small_drift(live_entry,fill,sl)):
+            geometry_ok=True
+            LOG.info('[EMA FILL] %s small verified price drift accepted',s)
         fill_risk=lr.estimate(filled,fill,sl,side,quote[1],quote[2]) if actual_risk>0 else None
         cap_breach=fill_risk is None or fill_risk>lr.HARD_CAP
         try:_,tp1,tp2=pr.plan(float(fill),float(actual_risk),side)
         except ValueError:geometry_ok=False;tp1=tp2=0
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
-        p=dict(planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version=self.active_policy.replace('_PAPER','_LIVE'),entry_order=oid,opened_at=now,exit_orders=[])
         self.fill_chart(s,p,data[2] if d.selected=='TH_V22' else data[0],str(data[4])+'m' if d.selected=='TH_V22' else '15m')
         after=await self.t.snapshot()
         row=self.positions(after).get((market,side))
@@ -481,6 +486,13 @@ class Runner:
     async def manage(self,s,p,snap):
         if p.get('emergency_exit'):
             return await self.emergency_close(s,p)
+        if apply_late_history(p,live_xau.xp.RR):
+            if p.get('history_review_required'):
+                self.data['pilot_halted']=True
+                self.alert(f'⚠️ {s} Fill History mismatch. New entries paused. Check position and SL.')
+            else:
+                self.alert(f"Bitget Fill History verified {s} | Entry {p['entry']} | SL unchanged {p['sl']} | TP2 {p['tp2']}")
+            self.t.ledger.save()
         if p.get('engine')==live_xau.ENGINE:return await live_xau.manage(self,s,p,snap)
         if p.get('needs_lock'):
             return await self.finish_lock(s,p,snap)
