@@ -597,6 +597,7 @@ def build_crypto_bot(config: dict, telegram):
         connector=connector, strategies=strategies,
         risk_manager=risk, interval_seconds=config["interval"],
         broadcast_fn=None, telegram=telegram,
+        state_file="/data/sentinel_okx_paper_v53.json" if config.get("sentinel_display_version") and exchange=="okx" and config["paper"] else None,
     )
     _install_trendconfirm_scan_logger(bot)
     return bot
@@ -843,11 +844,14 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
 async def main():
     config = build_config()
     if config.get("sentinel_display_version") and config.get("exchange") == "okx":
-        # OKX uses a separate execution adapter and journal, with an
-        # explicit independent live gate; disarmed runs remain read-only.
-        from trading.sentinel_okx_live import run
-        return await run(config, _make_strategies(config["symbols"], config),
-                         _make_telegram(config), _fx_entry_session_status)
+        # Require a literal false. Missing or malformed configuration stays paper.
+        config["paper"] = os.getenv("PAPER_TRADING", "").strip().lower() != "false"
+        if not config["paper"]:
+            from trading.sentinel_okx_live import run
+            return await run(config, _make_strategies(config["symbols"], config),
+                             _make_telegram(config), _fx_entry_session_status)
+        config.update(api_key="", api_secret="", api_passphrase="", forex_enabled=False)
+        logger.info("Sentinel OKX PAPER | simulated fills | public market data")
     if config.get("sentinel_display_version") and not config["paper"]:
         from trading.sentinel_live import run
         return await run(config, _make_strategies(config["symbols"], config),

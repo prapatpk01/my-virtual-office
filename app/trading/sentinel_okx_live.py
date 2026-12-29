@@ -1,7 +1,7 @@
 """OKX v5 USDT swap execution for Sentinel, independent from Bitget/PAPER.
 
 Uses the existing V5.3 signal scanner and durable journal protocol. No account
-mode or leverage mutation. Real trading requires independent explicit arms.
+mode or leverage mutation. Real trading requires explicit PAPER_TRADING=false.
 """
 import asyncio
 import hashlib
@@ -25,8 +25,7 @@ def enabled(c):
             and c.get("futures") is True and c.get("hedge_mode") is True
             and c.get("margin_mode") == "cross"
             and 0 < c.get("max_positions", 0) <= 2 and 0 < c.get("leverage", 0) <= 20
-            and flag("PAPER_TRADING", "false") and flag("SENTINEL_LIVE_ARMED", "true")
-            and flag("OKX_ALLOW_LIVE_TRADING", "true")
+            and flag("PAPER_TRADING", "false")
             and all(str(c.get(k) or "").strip() for k in ("api_key", "api_secret", "api_passphrase")))
 
 def one(response):
@@ -336,6 +335,7 @@ class OKXLive(Live):
 
 async def run(config,strategies,telegram,session):
     if not enabled(config):
+        log.error("OKX LIVE blocked by credentials or account settings; read-only checks only")
         from .sentinel_okx_preflight import run as preflight
         async def probe(ex, supported):
             import tempfile

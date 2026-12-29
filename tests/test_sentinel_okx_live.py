@@ -10,7 +10,7 @@ from trading.sentinel_okx_live import OKXLive, OKXConnector, enabled, ack
 SYMBOL="BTC/USDT:USDT"
 CONFIG=dict(exchange="okx",paper=False,futures=True,hedge_mode=True,margin_mode="cross",
             max_positions=2,leverage=20,api_key="test",api_secret="test",api_passphrase="test")
-ARMS={"PAPER_TRADING":"false","OKX_ALLOW_LIVE_TRADING":"true","SENTINEL_LIVE_ARMED":"true"}
+ARMS={"PAPER_TRADING":"false"}
 
 def ok(data):
     return {"code":"0","data":data}
@@ -145,3 +145,11 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.live.leverage_for(dict(marginMode="crossed",posMode="hedge_mode",crossedMarginLeverage=3)),3)
         with self.assertRaises(RuntimeError):
             self.live.leverage_for(dict(marginMode="crossed",posMode="hedge_mode",crossedMarginLeverage=21))
+
+    def test_single_switch(self):
+        for value in ("true", "", "0", "no", "typo"):
+            with patch.dict(os.environ, {"PAPER_TRADING":value,"OKX_ALLOW_LIVE_TRADING":"true","SENTINEL_LIVE_ARMED":"true"}, clear=True):
+                self.assertFalse(enabled(CONFIG))
+        with patch.dict(os.environ, {"PAPER_TRADING":"false","OKX_ALLOW_LIVE_TRADING":"false","SENTINEL_LIVE_ARMED":"false"},clear=True):
+            self.assertTrue(enabled(CONFIG))
+            self.assertFalse(enabled(dict(CONFIG,api_key="")))
