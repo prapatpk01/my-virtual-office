@@ -586,6 +586,12 @@ async def run(core):
                         tg.update(snap,readiness)
                         last_audit=time.monotonic()
                     if runner:
+                        if pilot and ledger.data.get('pilot_halted') and not ledger.data['positions']:
+                            from bitget_live import review_xau_exit
+                            if await review_xau_exit(t,snap,readiness):
+                                tg.notify('EMA Hybrid — XAU exit verified. XAU locked. BTC/SOL/CL eligible on new setups only.')
+                                await asyncio.sleep(20)
+                                continue
                         if ledger.data['pending'] is not None:
                             if ledger.data['pending'].get('kind')=='lock':
                                 runner.confirm_lock(snap)

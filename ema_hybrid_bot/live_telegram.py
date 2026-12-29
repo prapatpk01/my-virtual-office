@@ -168,6 +168,10 @@ class LiveTelegram:
                 f"Pending mutation: {'YES' if state.get('pending') else 'NO'}",
                 f"Pilot attempts used: {', '.join(sorted(pilot_used(state))) or 'None'}",
                 f"Telegram polling: {self.poll.status()}"]
+        if state.get('pilot_halted'):
+            result.append('ENTRY LOCKED — emergency review required')
+        elif state.get('reviewed_xau_exit'):
+            result.append('XAU entry locked after emergency exit')
         for s,x in r.get('symbols',{}).items():
             result.append(f"{s.split('/')[0]}: x{x.get('leverage','?')} | {'OK' if x.get('ready') else 'BLOCK'}")
         result.append(f"Runtime configuration: {r.get('runtime_config','N/A')}")

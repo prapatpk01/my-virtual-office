@@ -64,6 +64,8 @@ def pilot_can_open(state,env,symbol):
     allowed=pilot_symbols(env)
     market=next((m for m,s in PILOT_MARKETS.items() if s==symbol),None)
     used=pilot_used(state)
+    reviewed=state.get('reviewed_xau_exit') or {}
+    if reviewed and market=='XAUUSDT':return False
     if (symbol not in allowed or market in used or state['pending'] is not None
         or symbol in state['positions'] or len(state['positions'])>=pilot_slots(env) or state.get('pilot_halted')):
         return False
@@ -75,7 +77,11 @@ def pilot_can_open(state,env,symbol):
             return False
     # Any prior close not attributed to an already consumed pilot blocks rollout.
     for row in state['closed']:
-        if row.get('market') not in used or row.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT':
+        if row.get('market') not in used:
+            return False
+        if row.get('reason')=='UNVERIFIED_SL_EMERGENCY_EXIT' and not (
+                reviewed and row.get('market')=='XAUUSDT' and row.get('entry_order')==reviewed['entry']
+                and len(row['exit_orders'])==1 and row['exit_orders'][0]['id']==reviewed['exit']):
             return False
     return True
 
@@ -354,3 +360,52 @@ class DemoTransport(Transport):
                 and self.ex.headers.get('paptrading')=='1'
                 and self.ex.apiKey==self.env.get(DEMO_KEYS[0])
                 and self.ex.apiKey!=self.env.get(KEYS[0],''))
+
+
+async def review_xau_exit(t, snap, readiness):
+    """One reviewed legacy exit only. Never release a subsequent safety halt."""
+    state = t.ledger.data
+    if (state.get('pilot_halted') is not True or 'reviewed_xau_exit' in state
+            or not pilot_requested(t.env) or not armed(t.env)
+            or not readiness.get('readiness_ok') or not readiness.get('flat')
+            or state['positions'] or state['pending'] is not None
+            or pilot_used(state) != {'XAUUSDT'} or len(state['closed']) != 1):
+        return False
+    row = state['closed'][0]
+    if (row.get('market') != 'XAUUSDT' or row.get('side') != 'short'
+            or row.get('reason') != 'UNVERIFIED_SL_EMERGENCY_EXIT'
+            or row.get('emergency_reason') != 'SL_OR_FILL_INVALID'
+            or not row.get('emergency_exit') or not row.get('entry_order')
+            or abs(row['closed_at'] - 1798456526) > 3
+            or positive(row['sl']) != Decimal('3630.11')
+            or positive(row['initial_qty']) != Decimal('0.09')
+            or len(row['exit_orders']) != 1):
+        return False
+    exit_order = row['exit_orders'][0]
+    def flat(s):
+        return all(s.get(k) == [] for k in ('positions','orders','trigger','trailing','protection'))
+    if not flat(snap) or not exit_order.get('id'):
+        return False
+    for action, oid, price in [('open',row['entry_order'],'3604.1'),('close',exit_order['id'],'3603.75')]:
+        detail = payload(await t.ex.privateMixGetV2MixOrderDetail(
+            dict(productType=PRODUCT, symbol='XAUUSDT', orderId=str(oid))))
+        if (str(detail.get('orderId')) != str(oid) or detail.get('symbol') != 'XAUUSDT'
+                or detail.get('state') != 'filled' or detail.get('tradeSide') != action
+                or detail.get('posSide') != 'short' or detail.get('marginCoin') != 'USDT'
+                or positive(detail['baseVolume']) != Decimal('0.09')
+                or positive(detail['priceAvg']) != Decimal(price)):
+            LOG.warning('[EMA XAU REVIEW] %s identity/quantity mismatch; lock retained', action)
+            return False
+    if not flat(await t.snapshot()):
+        return False
+    before = dict(state)
+    state['reviewed_xau_exit'] = dict(entry=row['entry_order'], exit=exit_order['id'], at=int(time.time()))
+    state['pilot_halted'] = False
+    try:
+        t.ledger.save()
+    except Exception:
+        state.clear()
+        state.update(before)
+        raise
+    LOG.info('[EMA XAU REVIEW] entry and exit verified; flat twice; XAU locked; fresh setups only')
+    return True
