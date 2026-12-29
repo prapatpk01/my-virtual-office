@@ -870,8 +870,8 @@ async def main():
     )
     if config.get("sentinel_display_version"):
         from trading.sentinel_log_format import label
-        logger.info("[%s | START] %s | Bitget futures", label(config["sentinel_display_version"]),
-                    "PAPER" if config["paper"] else "LIVE")
+        logger.info("[%s | START] %s | %s futures", label(config["sentinel_display_version"]),
+                    "PAPER" if config["paper"] else "LIVE", config["exchange"].upper())
     else:
         logger.info(
             "=== %s starting [%s] mode=%s symbols=%s ===",
