@@ -1,6 +1,7 @@
 """One directional ballot per engine. No exchange mutations."""
 from adaptive_v22 import execution_quality
 import asyncio
+import live_log
 import logging
 LOG=logging.getLogger("ema_bitget_live")
 from dataclasses import dataclass
@@ -77,7 +78,7 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
     trace={}
     setups=smc.scan_sentinel(*bars,start=ts,asof=ts,trace=trace)
     votes={}
-    plans={}
+    plans=live_log.Plans()
     filters={}
     def add(name,bias,side=0,stop=None):
         votes[name]=bias
@@ -119,23 +120,14 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
             if name in plans and scores[name]<standard and list(votes.values()).count(votes[name])<4:
                 del plans[name]
                 filters[name]=('NEED_4_OF_5',scores[name])
-    if filters:LOG.info('[V5.1 FILTER] %s %s',symbol,filters)
     decision=decide(votes,plans,held,veto)
-    if LOG.isEnabledFor(logging.INFO):
-        try:
-            def why(name,reason):
-                if name in plans:return 'CANDIDATE'
-                return 'COST_OR_STOP' if reason=='PASS' else reason
-            LOG.info('[V5 DIAG] %s %s | M15/H1 missing outside session=%s/%s (-1=unexpected gap) | EMA=%s TH=%s | REGIME=%s mode=%s ADX=%s zone=%s | FIB=%s EMA200=%s zone=%s retest=%s reclaim=%s | SMC=%s recent_sweep=%s displaced_break=%s retest=%s | votes=%s plans=%s veto=%s',
-                symbol,'HEALTH' if held else 'SIGNAL',
-                regime.missing_bars(m.index[-202:],15,symbol),regime.missing_bars(h.index[-203:],60,symbol),
-                ns.get('arbitration'),(pair.hunter_status or {}).get('reason'),
-                why('REGIME',rwhy),rd.get('regime'),rd.get('adx'),_zone(symbol,rd.get('zone_low'),rd.get('zone_high')),
-                why('FIB',fwhy),_price(symbol,fd.get('ema200')),_zone(symbol,fd.get('fib_low'),fd.get('fib_high')),fd.get('retest'),fd.get('reclaim'),
-                why('SMC',swhy),trace.get('sweep','-'),trace.get('displaced_break','-'),trace.get('retest','-'),
-                votes,list(plans),veto or 'NONE')
-        except Exception as exc:
-            LOG.warning('[V5 DIAG] %s unavailable %s',symbol,type(exc).__name__)
+    try:
+        reasons=dict(EMA_V31B=ns.get('arbitration'),TH_V22=(pair.hunter_status or {}).get('reason'),
+                     REGIME=rwhy,FIB=fwhy,SMC=swhy)
+        gaps=(regime.missing_bars(m.index[-202:],15,symbol),regime.missing_bars(h.index[-203:],60,symbol))
+        plans.details=live_log.details(symbol,pair,rd,fd,trace,reasons,filters,plans,gaps)
+    except Exception as exc:
+        LOG.warning('[EMA LOG] %s details unavailable %s',symbol,type(exc).__name__)
     return decision,votes,plans
 
 async def poll(bot,s,data,pair,ts,q,held=0):

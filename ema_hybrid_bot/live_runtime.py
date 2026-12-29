@@ -20,6 +20,7 @@ from live_leverage_sync import requested as sync_requested, run_sync
 from live_telegram import LiveTelegram
 import live_xau
 import five_vote
+import live_log
 import live_risk as lr
 from live_entry_fills import entry_display, small_drift, apply_late_history
 from live_rejected_entry import reconcile_rejected
@@ -46,7 +47,7 @@ class RoutineLogCadence(logging.Filter):
             return True
         try:
             msg = record.getMessage()
-            if msg.startswith('[EMA BITGET]') and ' GET OK |' in msg:
+            if msg.startswith('[EMA SYSTEM 30M]'):
                 key = 'snapshot'
             elif msg.startswith('[LIVE PILOT] no remaining eligible attempts;'):
                 key = 'pilot_locked'
@@ -268,10 +269,14 @@ class Runner:
                 except (ValueError,TypeError,ArithmeticError):score,label,buffer=None,'UNKNOWN',None
                 fmt=self._display_number
                 entry_report,entry_source=entry_display(p,row.get('openPriceAvg'))
-                LOG.info('[EMA LIVE | HEALTH 5M] %s %s | Engine=%s | Mark=%s | Entry=%s (%s) | Qty=%s | uPnL=%s USDT | SL=%s %s | TP1=%s | TP2=%s | Risk proximity=%s/100 %s | SL buffer=%s R | diagnostic only',
+                LOG.info('[EMA HEALTH 5M] %s %s · %s\nMark %s · Entry %s (%s) · Qty %s · uPnL %s USDT\nSL %s %s · TP1 %s · TP2 %s\nRisk proximity %s/100 %s · SL buffer %sR · snapshot only',
                          s,p['side'].upper(),p.get('engine','N/A'),fmt(mark),entry_report,entry_source,fmt(row.get('total')),fmt(pnl),fmt(p.get('sl')),sl_state,
                          'N/A' if p.get('single_tp') else fmt(p.get('tp1')),fmt(p.get('tp2')),fmt(score),label,fmt(buffer))
             except Exception as exc:LOG.warning('[EMA LIVE | HEALTH 5M] %s unavailable %s',s,type(exc).__name__)
+
+    def log_vote(self,kind,s,ts,q,decision,votes,plans):
+        try:LOG.info('%s',live_log.scan(kind,s,ts,q,decision,votes,plans))
+        except Exception as exc:LOG.warning('[EMA LOG] %s %s %s %s',s,kind,decision.action,type(exc).__name__)
 
     async def locked_scan_preview(self,asof):
         """Market-data-only scan; a fresh strategy and copied diagnostic state.
@@ -291,10 +296,8 @@ class Runner:
                     if q is None:
                         LOG.info('[EMA LIVE | PREVIEW] %s | QUOTE_UNAVAILABLE | ENTRY LOCKED | NO ORDER',s);continue
                     result=pr.evaluate(view,s,data,ticker,asof,deepcopy(self.data['states'].get(s,{})),True)
-                    decision,votes,_=await five_vote.poll(self,s,data,result,asof,q)
-                    LOG.info('[FIVE PREVIEW] %s %s %s | ENTRY LOCKED | NO ORDER',s,votes,decision)
-                    details=pr.scan_details(result,data,q,asof,pr.is_selective(view))
-                    LOG.info('[EMA LIVE | PREVIEW 15M] %s | %s | ENTRY LOCKED | NO ORDER',s,' || '.join(details))
+                    decision,votes,plans=await five_vote.poll(self,s,data,result,asof,q)
+                    self.log_vote('LOCKED PREVIEW',s,asof,q,decision,votes,plans)
             except asyncio.CancelledError:raise
             except Exception as exc:LOG.warning('[EMA LIVE | PREVIEW] %s unavailable %s | NO ORDER',s,type(exc).__name__)
 
@@ -309,8 +312,8 @@ class Runner:
                 data=await pr.frames(self,s)
                 ticker=await self.t.ex.fetch_ticker(s)
                 pair=pr.evaluate(view,s,data,ticker,ts,deepcopy(self.data['states'].get(s,{})),True)
-                decision,votes,_=await five_vote.poll(self,s,data,pair,ts,pr.quote(ticker))
-                LOG.info('[FIVE PREVIEW] %s %s %s | NO ORDER',s,votes,decision)
+                decision,votes,plans=await five_vote.poll(self,s,data,pair,ts,pr.quote(ticker))
+                self.log_vote('PREVIEW ONLY',s,ts,pr.quote(ticker),decision,votes,plans)
             except Exception as exc:
                 LOG.warning('[FIVE PREVIEW] %s unavailable %s',s,type(exc).__name__)
 
@@ -334,7 +337,6 @@ class Runner:
         except Exception:
             LOG.exception('[FIVE] %s entry unavailable',s)
             return
-        LOG.info('[FIVE ENTRY] %s %s candidates=%s %s',s,ballots,list(plans),d)
         if gold:
             # Preserve gold news controls independently of strategy selection.
             now_utc=pd.Timestamp.now(tz='UTC')
@@ -345,9 +347,7 @@ class Runner:
                 LOG.info('[FIVE XAU] entry veto %s',reason)
                 d=five_vote.Decision('WAIT',reason)
         if plans:self.vote_chart(s,data,ballots,plans,result,d,asof)
-        LOG.info('[LIVE SCAN] %s %s:%s %s',s,d.action,d.reason,d.selected)
-        try:LOG.info('[EMA LIVE | SCAN 15M] %s | %s | Decision=%s:%s Selected=%s',s,' || '.join(pr.scan_details(result,data,q,asof,pr.is_selective(self))),d.action,d.reason,d.selected)
-        except Exception as exc:LOG.warning('[EMA LIVE | SCAN DETAILS] %s unavailable %s',s,type(exc).__name__)
+        self.log_vote('SCAN',s,asof,q,d,ballots,plans)
         if d.action!='ENTER' or d.side not in (-1,1):return
         side='long' if d.side==1 else 'short'; entry=q[2] if side=='long' else q[1]
         if d.selected=='TH_V22':
@@ -565,14 +565,14 @@ class Runner:
             try:
                 data=await pr.frames(self,s)
                 pair=pr.evaluate(self,s,data,ticker,ts,self.data['states'].get(s,{}),True)
-                decision,votes,_=await five_vote.poll(self,s,data,pair,ts,q,d)
+                decision,votes,plans=await five_vote.poll(self,s,data,pair,ts,q,d)
             except Exception:
                 LOG.exception('[FIVE HEALTH] %s unavailable; keep native protection',s)
                 return
             p['health_votes']=votes
             p['health_action']=decision.action
             self.t.ledger.save()
-            LOG.info('[FIVE HEALTH] %s %s %s %s',s,votes,decision.action,decision.reason)
+            self.log_vote('HEALTH VOTE',s,ts,q,decision,votes,plans)
             if decision.action!='EXIT' or time.time()-ts>120:return
             reason='HEALTH_EXIT'
         trim=self.amount(s,qty*Decimal(p.get('tp1_share','0.70'))) if hit1 else qty
@@ -620,7 +620,7 @@ async def run(core):
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
             ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | one attempt per asset | max '+str(pilot_slots(t.env))+' open | Cross | Risk $3/$5' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
-        LOG.info('[EMA BITGET] %s | XAU pilot=%s | x20 / $20 max margin / max %s',mode,live_xau.SYMBOL in pilot_symbols(),pilot_slots(t.env) if pilot else 4)
+        LOG.info('[EMA SYSTEM] V5.1 · Bitget · %s',mode)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
         tg=LiveTelegram(ledger,mode,exchange=t.ex);tg.start()
@@ -632,13 +632,18 @@ async def run(core):
                 await t.ex.load_markets()
                 for symbol in candidate.symbols:candidate.market(symbol)
                 runtime_config='PASS'
-                LOG.info('[LIVE TP] New entries TP1=1.22R share=%s TP2=%sR BE=+0.15R',TP1_SHARE,TP2_R)
                 try:
                     async with asyncio.timeout(5):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA LIVE RUNTIME] config=PASS | strategy=V5.1 FIVE | cost_cap=%sR net_rr_min=%s | native=%s | XAU=FIVE | markets=%s | risk_target=%s risk_cap=%s max_open=%s margin=crossed',LIVE_COST_CAP,LIVE_MIN_NET_RR,candidate.strat.strategy_version,','.join(candidate.symbols),lr.TARGET,lr.HARD_CAP,pilot_slots(t.env) if pilot else 4)
+                LOG.info('[EMA SYSTEM] V5.1 · CONFIG PASS · %s\n'
+                         'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s\n'
+                         'Cost ≤ %sR · net RR ≥ %s · TP1 1.22R (60%%) · TP2 %sR (40%%) · BE +0.15R\n'
+                         'Scan & vote 15M · health snapshot 5M · system 30M or change\n'
+                         'TH 15M/1H (CL 30M/2H) · EMA/Regime/Fib 15M/1H · SMC 5M/15M/1H/4H',
+                         ' '.join(pr.root(s) for s in candidate.symbols),lr.TARGET,lr.HARD_CAP,
+                         pilot_slots(t.env) if pilot else 4,LIVE_COST_CAP,LIVE_MIN_NET_RR,TP2_R)
                 if is_armed:
                     runner=candidate
                     runner.telegram=tg
@@ -655,7 +660,7 @@ async def run(core):
             try:
                 async with asyncio.timeout(90):
                     snap=await t.snapshot()
-                    LOG.info('[EMA BITGET] %s GET OK | funded=%s | positions=%d | orders=%d | plans=%d | pending_intent=%s',
+                    LOG.info('[EMA SYSTEM 30M] Bitget GET OK · %s | funded=%s · positions=%d · orders=%d · plans=%d · pending=%s',
                         ('DEMO' if demo else ('PILOT' if pilot else 'ARMED')) if is_armed else 'STANDBY',snap['balance']['funded'],len(snap['positions']),len(snap['orders']),
                         sum(len(snap[k]) for k in ('trigger','trailing','protection')),bool(ledger.data['pending']))
                     tg.update(snap)
