@@ -60,9 +60,40 @@ async def run(config):
     })
     try:
         exchange.has["fetchCurrencies"] = False
-        await inspect(exchange, config["symbols"])
+        result = await inspect(exchange, config["symbols"])
+        await inspect_execution_settings(exchange, result["supported"], config["leverage"])
     except Exception as exc:
         # Never echo server messages that may contain credential fragments.
         log.error("OKX PREFLIGHT failed | %s | check API credentials, region/domain and permissions", type(exc).__name__)
     finally:
         await exchange.close()
+
+async def inspect_execution_settings(exchange, symbols, leverage):
+    """Only signed GETs; report exact cross leverage and foreign algo count."""
+    good = []
+    for sym in symbols:
+        inst = exchange.market(sym)["id"]
+        try:
+            data = rows(await exchange.private_get_account_leverage_info({"instId":inst,"mgnMode":"cross"}))
+            values = {r.get("posSide"):str(r.get("lever")) for r in data if r.get("instId")==inst and r.get("mgnMode")=="cross"}
+            match = (set(values)=={"long","short"} and len(data)==2
+                     and all(Decimal(v)==Decimal(str(leverage)) for v in values.values()))
+            log.info("OKX READINESS %s | cross LONG=%s SHORT=%s expected=%sx match=%s",
+                     sym, values.get("long","unknown"), values.get("short","unknown"), leverage, match)
+            if match:
+                good.append(sym)
+        except Exception as exc:
+            log.warning("OKX READINESS %s leverage unavailable | %s",sym,type(exc).__name__)
+    algo_count=0
+    complete=True
+    for kind in ("conditional","oco","trigger","move_order_stop"):
+        try:
+            data=rows(await exchange.private_get_trade_orders_algo_pending({"ordType":kind,"instType":"SWAP","limit":"100"}))
+            algo_count+=len(data)
+            if len(data)>=100: complete=False
+        except Exception as exc:
+            complete=False
+            log.warning("OKX READINESS %s algo inventory unavailable | %s",kind,type(exc).__name__)
+    log.info("OKX READINESS cross leverage matches=%d/%d | pending_algo=%d complete=%s",
+             len(good),len(symbols),algo_count,complete)
+    return dict(leverage_matches=good,pending_algo=algo_count,algo_complete=complete)
