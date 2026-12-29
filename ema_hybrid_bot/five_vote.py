@@ -22,6 +22,16 @@ class Decision:
     side: int = 0
     stop: float = 0.
 
+def _price(symbol, value):
+    """Diagnostic display only."""
+    if value is None or not isfinite(value):
+        return '-'
+    return format(value, '.2f' if symbol in ('BTCUSDT','XAUUSDT') else '.3f')
+
+def _zone(symbol, low, high):
+    a,b=_price(symbol,low),_price(symbol,high)
+    return '-' if '-' in (a,b) else f'{a}–{b}'
+
 def decide(votes, plans, held=0, veto=''):
     if veto or set(votes)!=set(NAMES) or any(x not in (-1,0,1) for x in votes.values()):
         return Decision('WAIT',veto or 'INVALID_BALLOT')
@@ -116,12 +126,12 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
             def why(name,reason):
                 if name in plans:return 'CANDIDATE'
                 return 'COST_OR_STOP' if reason=='PASS' else reason
-            LOG.info('[V5 DIAG] %s %s | M15/H1 missing outside session=%s/%s (-1=unexpected gap) | EMA=%s TH=%s | REGIME=%s mode=%s ADX=%s zone=%s..%s | FIB=%s EMA200=%s zone=%s..%s retest=%s reclaim=%s | SMC=%s recent_sweep=%s displaced_break=%s retest=%s | votes=%s plans=%s veto=%s',
+            LOG.info('[V5 DIAG] %s %s | M15/H1 missing outside session=%s/%s (-1=unexpected gap) | EMA=%s TH=%s | REGIME=%s mode=%s ADX=%s zone=%s | FIB=%s EMA200=%s zone=%s retest=%s reclaim=%s | SMC=%s recent_sweep=%s displaced_break=%s retest=%s | votes=%s plans=%s veto=%s',
                 symbol,'HEALTH' if held else 'SIGNAL',
                 regime.missing_bars(m.index[-202:],15,symbol),regime.missing_bars(h.index[-203:],60,symbol),
                 ns.get('arbitration'),(pair.hunter_status or {}).get('reason'),
-                why('REGIME',rwhy),rd.get('regime'),rd.get('adx'),rd.get('zone_low'),rd.get('zone_high'),
-                why('FIB',fwhy),fd.get('ema200'),fd.get('fib_low'),fd.get('fib_high'),fd.get('retest'),fd.get('reclaim'),
+                why('REGIME',rwhy),rd.get('regime'),rd.get('adx'),_zone(symbol,rd.get('zone_low'),rd.get('zone_high')),
+                why('FIB',fwhy),_price(symbol,fd.get('ema200')),_zone(symbol,fd.get('fib_low'),fd.get('fib_high')),fd.get('retest'),fd.get('reclaim'),
                 why('SMC',swhy),trace.get('sweep','-'),trace.get('displaced_break','-'),trace.get('retest','-'),
                 votes,list(plans),veto or 'NONE')
         except Exception as exc:
