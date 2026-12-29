@@ -192,11 +192,16 @@ def entry_at_open(c,price):
         return dict(c,entry=e,sl=sl,tp1=tp1,tp2=tp2,risk=risk,net_rr_reference=rr,cost_r=cost),'PASS'
     except (KeyError,TypeError,ValueError,OverflowError):return None,'INVALID_PLAN'
 
-def evaluate(m15,h1):
+def evaluate(m15,h1,*,symbol=None):
     if len(m15)<202 or len(h1)<201:return dict(reason='WARMUP',regime='WAIT_DATA',bars15=len(m15),bars1h=len(h1)),None
     now=m15[-1].timestamp+TF
     if not 0<=now-(h1[-1].timestamp+v5.HOUR)<v5.HOUR:return dict(reason='STALE_H1',regime='WAIT_DATA'),None
-    if not v5.contiguous(m15,TF,202) or not v5.contiguous(h1,v5.HOUR,201):return dict(reason='DATA_GAP',regime='WAIT_DATA'),None
+    if not v5.contiguous(m15,TF,202) or not v5.contiguous(h1,v5.HOUR,201):
+        from hybrid_regime_v1_1 import missing_bars
+        for bars,step,n in ((m15,TF,202),(h1,v5.HOUR,201)):
+            idx=pd.to_datetime([b.timestamp+step for b in bars[-n:]],unit='ms',utc=True)
+            if missing_bars(idx,step//60000,symbol)<0:
+                return dict(reason='DATA_GAP',regime='WAIT_DATA'),None
     d=atr_features(frame(m15,TF));hc=atr_features(frame(h1,v5.HOUR))
     H=hc[['atr','shock','e20','e50','e200','close']].reindex(d.index,method='ffill').add_prefix('h_')
     d=d.join(H).join(confirmed_fib(d));c=d.close;a=d.atr

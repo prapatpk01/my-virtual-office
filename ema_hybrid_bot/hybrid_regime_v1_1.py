@@ -94,6 +94,20 @@ def context(h1,sym,variant='flex'):
 def allowed_session(sym,t):
     # match existing bots' commodity early-open window: Sun 18 UTC to Fri 22 UTC
     return sym in ('BTCUSDT','SOLUSDT') or t.weekday()<4 or (t.weekday()==4 and t.hour<22) or (t.weekday()==6 and t.hour>=18)
+def missing_bars(index,minutes,symbol):
+    """Index contains UTC closes. Only ignore missing opens outside the configured session."""
+    step=pd.Timedelta(minutes=minutes)
+    gaps=index.to_series().diff().iloc[1:]
+    skipped=0
+    for end,delta in gaps[gaps!=step].items():
+        if delta<=step or delta%step or delta>pd.Timedelta(days=4):
+            return -1
+        for opening in pd.date_range(end-delta,end-step,inclusive='left',freq=step):
+            if symbol not in ('XAUUSDT','CLUSDT') or allowed_session(symbol,opening):
+                return -1
+            skipped+=1
+    return skipped
+
 def signals(m15,sym,ctx,costcap=.20):
     variant='flex';volume='score';min_room=1.50
     e=feats(m15).join(ctx.reindex(m15.index,method='ffill'))
@@ -184,7 +198,7 @@ def evaluate(m15,h1,sym,t):
         return dict(reason='WAIT_WARMUP',bars_h1=len(h1),bars_m15=len(m15)),None
     if m15.index[-1]!=t or h1.index[-1]!=t.floor('h'):
         return dict(reason='STALE_MTF'),None
-    if not h1.index.to_series().diff().tail(202).eq(pd.Timedelta(hours=1)).all() or not m15.index.to_series().diff().tail(34).eq(pd.Timedelta(minutes=15)).all():
+    if missing_bars(h1.index[-203:],60,sym)<0 or missing_bars(m15.index[-35:],15,sym)<0:
         return dict(reason='WAIT_GAP'),None
     ctx=context(h1,sym)
     s,counts=signals(m15,sym,ctx,COST_CAPS[sym])

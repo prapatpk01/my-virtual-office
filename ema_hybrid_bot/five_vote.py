@@ -1,5 +1,7 @@
 """One directional ballot per engine. No exchange mutations."""
 import asyncio
+import logging
+LOG=logging.getLogger("ema_bitget_live")
 from dataclasses import dataclass
 from math import isfinite
 import numpy as np
@@ -58,10 +60,11 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
         return [fib.Bar(int(t.timestamp()-step)*1000,*row) for t,*row in x.itertuples(name=None)]
     def sb(x):
         return [smc.Bar(int(t.timestamp()),*row) for t,*row in x.itertuples(name=None)]
-    fd,fc=fib.evaluate(fb(m,900),fb(h,3600))
+    fd,fc=fib.evaluate(fb(m,900),fb(h,3600),symbol=symbol)
     rd,rc=regime.evaluate(m,h,symbol,m.index[-1])
     bars=list(map(sb,(m5,m,h,h4)))
-    setups=smc.scan_sentinel(*bars,start=ts,asof=ts)
+    trace={}
+    setups=smc.scan_sentinel(*bars,start=ts,asof=ts,trace=trace)
     votes={}
     plans={}
     def add(name,bias,side=0,stop=None):
@@ -82,21 +85,37 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
     if valid and hv.candidate:
         stop=(ask if hv.candidate==1 else bid)-hv.candidate*abs(hunter.levels.entry_reference-hunter.levels.stop)
     add(NAMES[1],hv.bias if hv.ready else 0,hv.candidate if hv.ready else 0,stop)
-    rp=regime.plan(symbol,rc,ask if rc['side']==1 else bid)[0] if rc else None
+    rp,rwhy=regime.plan(symbol,rc,ask if rc['side']==1 else bid) if rc else (None,rd['reason'])
     add('REGIME',rd.get('bias',0),rc['side'] if rp else 0,rp and rp['sl'])
-    fp=fib.entry_at_open(fc,ask if fc['sign']==1 else bid)[0] if fc else None
+    fp,fwhy=fib.entry_at_open(fc,ask if fc['sign']==1 else bid) if fc else (None,fd['reason'])
     add('FIB',SIGN.get(fd.get('regime'),0),fc['sign'] if fp else 0,fp and fp['sl'])
-    sp=None
+    sp=None; swhy='NO_CONFIRMED_SETUP'
     if setups and setups[-1]['asof']==ts:
         setup=setups[-1]
         price=ask if setup['side']=='LONG' else bid
-        _,sp=smc.price_plan_sentinel(setup,entry=price,cost_price=.0012*price+max(ask-bid,.0002*price))
+        swhy,sp=smc.price_plan_sentinel(setup,entry=price,cost_price=.0012*price+max(ask-bid,.0002*price))
     add('SMC',SIGN.get(smc._bias(bars[1]),0),SIGN[setup['side']] if sp else 0,sp and sp['sl'])
     veto=''
     if not nv.ready or not hv.ready or fd['reason']=='VOLATILITY_OR_DATA' or ('bias' not in rd and rd['reason']!='WAIT_GAP'):
         veto='DATA_OR_SHOCK'
     votes={name:int(side) for name,side in votes.items()}
-    return decide(votes,plans,held,veto),votes,plans
+    decision=decide(votes,plans,held,veto)
+    if LOG.isEnabledFor(logging.INFO):
+        try:
+            def why(name,reason):
+                if name in plans:return 'CANDIDATE'
+                return 'COST_OR_STOP' if reason=='PASS' else reason
+            LOG.info('[V5 DIAG] %s %s | M15/H1 missing outside session=%s/%s (-1=unexpected gap) | EMA=%s TH=%s | REGIME=%s mode=%s ADX=%s zone=%s..%s | FIB=%s EMA200=%s zone=%s..%s retest=%s reclaim=%s | SMC=%s recent_sweep=%s displaced_break=%s retest=%s | votes=%s plans=%s veto=%s',
+                symbol,'HEALTH' if held else 'SIGNAL',
+                regime.missing_bars(m.index[-202:],15,symbol),regime.missing_bars(h.index[-203:],60,symbol),
+                ns.get('arbitration'),(pair.hunter_status or {}).get('reason'),
+                why('REGIME',rwhy),rd.get('regime'),rd.get('adx'),rd.get('zone_low'),rd.get('zone_high'),
+                why('FIB',fwhy),fd.get('ema200'),fd.get('fib_low'),fd.get('fib_high'),fd.get('retest'),fd.get('reclaim'),
+                why('SMC',swhy),trace.get('sweep','-'),trace.get('displaced_break','-'),trace.get('retest','-'),
+                votes,list(plans),veto or 'NONE')
+        except Exception as exc:
+            LOG.warning('[V5 DIAG] %s unavailable %s',symbol,type(exc).__name__)
+    return decision,votes,plans
 
 async def poll(bot,s,data,pair,ts,q,held=0):
     m5,h4=await asyncio.gather(bot._frame(s,'5m',5),bot._frame(s,'4h',240))

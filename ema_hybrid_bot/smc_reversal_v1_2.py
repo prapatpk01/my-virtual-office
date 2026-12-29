@@ -211,7 +211,7 @@ def _bias_ok(h1,m15,side,mode):
     if mode=="no_dual_opposition":return True
     raise ValueError("unknown context mode")
 
-def scan(m5,m15,h1,h4,*,start,asof,config=SetupConfig()):
+def scan(m5,m15,h1,h4,*,start,asof,config=SetupConfig(),trace=None):
     """Emit structural plans only on confirmed M5 closes. All HTF/pivot reads
     are causal. History arrays contain UTC close times (not open times).
     Inputs and output never hit an exchange or runtime. start/asof are UTC seconds.
@@ -247,6 +247,9 @@ def scan(m5,m15,h1,h4,*,start,asof,config=SetupConfig()):
         if not hits:return None
         zone=max(hits,key=lambda z:(z.kind in ("FVG","OB"),z.born))
         return zone,b1,b15,b4
+    def mark(stage,side):
+        if trace is not None:
+            trace[stage]=side
     plans=[]
     for s in range(max(50,bisect_left(t5,start)-config.break_bars-config.retest_bars),len(m5)-2):
         if not atr[s-1] or gaps[s]-gaps[s-49]>0:continue
@@ -259,6 +262,7 @@ def scan(m5,m15,h1,h4,*,start,asof,config=SetupConfig()):
             if max(s-lev[0],s-opp[0])>45:continue
             p,neck=lev[1],opp[1]
             if not (sweep.l<p<sweep.c if long else sweep.h>p>sweep.c):continue
+            mark("sweep",side)
             ext=sweep.l if long else sweep.h
             initial=abs(ext-p)<=.35*atr[s-1] or _reversal(m5[s-1],sweep,side,atr[s-1])
             br=None
@@ -271,6 +275,7 @@ def scan(m5,m15,h1,h4,*,start,asof,config=SetupConfig()):
                     if initial and atr[j-1] and sign*(x.c-x.o)>=config.displacement*atr[j-1]:br=j
                     break
             if br is None:continue
+            mark("displaced_break",side)
             ctx=context(s,side)
             if ctx is None:continue
             zone,b1,b15,b4=ctx
@@ -292,6 +297,7 @@ def scan(m5,m15,h1,h4,*,start,asof,config=SetupConfig()):
                 if x.l<=hi and x.h>=lo:frozen=True
                 if rejection is None:
                     if x.l<=hi and x.h>=lo and _reversal(m5[j-1],x,side,atr[j-1]):
+                        mark("retest",side)
                         rejection=j;fib=(lo,hi)
                         if config.micro:continue
                         trigger="RETEST_CLOSE"
@@ -364,9 +370,9 @@ def price_plan(p,c,*,entry,cost_price,market_shock=False):
 HSET = SetupConfig("BALANCED_RETEST","support",.382,.786,.50,False,9,16,3)
 HRISK = RiskConfig("MACRO_BAL",3.,5.,.25,1.35,0,room_mode="macro")
 
-def scan_sentinel(m5, m15, h1, h4, *, start, asof):
+def scan_sentinel(m5, m15, h1, h4, *, start, asof, trace=None):
     """Use the deployed Sentinel V5.3 setup profile; times are UTC close seconds."""
-    return scan(m5,m15,h1,h4,start=start,asof=asof,config=HSET)
+    return scan(m5,m15,h1,h4,start=start,asof=asof,config=HSET,trace=trace)
 
 def price_plan_sentinel(p, *, entry, cost_price, market_shock=False):
     """Use the deployed Sentinel V5.3 risk profile."""
