@@ -70,6 +70,9 @@ class RoutineLogCadence(logging.Filter):
 
 LOG.addFilter(RoutineLogCadence())
 FEE = .0006
+TP1_SHARE = Decimal('0.60')
+TP2_R = 2.0
+LIVE_TP = (float(TP1_SHARE), TP2_R)
 
 
 def invalid_precision(exc):
@@ -104,6 +107,7 @@ class Runner:
         except ValueError as exc:raise StartupBlock('DUAL_POLICY_INVALID') from exc
         if self.strat.strategy_version != 'V3.1B':
             raise StartupBlock('STRATEGY_VERSION_NOT_V31B')
+        self.strat.live_tp_profile=LIVE_TP
         self.symbols = pilot_symbols(transport.env) if self.pilot else configured_symbols()
         if len(self.symbols) != len(set(self.symbols)):
             raise StartupBlock('DUPLICATE_SYMBOLS')
@@ -277,6 +281,7 @@ class Runner:
         from types import SimpleNamespace
         from copy import deepcopy
         view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
+        view.strat.live_tp_profile=LIVE_TP
         for s in self.symbols:
             try:
                 async with asyncio.timeout(15):
@@ -298,6 +303,7 @@ class Runner:
         from types import SimpleNamespace
         from copy import deepcopy
         view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
+        view.strat.live_tp_profile=LIVE_TP
         for s in self.symbols:
             try:
                 data=await pr.frames(self,s)
@@ -363,14 +369,14 @@ class Runner:
         self.scan_stage='ENTRY_PRECISION'
         try:
             sl=self.price(s,sl)
-            qty=self.amount(s,lr.desired_qty(entry,sl,side,q[1],q[2])); trim=self.amount(s,qty*Decimal('.7'))
+            qty=self.amount(s,lr.desired_qty(entry,sl,side,q[1],q[2])); trim=self.amount(s,qty*TP1_SHARE)
             if lr.estimate(qty,entry,sl,side,q[1],q[2])>lr.TARGET:
                 LOG.info('[LIVE ENTRY BLOCK] %s | RISK_TARGET',s);return
             if self.amount(s,qty-trim)!=qty-trim or trim>=qty:
                 LOG.info('[LIVE ENTRY BLOCK] %s | TP_SPLIT_PRECISION',s);return
         except EntryConstraint as exc:
             LOG.info('[LIVE ENTRY BLOCK] %s | %s | before order',s,str(exc));return
-        rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty))
+        rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty),TP2_R)
         if quality!='PASS' or (2*FEE*entry+max(q[2]-q[1],.0002*entry))/risk>.2:return
         self.scan_stage='ENTRY_ACCOUNT_PREFLIGHT'
         fresh=await self.t.snapshot();self.reconcile(fresh)
@@ -390,7 +396,7 @@ class Runner:
         if not lr.entry_ok(qty,live_entry,sl,side,quote[1],quote[2],fresh['balance']['cross_available']):
             LOG.info('[LIVE ENTRY BLOCK] %s | RISK_OR_MARGIN_AFTER_REQUOTE',s);return
         # Recheck the existing execution-quality gate against the fresh quote.
-        _,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty))
+        _,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty),TP2_R)
         if quality!='PASS':return
         planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
         LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
@@ -409,11 +415,11 @@ class Runner:
             LOG.info('[EMA FILL] %s small verified price drift accepted',s)
         fill_risk=lr.estimate(filled,fill,sl,side,quote[1],quote[2]) if actual_risk>0 else None
         cap_breach=fill_risk is None or fill_risk>lr.HARD_CAP
-        try:_,tp1,tp2=pr.plan(float(fill),float(actual_risk),side)
+        try:_,tp1,tp2=pr.plan(float(fill),float(actual_risk),side,TP2_R)
         except ValueError:geometry_ok=False;tp1=tp2=0
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
-        p=dict(entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=now,exit_orders=[])
+        p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=now,exit_orders=[])
         try:
             self._chart_frames=getattr(self,'_chart_frames',{})
             self._chart_frames[s]=(data[0].tail(250).copy(),'15m')
@@ -565,7 +571,7 @@ class Runner:
             LOG.info('[FIVE HEALTH] %s %s %s %s',s,votes,decision.action,decision.reason)
             if decision.action!='EXIT' or time.time()-ts>120:return
             reason='HEALTH_EXIT'
-        trim=self.amount(s,qty*Decimal('.7')) if hit1 else qty
+        trim=self.amount(s,qty*Decimal(p.get('tp1_share','0.70'))) if hit1 else qty
         if hit1 and (trim>=qty or self.amount(s,qty-trim)!=qty-trim):
             raise ValueError('invalid TP1 runner quantity')
         # GET immediately before close; do not send on stale snapshot.
@@ -622,6 +628,7 @@ async def run(core):
                 await t.ex.load_markets()
                 for symbol in candidate.symbols:candidate.market(symbol)
                 runtime_config='PASS'
+                LOG.info('[LIVE TP] New entries TP1=1.22R share=%s TP2=%sR BE=+0.15R',TP1_SHARE,TP2_R)
                 try:
                     async with asyncio.timeout(5):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')

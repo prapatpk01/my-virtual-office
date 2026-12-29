@@ -6,7 +6,7 @@ import pandas as pd
 from adaptive_v2 import AdaptiveV2Router, risk_ok
 
 
-def execution_quality(ticker, entry, stop, side, fee_rate, trim=0.7):
+def execution_quality(ticker, entry, stop, side, fee_rate, trim=0.7, tp2_r=1.68):
     """Expected weighted TP1+TP2 net reward / full-stop net loss, excluding funding/slippage."""
     try:
         bid, ask = float(ticker["bid"]), float(ticker["ask"])
@@ -20,7 +20,7 @@ def execution_quality(ticker, entry, stop, side, fee_rate, trim=0.7):
         spread = ask-bid
         if spread > min(0.001*entry, 0.1*risk):
             return None, "SPREAD_BLOCK"
-        weighted_r = trim*1.22+(1-trim)*1.68
+        weighted_r = trim*1.22+(1-trim)*tp2_r
         target = entry+sign*weighted_r*risk
         gain = weighted_r*risk-fee_rate*(entry+target)
         loss = risk+fee_rate*(entry+stop)

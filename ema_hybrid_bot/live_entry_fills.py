@@ -104,7 +104,7 @@ def apply_late_history(p, single_rr):
         return True
     delta=px-sl
     tp1=Decimal(0) if p.get('single_tp') else px+delta*Decimal('1.22')
-    tp2=px+delta*(Decimal(str(single_rr)) if p.get('single_tp') else Decimal('1.68'))
+    tp2=px+delta*(Decimal(str(single_rr)) if p.get('single_tp') else Decimal(str(p.get('tp2_r','1.68'))))
     if tp2<=0 or tp1<0:
         p['history_review_required']=True
         return True

@@ -39,4 +39,6 @@ def caption(symbol,p,event,tf,entry,source,fmt):
               f"{LABELS.get(p['engine'],p['engine'])} · Qty {p['qty']}",
               f"Fill {fmt(entry)} · {source}",f"SL {fmt(p['sl'])} ✓ · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}",
               f"ความเสี่ยงประมาณ {fmt(p.get('fill_risk_usdt'))} USDT"]
+    if event=='ENTRY FILL' and p.get('tp1_share')=='0.60':
+        head.append('เป้า TP1 1.22R × 60% · TP2 2R × 40% · BE +0.15R')
     return '\n'.join(head+[p['vote_text'],'★ Candidate · '+tf+' · EMA10/50/200 · RSI14 · Volume'])

@@ -35,9 +35,9 @@ def quote(ticker):
     except (KeyError, TypeError, ValueError): pass
     return None
 
-def plan(entry, risk, side):
+def plan(entry, risk, side, tp2_r=1.68):
     d = 1 if side == 'long' else -1
-    sl, tp1, tp2 = entry-d*risk,entry+d*1.22*risk,entry+d*1.68*risk
+    sl, tp1, tp2 = entry-d*risk,entry+d*1.22*risk,entry+d*tp2_r*risk
     if not all(math.isfinite(i) and i>0 for i in (entry,risk,sl,tp1,tp2)):
         raise ValueError('invalid TH geometry')
     return sl,tp1,tp2
