@@ -515,6 +515,40 @@ class Runner:
         LOG.info('[LIVE TP1] %s BE lock exchange verified=%s',pending['symbol'],p['sl'])
         self.alert(f'🎯 EMA HYBRID — TP1 locked\n{pending["symbol"]} | Remaining {p["qty"]} | SL {p["sl"]} (verified)')
 
+    def review_entry_plan(self,s,p,now):
+        # Only the position manager changes targets, after checking existing exits.
+        if (not p.get('fixed_targets') or p.get('trimmed') or p.get('exit_orders')
+                or p.get('needs_lock') or p.get('plan_review_done')):
+            return
+        age=now-p['opened_at']
+        if age<300 or (p.get('plan_review_5m') and age<600):
+            return
+        meta=p.get('entry_fill_metadata') or {}
+        verified=meta.get('entry_source')=='BITGET_FILL_HISTORY'
+        protected=not p.get('sl_unverified')
+        changed=False
+        if verified and protected:
+            changed=apply_late_history(p,live_xau.xp.RR)
+        if p.get('history_review_required'):
+            status='MISMATCH · คงแผนเดิม ตรวจสอบ Bitget'
+        elif not protected or not verified:
+            status='PENDING · คงแผนเดิม'
+        elif changed:
+            status='UPDATED · ยืนยันราคา Fill แล้ว'
+        else:
+            status='VERIFIED · แผนเดิม'
+        p['plan_review_5m']=True
+        p['plan_review_done']=bool((verified and protected) or age>=600)
+        p['plan_review_at']=now
+        self.t.ledger.save()
+        LOG.info('[EMA PLAN REVIEW] %s age=%ds SL_verified=%s history=%s status=%s',
+                 s,age,protected,verified,status)
+        if changed or not verified or not protected:
+            fmt=self._display_number
+            self.alert(f"EMA HYBRID · {s} · {age//60}m · {status}\n"
+                       f"SL {p['sl']} ({'verified' if protected else 'unverified'}) · "
+                       f"TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}")
+
     async def manage(self,s,p,snap):
         if p.get('strategy_version')!='FIVE_V1':return
         if not p.get('fixed_targets') and apply_late_history(p,live_xau.xp.RR):
@@ -536,6 +570,7 @@ class Runner:
         reason='SL' if stop_hit else ('TP1' if hit1 else 'TP2')
         if not stop_hit and not hit1 and not hit2:
             now=int(time.time())
+            self.review_entry_plan(s,p,now)
             ts=now//900*900
             if now-ts>120 or ts<=max(p['opened_at'],p.get('health_ts',0)):return
             p['health_ts']=ts
@@ -632,6 +667,7 @@ async def run(core):
                 if is_armed:
                     tg.mode='LIVE STARTUP BLOCKED'
                     tg.error(runtime_config)
+        LOG.info('[EMA PLAN] use original levels immediately | review at 5m, retry pending at 10m | preserve SL')
         LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / closed M15 opposite vote >=3 of 5 only')
         last_audit = 0.0
         readiness = {}
