@@ -45,7 +45,7 @@ def enabled(config):
             and not config.get("bitget_demo")
             and config.get("margin_mode") in ("cross", "crossed")
             and config.get("hedge_mode") and config.get("futures")
-            and 0 < config["max_positions"] <= 2 and 0 < config["leverage"] <= 20
+            and 0 < config["max_positions"] <= (5 if config.get("btc_grid") else 2) and 0 < config["leverage"] <= 20
             and os.getenv("PAPER_TRADING", "").strip().lower() == "false"
             and all(str(config.get(k) or "").strip() for k in ("api_key","api_secret","api_passphrase")))
 

@@ -1,0 +1,290 @@
+"""BTC virtual grid. One durable slot per level, native preset TP/SL on live IOC fills."""
+import asyncio
+from collections import Counter
+from decimal import Decimal as D
+import logging
+import time
+
+from .sentinel_live import Live, enabled, positive, verify_access, error_code
+
+BTC = "BTC/USDT:USDT"
+CAP = 5
+FEE = .0006
+log = logging.getLogger("smart_grid")
+
+
+def ema(values, n):
+    v = values[0]
+    for x in values[1:]:
+        v += (x-v)*2/(n+1)
+    return v
+
+
+def indicators(m, h, now):
+    def closed(rows, period):
+        end = now//period*period
+        data = [r for r in rows if r[0] < end][-100:]
+        if len(data) < 60 or any(r[0] != end-(len(data)-i)*period for i,r in enumerate(data)):
+            raise ValueError("stale or missing bars")
+        return data
+    m = closed(m, 900000)
+    h = closed(h, 3600000)
+    c = [positive(r[4]) for r in m]
+    hourly = [positive(r[4]) for r in h]
+    tr = [max(positive(r[2]),p)-min(positive(r[3]),p) for r,p in zip(m[-14:],c[-15:-1])]
+    atr = sum(tr)/14
+    changes = [b-a for a,b in zip(c[-15:],c[-14:])]
+    move = sum(map(abs,changes))
+    rsi = 100*sum(max(d,0) for d in changes)/move if move else 50
+    mid = ema(c,20)
+    spread = ema(hourly,20)-ema(hourly,50)
+    regime = "LONG" if spread > atr else "SHORT" if spread < -atr else "BOTH"
+    if atr <= 0 or atr > .018*mid or tr[-1] > 3*atr or not 20 <= rsi <= 80:
+        regime = "PAUSE"
+    return dict(bar=m[-1][0],mid=mid,step=max(mid*.004,atr*.85),regime=regime,rsi=rsi)
+
+
+def candidate(book, signal, price):
+    legs = book["legs"]
+    a, step = book["anchor"], book["step"]
+    prev = book["last"]
+    if len(legs) >= CAP or signal["regime"] == "PAUSE" or abs(price-a)>5.25*step:
+        return
+    for side, sign in (("long",1),("short",-1)):
+        if signal["regime"] not in ("BOTH",side.upper()):
+            continue
+        if (signal["rsi"]-50)*sign > 15:
+            continue
+        for i in range(1,CAP+1):
+            level = a-sign*i*step
+            key = side+str(i)
+            if key in legs or not (sign*(prev-level)>0 and 0 <= sign*(level-price) <= .25*step):
+                continue
+            # Inner range leg can coexist with a hedge across the midpoint.
+            target = 2.5 if i==1 and signal["regime"]=="BOTH" else 1
+            stop = 4.5 if signal["regime"]!="BOTH" else 2
+            return key,dict(side=side,level=level,tp=level+sign*target*step,
+                            sl=level-sign*stop*step,bar=signal["bar"])
+
+
+def reconcile(legs, positions, plans):
+    # Only infer an exit when both attached plans disappear AND size agrees.
+    actual = Counter()
+    for r in positions:
+        if r["symbol"] == "BTCUSDT" and D(r["total"]):
+            if r["holdSide"] not in ("long","short") or r["posMode"] != "hedge_mode":
+                raise ValueError("hedge mismatch")
+            actual[r["holdSide"]] += D(r["total"])
+    observed = Counter(((p.get("holdSide") or p.get("posSide")),p["planType"],
+                        D(p["triggerPrice"]),D(p["size"])) for p in plans)
+    expected = Counter()
+    keep = {}
+    for k,v in legs.items():
+        qty = D(v["qty"])
+        pair = [(v["side"],name,D(str(v[field])),qty)
+                for name,field in (("profit_plan","tp"),("loss_plan","sl"))]
+        if all(observed[p] == 1 for p in pair):
+            for p in pair:
+                del observed[p]
+            expected[v["side"]] += qty
+            keep[k] = v
+    if observed or actual != expected:
+        raise RuntimeError("BTC position or protection mismatch")
+    return keep
+
+
+class Grid(Live):
+    def init_book(self):
+        if not self.book:
+            self.book.update(legs={},cash=300.,closed=0,cooldown=0)
+            self.save()
+        self.signal = None
+        self.summary = "waiting for BTC data"
+
+    async def paper_exits(self, price, low, high, now):
+        b = self.book
+        for key,v in list(b["legs"].items()):
+            sign = 1 if v["side"]=="long" else -1
+            stop = low<=v["sl"] if sign==1 else high>=v["sl"]
+            take = high>=v["tp"] if sign==1 else low<=v["tp"]
+            if not (stop or take):
+                continue
+            out = (min(price,v["sl"]) if sign==1 else max(price,v["sl"])) if stop else v["tp"]
+            pnl = float(v["qty"])*(sign*(out-v["entry"])-FEE*(out+v["entry"]))
+            b["cash"] += pnl
+            b["closed"] += 1
+            if stop:
+                b["cooldown"] = now+3600
+            del b["legs"][key]
+            self.save()
+            await self.notify(f"{key} {'SL' if stop else 'TP'} exit={out:.1f} net={pnl:+.2f} USDT")
+
+    async def sync(self, now):
+        b = self.book
+        for k,v in list(b["legs"].items()):
+            if v.get("pending"):
+                if BTC not in b:
+                    await self.settle(BTC,v)
+                if v.get("pending"):
+                    if BTC in b:  # base executor's cancelled IOC marker
+                        del b[BTC], b["legs"][k]
+                        self.save()
+                    return False
+        rows = await self.api("position/all-position",marginCoin="USDT")
+        plans = await self.plans(BTC)
+        keep = reconcile(b["legs"],rows,plans)
+        gone = set(b["legs"])-set(keep)
+        if gone:
+            b.update(legs=keep,closed=b["closed"]+len(gone),cooldown=now+900)
+            self.save()
+            await self.notify("BTC confirmed flat levels: "+", ".join(sorted(gone)))
+        return True
+
+    async def enter(self,key,v,price):
+        b = self.book
+        if len(b["legs"])>=CAP or key in b["legs"]:
+            return
+        lev = self.c["leverage"]
+        if self.conn.paper:
+            equity = b["cash"]
+            for leg in b["legs"].values():
+                equity += (price-leg["entry"])*float(leg["qty"])*(1 if leg["side"]=="long" else -1)
+            free = equity-sum(float(l["qty"])*l["entry"]/lev for l in b["legs"].values())
+        else:
+            pending = await self.api("order/orders-pending",BTC)
+            if pending["entrustedList"]:
+                return
+            settings = await self.api("account/account",BTC,marginCoin="USDT")
+            if settings["posMode"]!="hedge_mode":
+                raise RuntimeError("hedge required")
+            if not b["legs"]:
+                await self.conn.setup_futures(BTC)
+                settings = await self.api("account/account",BTC,marginCoin="USDT")
+            self.leverage_for(settings)
+            equity,free = float(settings["accountEquity"]),float(settings["available"])
+        px = self.ex.price_to_precision(BTC,v["level"])
+        entry = positive(px)
+        for field in ("tp","sl"):
+            v[field] = positive(self.ex.price_to_precision(BTC,v[field]))
+        sign = 1 if v["side"]=="long" else -1
+        if not (sign*(v["tp"]-entry)>0 and sign*(entry-price)>=0 and sign*(price-v["sl"])>0):
+            return
+        risk = abs(entry-v["sl"])+entry*.0016
+        base = min(20*lev/entry,free*.9*lev/entry,equity*.005/risk)
+        market = self.ex.market(BTC)
+        limits = market["limits"]
+        minimum = (limits["amount"]["min"] or 0)*positive(market["contractSize"])
+        if base<=0 or base<minimum:
+            return
+        qty = self.size(BTC,base)
+        if float(qty)*entry < (limits["cost"]["min"] or 0):
+            return
+        b["legs"][key] = v
+        if self.conn.paper:
+            v.update(qty=qty,entry=price)
+            self.save()
+            await self.notify(f"{key} entry={price} qty={qty} TP={v['tp']} SL={v['sl']}")
+        else:
+            await self.submit(BTC,v,"entry",qty,orderType="limit",force="ioc",price=px,
+                              presetStopLossPrice=str(v["sl"]),presetStopSurplusPrice=str(v["tp"]))
+            await self.sync(time.time())
+
+    async def tick(self,now):
+        b = self.book
+        if not self.conn.paper and not await self.sync(now):
+            self.summary = "awaiting exchange fill confirmation"
+            return
+        if not self.signal or self.signal["bar"] != (int(now)//900-1)*900000:
+            m = await self.ex.fetch_ohlcv(BTC,"15m",limit=105)
+            h = await self.ex.fetch_ohlcv(BTC,"1h",limit=105)
+            self.signal = indicators(m,h,int(now*1000))
+        s = self.signal
+        price = positive((await self.ex.fetch_ticker(BTC))["last"])
+        if self.conn.paper and b["legs"]:
+            low = high = price
+            start = int(b.get("sample",now)//60)*60000
+            if start < int(now//60)*60000:
+                bars = await self.ex.fetch_ohlcv(BTC,"1m",since=start,limit=200)
+                for row in bars:
+                    if row[0] > b["opened"]*1000:
+                        low,high = min(low,row[3]),max(high,row[2])
+            await self.paper_exits(price,low,high,now)
+        if not b["legs"] and b.get("bar")!=s["bar"]:
+            b.update(anchor=s["mid"],step=s["step"],bar=s["bar"],last=price)
+        pick = candidate(b,s,price) if now>=b["cooldown"] and now-b.get("sample",0)<60 else None
+        b.update(last=price,sample=now)
+        if pick:
+            b["opened"] = now
+            await self.enter(*pick,price)
+        self.save()
+        cash = f" paper cash={b['cash']:.2f}" if self.conn.paper else ""
+        self.summary = (f"BTCUSDT {price:.1f} | {s['regime']} RSI={s['rsi']:.1f} "
+                        f"anchor={b['anchor']:.1f} step={b['step']:.1f} "
+                        f"open={len(b['legs'])}/5 closed={b['closed']}{cash}")
+        if now<b["cooldown"]:
+            self.summary += " cooldown"
+        for k,v in b["legs"].items():
+            self.summary += f"\n{k} entry={v.get('entry','pending')} TP={v['tp']} SL={v['sl']}"
+
+
+async def run(config,telegram):
+    from .connectors.bitget_conn import BitgetConnector
+    c = dict(config,btc_grid=True,max_positions=CAP,symbols=[BTC])
+    paper = c["paper"]
+    mode = "PAPER" if paper else "LIVE"
+    if not 0<c["leverage"]<=20 or (not paper and not enabled(c)):
+        raise RuntimeError("invalid grid settings")
+    conn = BitgetConnector(api_key=c["api_key"],api_secret=c["api_secret"],
+                           passphrase=c["api_passphrase"],paper=paper,futures=True,
+                           leverage=c["leverage"],hedge_mode=True,margin_mode="cross",
+                           demo_trading=False,allow_live_trading=not paper)
+    prefix = "SENTINEL SMART GRID "+mode+" | "
+    async def notify(message):
+        log.info("%s%s",prefix,message)
+        if telegram:
+            try:
+                await telegram._send(prefix+message,parse_mode="")
+            except Exception:
+                log.warning("Telegram unavailable")
+    try:
+        ex = conn._exchange
+        ex.has["fetchCurrencies"] = False
+        await ex.load_markets()
+        market = ex.market(BTC)
+        if not market["linear"] or not market["swap"] or market["settle"]!="USDT":
+            raise RuntimeError("incorrect contract")
+        if not paper:
+            await verify_access(ex,c)
+        grid = Grid(c,conn,[],notify,"/data/btc_grid_"+mode+".json")
+        grid.init_book()
+        if telegram:
+            async def status(text):
+                cmd = text.split()[0].split("@")[0].lower()
+                if cmd in ("/status","/stats","/positions","/balance","/logic","/help"):
+                    msg = grid.summary
+                    if cmd in ("/help","/logic"):
+                        msg = "BTC only | H1 EMA20/50 | M15 EMA20 ATR14 RSI14 | hedge 5 total | TP 1–2.5 steps SL 2–4.5 steps | /stats /positions /balance"
+                    elif cmd=="/balance" and not paper:
+                        account = await grid.api("account/account",BTC,marginCoin="USDT")
+                        msg = f"USDT equity={account['accountEquity']} free={account['available']}"
+                    await notify(msg)
+            telegram._handle_command = status
+            telegram.start_polling(asyncio.get_running_loop())
+        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total")
+        last = 0
+        failed = False
+        while True:
+            try:
+                await grid.tick(time.time())
+                if time.time()-last>=300 or failed:
+                    log.info("%s%s",prefix,grid.summary)
+                    last = time.time()
+                failed = False
+            except Exception as exc:
+                grid.summary = f"scan blocked {type(exc).__name__} code={error_code(exc)}"
+                if not failed:
+                    await notify(grid.summary)
+                failed = True
+            await asyncio.sleep(15)
+    finally:
+        await conn.close()
