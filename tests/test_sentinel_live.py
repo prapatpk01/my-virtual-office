@@ -9,10 +9,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = patch.dict(os.environ,{"PAPER_TRADING":"false","SENTINEL_LIVE_ARMED":"true","BITGET_DEMO":"false"})
+        env = patch.dict(os.environ,{"PAPER_TRADING":"false"})
         env.start()
         self.addCleanup(env.stop)
-        self.config = dict(exchange="bitget",paper=False,bitget_allow_live=True,bitget_demo=False,
+        self.config = dict(exchange="bitget",paper=False,bitget_demo=False,
                            futures=True,hedge_mode=True,margin_mode="cross",max_positions=2,
                            leverage=20,api_key="fake",api_secret="fake",api_passphrase="fake")
         self.conn = SimpleNamespace(paper=False,_exchange=SimpleNamespace(),_raw_symbol=lambda s:s,
@@ -23,9 +23,18 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     def test_guards(self):
         self.assertTrue(enabled(self.config))
-        for k,v in dict(paper=True,bitget_allow_live=False,api_key="",bitget_demo=True,max_positions=3,leverage=21).items():
+        for k,v in dict(paper=True,api_key="",bitget_demo=True,max_positions=3,leverage=21).items():
             self.assertFalse(enabled(dict(self.config,**{k:v})))
-        with patch.dict(os.environ,{"SENTINEL_LIVE_ARMED":"false"}):
+        with patch.dict(os.environ,{"PAPER_TRADING":"true"}):
+            self.assertFalse(enabled(self.config))
+
+    def test_single_switch(self):
+        old=dict(SENTINEL_LIVE_ARMED="false", BITGET_DEMO_TRADING="true",
+                 BITGET_ALLOW_LIVE_TRADING="false", BITGET_READONLY_DIAGNOSTIC="true")
+        for value in ("true","false","0","", "typo"):
+            with patch.dict(os.environ,dict(old,PAPER_TRADING=value),clear=True):
+                self.assertEqual(enabled(self.config),value=="false")
+        with patch.dict(os.environ,{},clear=True):
             self.assertFalse(enabled(self.config))
 
     async def test_timeout_recovery(self):
@@ -83,8 +92,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(params["tradeSide"],"open" if action=="entry" else "close")
                 self.assertEqual(params["marginMode"],"crossed")
 
-    async def test_arm_off_never_writes(self):
-        with patch.dict(os.environ,{"SENTINEL_LIVE_ARMED":"false"}):
+    async def test_paper_never_writes(self):
+        with patch.dict(os.environ,{"PAPER_TRADING":"true"}):
             with self.assertRaises(RuntimeError):
                 await self.bot.api("order/place-order","TEST",True)
         self.conn._private.assert_not_called()

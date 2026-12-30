@@ -84,6 +84,7 @@ def build_config() -> dict:
         api_key = os.environ.get("EXCHANGE_API_KEY", "")
         api_secret = os.environ.get("EXCHANGE_API_SECRET", "")
         api_passphrase = os.environ.get("EXCHANGE_PASSPHRASE", "")
+    paper = os.getenv("PAPER_TRADING", "").strip().lower() != "false"
     return {
         # ── Exchange ──────────────────────────────────────────────────────
         "exchange":         exchange,
@@ -91,9 +92,9 @@ def build_config() -> dict:
         "api_secret":       api_secret,
         "api_passphrase":   api_passphrase,
         "margin_mode":      os.environ.get("MARGIN_MODE", "cross").strip().lower(),
-        "bitget_demo":      _env_bool("BITGET_DEMO_TRADING", False),
-        "bitget_allow_live": _env_bool("BITGET_ALLOW_LIVE_TRADING", False),
-        "paper":            _env_bool("PAPER_TRADING", False),
+        "bitget_demo":      False,
+        "bitget_allow_live": exchange == "bitget" and not paper,
+        "paper":            paper if exchange == "bitget" else _env_bool("PAPER_TRADING", False),
         # OANDA (forex only — leave blank for crypto)
         "oanda_api_key":    os.environ.get("OANDA_API_KEY", ""),
         "oanda_account_id": os.environ.get("OANDA_ACCOUNT_ID", ""),
@@ -736,16 +737,7 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
     """
     if config.get("exchange") != "bitget":
         return "SKIPPED"
-    if not _env_bool("BITGET_READONLY_DIAGNOSTIC", True):
-        return "SKIPPED"
-    if (
-        not config.get("paper")
-        or config.get("bitget_allow_live")
-        or config.get("bitget_demo")
-        or _env_bool("BITGET_LIVE_ARMED", False)
-        or _env_bool("BITGET_DEMO", False)
-        or os.getenv("TRADING_MODE", "").strip().lower() == "live"
-    ):
+    if not config.get("paper"):
         logger.info("[BITGET READ-ONLY] AUTH=NOT_TESTED reason=requires_paper_real_account_unarmed")
         return "BLOCKED"
 
@@ -857,6 +849,8 @@ async def main():
         return await run(config, _make_strategies(config["symbols"], config),
                          _make_telegram(config), _fx_entry_session_status)
     await bitget_readonly_account_diagnostic(config)
+    if config["exchange"] == "bitget" and config["paper"]:
+        config.update(api_key="", api_secret="", api_passphrase="")
     if config.get("strategy_mode") == "trend_confirm":
         old_tf = os.environ.get("CANDLE_TF", "15m")
         if old_tf != "15m":
