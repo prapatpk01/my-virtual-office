@@ -28,6 +28,18 @@ def positive(x):
     return value
 
 
+def clean_bitget_key(raw):
+    # Mobile clipboard / dotenv wrappers. Never change embedded characters.
+    def trim(value):
+        return value.strip().strip("\ufeff\u200b").strip()
+    key = trim(raw)
+    if key.startswith("BITGET_API_KEY="):
+        key = trim(key.split("=", 1)[1])
+    if len(key) >= 2 and (key[0], key[-1]) in (('"','"'), ("'", "'"), ("“","”"), ("‘","’")):
+        key = trim(key[1:-1])
+    return key
+
+
 def enabled(config):
     return (config.get("paper") is False and config.get("exchange") == "bitget"
             and not config.get("bitget_demo")

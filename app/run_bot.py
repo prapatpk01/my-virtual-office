@@ -73,7 +73,10 @@ def build_config() -> dict:
     # Keep the legacy EXCHANGE_API_* values intact for OKX rollback. Bitget
     # credentials are intentionally isolated under BITGET_API_* variables.
     if exchange == "bitget":
-        api_key = os.environ.get("BITGET_API_KEY", "")
+        from trading.sentinel_live import clean_bitget_key
+        raw_key = os.environ.get("BITGET_API_KEY", "")
+        api_key = clean_bitget_key(raw_key)
+        logger.info("Bitget API key formatting normalized=%s", api_key != raw_key)
         api_secret = os.environ.get("BITGET_API_SECRET", "")
         api_passphrase = os.environ.get("BITGET_API_PASSPHRASE", "")
     elif exchange == "okx":
@@ -776,6 +779,8 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
         })
         # Same balance method as Adaptive Trading. CCXT handles product-type
         # normalization and its installed version's signed private endpoint.
+        # Skip unrelated signed currency metadata requests, as in LIVE.
+        account.has["fetchCurrencies"] = False
         balance = await account.fetch_balance({"productType": "USDT-FUTURES"})
         if not isinstance(balance, dict) or "info" not in balance:
             logger.warning("[BITGET READ-ONLY] AUTH=FAILED reason=unexpected_account_response")
@@ -823,6 +828,8 @@ async def bitget_readonly_account_diagnostic(config: dict) -> str:
         import re
         match = re.search(r'["\']code["\']\s*:\s*["\']?([0-9]{5})(?![0-9])', str(exc))
         code = match.group(1) if match else "unavailable"
+        if code == "40037":
+            logger.warning("Bitget production key unknown: check BITGET_API_KEY and real vs demo account")
         logger.warning("[BITGET READ-ONLY] AUTH=FAILED type=%s bitget_code=%s", type(exc).__name__, code)
         return "FAILED"
     finally:

@@ -133,3 +133,12 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         from trading.sentinel_live import credential_status
         for value, status in [("abc","PRESENT"),(" abc","OUTER_WHITESPACE"),('"abc"',"QUOTED"),("abc\u200b","CONTROL_CHARACTER"),("*****","PLACEHOLDER")]:
             self.assertEqual(credential_status(value),status)
+
+
+class KeyFormattingTests(unittest.TestCase):
+    def test_mobile_paste(self):
+        from trading.sentinel_live import clean_bitget_key
+        for raw in ('\ufeff“Ab-12”\u200b', ' BITGET_API_KEY="Ab-12" ', "'Ab-12'", "Ab-12"):
+            self.assertEqual(clean_bitget_key(raw), "Ab-12")
+        self.assertEqual(clean_bitget_key('""'), "")
+        self.assertEqual(clean_bitget_key("A b"), "A b")
