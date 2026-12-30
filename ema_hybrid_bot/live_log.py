@@ -52,8 +52,9 @@ def scan(kind,symbol,ts,q,d,votes,plans):
     count=list(votes.values()).count
     action='SETUP '+('LONG' if d.side==1 else 'SHORT') if d.action=='ENTER' else d.action
     reason='NO_CANDIDATE' if d.reason=='NO_CONFIRMED_MAJORITY' and not plans else d.reason
-    badge=vote_health_badge(d)+' · ' if kind=='HEALTH VOTE' else ''
-    rows=[f"[EMA {kind} 15M] {badge}{root} · {action} · {stamp:%H:%M} KST",
+    badge=vote_health_badge(d)+' · ' if kind in ('HEALTH VOTE','SHOCK VOTE') else ''
+    tf='5M' if kind=='SHOCK VOTE' else '15M'
+    rows=[f"[EMA {kind} {tf}] {badge}{root} · {action} · {stamp:%H:%M} KST",
           f"LONG {count(1)} · SHORT {count(-1)} · NEUTRAL {count(0)} | {reason}",
           f"Px {num(q[0],2 if root in ('BTC','XAU') else 3)} · spread {num(10000*(q[2]-q[1])/q[0])} bps · closed bars"]
     if plans:rows.append('Candidates '+', '.join(plans)+' | selected '+(d.selected or '-'))

@@ -64,9 +64,75 @@ def closed(frame, minutes, ts, minimum, session=False):
         raise ValueError('invalid or stale candle series '+str(minutes))
     return x
 
+@dataclass(frozen=True)
+class ShockWatch:
+    state: str
+    adverse: int = 0
+    threshold: float = 0.
+    atr: float = 0.
+    range_atr: float = 0.
+    volume_ratio: float = 0.
+
+    def still_adverse(self,q):
+        if self.state!='CONFIRMED' or not q:
+            return False
+        last,bid,ask=q
+        return (all(isfinite(x) for x in q) and 0<bid<=ask and last>0
+                and ask-bid<=0.15*self.atr
+                and min(self.adverse*x for x in q)>=self.threshold)
+
+
+def reversal_watch(frame, ts, opened_at, held):
+    """Two consecutive CLOSED M5 bars, using only pre-shock baselines.
+    A transient wick/reclaim is never a fast-exit signal. No order action here.
+    """
+    if held not in (-1,1) or ts%300 or ts-300<opened_at:
+        return ShockWatch('NONE')
+    x=closed(frame,5,ts,40)
+    if (x.volume<0).any():
+        raise ValueError('invalid M5 volume')
+    adverse=-held
+
+    def impulse(i):
+        bar=x.iloc[i]
+        pre=x.iloc[:len(x)+i]
+        prev=pre.close.shift()
+        tr=pd.concat([pre.high-pre.low,(pre.high-prev).abs(),(pre.low-prev).abs()],axis=1).max(axis=1)
+        atr=float(tr.tail(14).mean())
+        vol=float(pre.volume.tail(20).median())
+        if not atr>0 or not vol>0:
+            return None
+        level=float((-pre.low if adverse==-1 else pre.high).tail(8).max())
+        body=adverse*(bar.close-bar.open)
+        extent=bar.high-bar.low
+        extreme=adverse*(bar.low if adverse==-1 else bar.high)
+        close=adverse*bar.close
+        if (extent>=1.8*atr and body>=1.0*atr and bar.volume>=1.8*vol
+            and extreme-close<=0.25*extent and close>=level+0.10*atr):
+            return atr,level,body,close,extent/atr,float(bar.volume/vol)
+        return None
+
+    # Only a shock whose entire bar was after the fill can accelerate voting.
+    prior=impulse(-2) if ts-600>=opened_at else None
+    if prior:
+        atr,level,body,close,ra,vr=prior
+        c=x.iloc[-1]
+        nxt=adverse*c.close
+        # No structural reclaim; continued adverse close or adverse real body.
+        if (nxt>=max(level+0.10*atr,close-0.25*body)
+            and (nxt>=close+0.05*atr or adverse*(c.close-c.open)>=0.20*atr)):
+            return ShockWatch('CONFIRMED',adverse,max(level+0.10*atr,nxt-0.25*body),atr,ra,vr)
+        return ShockWatch('RECOVERED',adverse,atr=atr,range_atr=ra,volume_ratio=vr)
+    latest=impulse(-1)
+    if latest:
+        atr,_,_,_,ra,vr=latest
+        return ShockWatch('WATCH',adverse,atr=atr,range_atr=ra,volume_ratio=vr)
+    return ShockWatch('NONE')
+
+
 def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
     m5,m,h,h4=[closed(x,n,ts,k,symbol in ("CLUSDT","XAUUSDT")) for x,n,k in zip(frames,(5,15,60,240),(80,202,203,40))]
-    if not 0<bid<=ask or not isfinite(ask) or ts%900:
+    if not 0<bid<=ask or not isfinite(ask) or ts%(300 if held else 900):
         raise ValueError('invalid quote or time')
     def fb(x,step):
         return [fib.Bar(int(t.timestamp()-step)*1000,*row) for t,*row in x.itertuples(name=None)]
@@ -130,7 +196,10 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
         LOG.warning('[EMA LOG] %s details unavailable %s',symbol,type(exc).__name__)
     return decision,votes,plans
 
-async def poll(bot,s,data,pair,ts,q,held=0):
-    m5,h4=await asyncio.gather(bot._frame(s,'5m',5),bot._frame(s,'4h',240))
+async def poll(bot,s,data,pair,ts,q,held=0,*,m5=None):
+    if m5 is None:
+        m5,h4=await asyncio.gather(bot._frame(s,'5m',5),bot._frame(s,'4h',240))
+    else:
+        h4=await bot._frame(s,'4h',240)
     return await asyncio.to_thread(evaluate,pair,s.split('/')[0].removesuffix('USDT')+'USDT',
                                    (m5,data[0],data[1],h4),ts,q[1],q[2],held)

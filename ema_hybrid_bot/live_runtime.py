@@ -584,23 +584,48 @@ class Runner:
         hit2=not stop_hit and p['tp2']>0 and d*(px-p['tp2'])>=0
         hit1=not stop_hit and not hit2 and not p['trimmed'] and p['tp1']>0 and d*(px-p['tp1'])>=0
         reason='SL' if stop_hit else ('TP1' if hit1 else 'TP2')
+        shock=None
         if not stop_hit and not hit1 and not hit2:
             now=int(time.time())
             self.review_entry_plan(s,p,now)
             ts=now//900*900
-            if now-ts>120 or ts<=max(p['opened_at'],p.get('health_ts',0)):return
-            p['health_ts']=ts
+            regular=now-ts<=120 and ts>max(p['opened_at'],p.get('health_ts',0))
+            m5=None
+            if regular:
+                p['health_ts']=ts
+            else:
+                ts=now//300*300
+                if (ts%900==0 or now-ts>120 or ts-300<p['opened_at']
+                    or ts<=p.get('shock_check_ts',0)):return
+                p['shock_check_ts']=ts
+                try:
+                    m5=await self._frame(s,'5m',5)
+                    shock=five_vote.reversal_watch(m5,ts,p['opened_at'],d)
+                except Exception:
+                    LOG.exception('[EMA SHOCK 5M] %s data unavailable; normal protection unchanged',s)
+                    return
+                if shock.state=='NONE':return
+                LOG.info('[EMA SHOCK 5M] %s · %s · %s · range %.2f ATR · volume %.2fx',
+                         '🔴 CONFIRMED' if shock.state=='CONFIRMED' else ('🟢 RECOVERED' if shock.state=='RECOVERED' else '🟠 WATCH'),
+                         s,p['side'].upper(),shock.range_atr,shock.volume_ratio)
+                if not shock.still_adverse(q):
+                    if shock.state=='CONFIRMED':
+                        LOG.info('[EMA SHOCK 5M] %s · quote reclaimed or spread wide · HOLD fast path',s)
+                    return
             try:
                 data=await pr.frames(self,s)
-                pair=pr.evaluate(self,s,data,ticker,ts,self.data['states'].get(s,{}),True)
-                decision,votes,plans=await five_vote.poll(self,s,data,pair,ts,q,d)
+                pair=pr.evaluate(self,s,data,ticker,ts//900*900,self.data['states'].get(s,{}),True)
+                if regular:
+                    decision,votes,plans=await five_vote.poll(self,s,data,pair,ts,q,d)
+                else:
+                    decision,votes,plans=await five_vote.poll(self,s,data,pair,ts,q,d,m5=m5)
             except Exception:
                 LOG.exception('[FIVE HEALTH] %s unavailable; keep native protection',s)
                 return
             p['health_votes']=votes
             p['health_action']=decision.action
             self.t.ledger.save()
-            self.log_vote('HEALTH VOTE',s,ts,q,decision,votes,plans)
+            self.log_vote('HEALTH VOTE' if regular else 'SHOCK VOTE',s,ts,q,decision,votes,plans)
             if decision.action!='EXIT' or five_vote.decide(votes,{},held=d).action!='EXIT' or time.time()-ts>120:return
             reason='HEALTH_EXIT'
         trim=self.amount(s,qty*Decimal(p.get('tp1_share','0.70'))) if hit1 else qty
@@ -610,7 +635,20 @@ class Runner:
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if self.data['positions'].get(s) is not p or positive(p['qty'])!=qty:return
         if reason=='SL' and not p.get('sl_unverified'):return
-        if reason=='HEALTH_EXIT' and time.time()-ts>120:return
+        if reason=='HEALTH_EXIT':
+            if time.time()-ts>120:return
+            if shock is not None:
+                # A short shock may already have reversed during the council / GETs.
+                try:
+                    current=pr.quote(await self.t.ex.fetch_ticker(s))
+                except Exception:
+                    LOG.warning('[EMA SHOCK 5M] %s · fresh quote unavailable · no fast exit',s)
+                    p['health_action']='WAIT';self.t.ledger.save()
+                    return
+                if time.time()-ts>120 or not shock.still_adverse(current):
+                    LOG.info('[EMA SHOCK 5M] %s · recovery/stale quote · fast exit cancelled',s)
+                    p['health_action']='HOLD';self.t.ledger.save()
+                    return
         actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,new_client_oid(),reason=reason)
         if actual!=trim:raise ValueError('close fill mismatch')
         p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
@@ -671,7 +709,7 @@ async def run(core):
                 LOG.info('[EMA SYSTEM] V5.1 · CONFIG PASS · %s  │  '
                          'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s  │  '
                          'Cost ≤ %sR · net RR ≥ %s · TP1 1.22R (60%%) · TP2 %sR (40%%) · BE +0.15R  │  '
-                         'Scan & vote 15M · health snapshot 5M · system 30M or change  │  '
+                         'Scan & vote 15M · health snapshot 5M · confirmed shock M5 fast vote · system 30M or change  │  '
                          'TH 15M/1H (CL 30M/2H) · EMA/Regime/Fib 15M/1H · SMC 5M/15M/1H/4H',
                          ' '.join(pr.root(s) for s in candidate.symbols),lr.TARGET,lr.HARD_CAP,
                          pilot_slots(t.env) if pilot else 4,LIVE_COST_CAP,LIVE_MIN_NET_RR,TP2_R)
@@ -685,7 +723,7 @@ async def run(core):
                     tg.mode='LIVE STARTUP BLOCKED'
                     tg.error(runtime_config)
         LOG.info('[EMA PLAN] use original levels immediately | review at 5m, retry pending at 10m | preserve SL')
-        LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / closed M15 opposite vote >=3 of 5 only')
+        LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / opposite vote >=3 of 5 only (M15 or confirmed M5 shock + fresh quote)')
         last_audit = 0.0
         readiness = {}
         while True:
