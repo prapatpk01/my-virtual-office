@@ -108,3 +108,26 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dow(rows),"LONG")
         self.assertEqual(dow([[0,0,30-r[3],30-r[2],30-r[4]] for r in rows]),"SHORT")
         self.assertEqual(wilder([1,2,3,4,6],4),3.375)
+
+    def test_turns(self):
+        from trading.smart_grid import setup
+        up=("LONG","RANGE","LONG",3,2,1)
+        down=("RANGE","SHORT","SHORT",1,2,3)
+        self.assertEqual(setup(*up,18,24,1),("LONG","OS_REBOUND"))
+        self.assertEqual(setup(*down,85,77,-1),("SHORT","OB_REJECTION"))
+        self.assertEqual(setup(*up,30,36,1)[0],"LONG")
+        self.assertEqual(setup(*down,70,63,-1)[0],"SHORT")
+        self.assertEqual(setup(*up,22,14,-1)[0],"PAUSE")
+        self.assertEqual(setup(*down,74,88,1)[0],"PAUSE")
+        self.assertEqual(setup(*up,23,34,-1)[0],"PAUSE")
+        self.assertEqual(setup("LONG","SHORT","LONG",3,2,1,20,25,1)[0],"PAUSE")
+        self.assertEqual(setup(*down,20,25,1)[0],"PAUSE")
+        self.assertEqual(setup(*up,90,82,-1)[0],"PAUSE")
+
+    def test_turn_price_and_repeat(self):
+        s=dict(self.s,trigger="OS_REBOUND",regime="LONG",rsi=22)
+        self.b["last"]=99500
+        self.assertIsNotNone(candidate(self.b,s,99500))
+        self.assertIsNone(candidate(self.b,s,99600))
+        self.b["turn_bar"]=1
+        self.assertIsNone(candidate(self.b,s,99500))

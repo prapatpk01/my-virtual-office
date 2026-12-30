@@ -54,6 +54,27 @@ def wilder(values,n):
     return avg
 
 
+def rsi4(changes):
+    gain = wilder([max(d,0) for d in changes],4)
+    loss = wilder([max(-d,0) for d in changes],4)
+    return 100*gain/(gain+loss) if gain+loss else 50
+
+
+def setup(hour,quarter,micro,fast,medium,slow,previous,rsi,body):
+    # Keep the original Dow and EMA filters on every reversal.
+    if previous<=30 and previous<rsi<=50 and body>0:
+        side = direction(hour,quarter,micro,fast,medium,slow,50)
+        return ("LONG" if side=="LONG" else "PAUSE"),"OS_REBOUND"
+    if previous>=70 and previous>rsi>=50 and body<0:
+        side = direction(hour,quarter,micro,fast,medium,slow,50)
+        return ("SHORT" if side=="SHORT" else "PAUSE"),"OB_REJECTION"
+    if rsi<=30 or rsi>=70:
+        return "PAUSE",("OS_WAIT" if rsi<=30 else "OB_WAIT")
+    if (previous<=30 and rsi<=50) or (previous>=70 and rsi>=50):
+        return "PAUSE","WAIT_CANDLE"
+    return direction(hour,quarter,micro,fast,medium,slow,rsi),"PULLBACK"
+
+
 def indicators(m,q,h,now):
     def closed(rows, period):
         end = now//period*period
@@ -69,17 +90,16 @@ def indicators(m,q,h,now):
     tr = [max(positive(r[2]),p)-min(positive(r[3]),p) for r,p in zip(m[1:],c)]
     atr = wilder(tr,14)
     changes = [b-a for a,b in zip(c,c[1:])]
-    gain = wilder([max(d,0) for d in changes],4)
-    loss = wilder([max(-d,0) for d in changes],4)
-    rsi = 100*gain/(gain+loss) if gain+loss else 50
+    prev,rsi = rsi4(changes[:-1]),rsi4(changes)
     fast,medium,slow = [ema(c,n) for n in (9,21,55)]
-    regime = direction(hour,quarter,micro,fast,medium,slow,rsi)
+    regime,trigger = setup(hour,quarter,micro,fast,medium,slow,prev,rsi,c[-1]-positive(m[-1][1]))
     if atr<=0 or atr>.018*medium or tr[-1]>3*atr:
         regime = "PAUSE"
     step = max(medium*.004,atr*.85)
     # First pullback at EMA9, subsequent levels one grid step deeper.
-    mid = fast + {"LONG":1,"SHORT":-1,"PAUSE":0}[regime]*step
-    return dict(bar=m[-1][0],mid=mid,step=step,regime=regime,rsi=rsi,
+    first = c[-1] if trigger in ("OS_REBOUND","OB_REJECTION") else fast
+    mid = first + {"LONG":1,"SHORT":-1,"PAUSE":0}[regime]*step
+    return dict(bar=m[-1][0],mid=mid,step=step,regime=regime,rsi=rsi,trigger=trigger,
                 hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow))
 
 
@@ -89,6 +109,8 @@ def candidate(book, signal, price):
     prev = book["last"]
     if len(legs) >= CAP or signal["regime"] == "PAUSE" or abs(price-a)>5.25*step:
         return
+    if signal.get("trigger") in ("OS_REBOUND","OB_REJECTION") and book.get("turn_bar")==signal["bar"]:
+        return
     for side, sign in (("long",1),("short",-1)):
         if signal["regime"] not in ("BOTH",side.upper()):
             continue
@@ -97,7 +119,9 @@ def candidate(book, signal, price):
         for i in range(1,CAP+1):
             level = a-sign*i*step
             key = side+str(i)
-            if key in legs or not (sign*(prev-level)>0 and 0 <= sign*(level-price) <= .25*step):
+            confirmed = (signal.get("trigger") in ("OS_REBOUND","OB_REJECTION")
+                         and i==1 and not legs and book.get("turn_bar")!=signal["bar"])
+            if key in legs or not ((confirmed or sign*(prev-level)>0) and 0 <= sign*(level-price) <= .25*step):
                 continue
             # Inner range leg can coexist with a hedge across the midpoint.
             target = 2.5 if i==1 and signal["regime"]=="BOTH" else 1
@@ -249,18 +273,20 @@ class Grid(Live):
                     if row[0] > b["opened"]*1000:
                         low,high = min(low,row[3]),max(high,row[2])
             await self.paper_exits(price,low,high,now)
-        if not b["legs"] and (b.get("bar")!=s["bar"] or b.get("model")!="M5"):
-            b["model"]="M5"
+        if not b["legs"] and (b.get("bar")!=s["bar"] or b.get("model")!="M5_RSI_TURN"):
+            b["model"]="M5_RSI_TURN"
             b.update(anchor=s["mid"],step=s["step"],bar=s["bar"],last=price)
         pick = candidate(b,s,price) if now>=b["cooldown"] and now-b.get("sample",0)<60 else None
         b.update(last=price,sample=now)
         if pick:
+            if s["trigger"] in ("OS_REBOUND","OB_REJECTION"):
+                b["turn_bar"] = s["bar"]
             b["opened"] = now
             await self.enter(*pick,price)
         self.save()
         cash = f" paper cash={b['cash']:.2f}" if self.conn.paper else ""
         self.summary = (f"BTCUSDT {price:.1f} H1={s['hour']} M15={s['quarter']} M5={s['micro']} "
-                        f"{s['regime']} EMA9/21/55={'/'.join(format(v,'.1f') for v in s['ema'])} ATR14={s['atr']:.1f} RSI4={s['rsi']:.1f} "
+                        f"{s['regime']} {s['trigger']} EMA9/21/55={'/'.join(format(v,'.1f') for v in s['ema'])} ATR14={s['atr']:.1f} RSI4={s['rsi']:.1f} "
                         f"anchor={b['anchor']:.1f} step={b['step']:.1f} "
                         f"open={len(b['legs'])}/5 closed={b['closed']}{cash}")
         if now<b["cooldown"]:
@@ -305,7 +331,7 @@ async def run(config,telegram):
                 if cmd in ("/status","/stats","/positions","/balance","/logic","/help"):
                     msg = grid.summary
                     if cmd in ("/help","/logic"):
-                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | hedge 5 total | TP 1 step SL 4.5 steps | /stats /positions /balance"
+                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | TP 1 step SL 4.5 steps | /stats /positions /balance"
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
