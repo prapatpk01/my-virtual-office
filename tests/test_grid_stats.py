@@ -45,9 +45,40 @@ class StatsTests(unittest.TestCase):
             advance(b,s,p,200)
         b=json.loads(json.dumps(b))
         msg=stats(b,s,True,201)
-        self.assertEqual(msg.count("Entry "),5)
+        self.assertEqual(msg.count("POSITION #"),5)
+        self.assertEqual(msg.count("Entry "),6) # 5 legs + Avg Entry
         self.assertIn("10/10",msg)
         self.assertIn(f"Equity ≈ {b['cash']+b['floating']:.4f}",msg)
         self.assertLess(len(msg.encode("utf-16-le"))//2,3800)
         b["basket"].pop("times")
         self.assertIn("5/5",stats(b,s,True,201))
+
+    def test_individual_then_basket_summary(self):
+        from trading.grid_stats import basket_positions
+        from trading.basket_grid import advance,leg_values
+        b=self.b
+        b["v2"]=True
+        s=dict(hour="SHORT",bar=1,atr=100,rsi=71,trigger="RSI4")
+        for p,t in [(50000,100),(50200,160),(50090,220)]:
+            advance(b,s,p,t)
+        a=b["basket"]
+        self.assertEqual(len(a["fills"]),2)
+        msg=basket_positions(b)
+        self.assertIn("POSITION #1 · SHORT · LOSS",msg)
+        self.assertIn("POSITION #2 · SHORT · PROFIT",msg)
+        self.assertIn("Entry 50,000.0",msg)
+        self.assertIn("Entry 50,200.0",msg)
+        self.assertEqual(msg.count("TP ≈"),2)
+        self.assertIn("Avg Entry 50,100.0",msg)
+        self.assertIn(f"Total Qty {2*a['unit']:.4f} BTC",msg)
+        self.assertIn(f"Open Net PnL {b['floating']:+.4f} USDT",msg)
+        self.assertGreater(msg.index("BASKET SUMMARY"),msg.index("POSITION #2"))
+        self.assertIn("SL 51,000.0",msg)
+        a.pop("times")
+        self.assertEqual(basket_positions(b).count("Opened —"),2)
+        advance(b,s,50400,280)
+        msg=basket_positions(b)
+        self.assertEqual(msg.count("Basket exit ≈"),3)
+        self.assertNotIn("TP ≈",msg)
+        self.assertIn("Avg Entry 50,200.0",msg)
+        self.assertIn("Basket Breakeven",msg)

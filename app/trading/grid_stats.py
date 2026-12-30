@@ -121,25 +121,40 @@ def basket_positions(b):
     n=len(a["fills"])
     q=a["unit"]
     side="LONG" if a["d"]==1 else "SHORT"
-    avg=sum(a["fills"])/n
+    total_qty=n*q
+    avg=sum(entry*q for entry in a["fills"])/total_qty
     realized=a.get("realized",0)
     v=next(iter(b["legs"].values()))
-    lines.extend([f"{side} · {n}/5 ไม้ · {n*q:.4f} BTC · {b.get('entry_reason','—')}",
-                  f"เปิด {stamp(a.get('opened'))} · {a.get('setup') or '—'}",
-                  f"Avg {avg:,.1f} · ล่าสุด {p:,.1f}",
-                  f"สุทธิไม้เปิด ≈ {b['floating']:+.4f} USDT",
-                  f"ทยอยปิด {realized:+.4f} · รวมรอบ ≈ {realized+b['floating']:+.4f}",
-                  f"SL รวม {a['stop']:,.1f} · งบเสี่ยง {a['risk']:.4f} USDT",
-                  f"ระยะ Grid {b['step']:,.1f}"+(f" · ระดับถัดไป {a['fills'][0]-a['d']*n*b['step']:,.1f}" if n<5 else " · เต็มแล้ว")])
-    if n>=3:
-        lines.append(f"ปิดรวมเมื่อสุทธิไม้เปิด > 0 · คุ้มทุน ≈ {v['tp']:,.1f}")
-    else:
-        lines.append("ปิดรายไม้เมื่อสุทธิ > 0.45R")
+    d=a["d"]
     times=a.get("times") or [None]*n
+    lines.extend([f"{side} · {n}/5 ไม้ · {b.get('entry_reason','—')}",
+                  f"Market {p:,.1f} · Setup {a.get('setup') or '—'}",
+                  "Exit: รายไม้เมื่อสุทธิ > 0.45R" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด > 0"])
+    total_net=0.0
     for i,entry in enumerate(a["fills"]):
         net,risk,tp=leg_values(a,entry,p)
-        lines.append(f"{color(net)} #{i+1} Entry {entry:,.1f} · {q:.4f} BTC · {stamp(times[i])}")
-        lines.append(f"   {net:+.4f} USDT · {net/risk:+.2f}R"+(f" · TP ≈ {tp:,.1f}" if n<=2 else ""))
+        total_net+=net
+        when=stamp(times[i] if i<len(times) else None)
+        status="PROFIT" if net>0 else "LOSS" if net<0 else "FLAT"
+        lines.extend(["",
+                      f"{color(net)} POSITION #{i+1} · {side} · {status}",
+                      f"Entry {entry:,.1f} · Qty {q:.4f} BTC",
+                      f"Opened {when} KST" if when!="—" else "Opened —",
+                      f"TP ≈ {tp:,.1f} · SL {a['stop']:,.1f}" if n<=2 else f"Basket exit ≈ {v['tp']:,.1f} · SL {a['stop']:,.1f}",
+                      f"Net PnL {net:+.4f} USDT · {net/risk:+.2f}R"])
+    lines.extend(["","━━━━━━━━━━━━━━━━",
+                  f"Σ BASKET SUMMARY · {side} · {n}/5",
+                  f"Avg Entry {avg:,.1f}",
+                  f"Total Qty {total_qty:.4f} BTC · Notional {total_qty*p:,.2f} USDT",
+                  f"{color(total_net)} Open Net PnL {total_net:+.4f} USDT",
+                  f"ทยอยปิด {realized:+.4f} · รวมรอบ ≈ {realized+total_net:+.4f} USDT",
+                  f"Basket SL {a['stop']:,.1f} · งบเสี่ยง {a['risk']:.4f} USDT",
+                  f"ระยะ Grid {b['step']:,.1f}"+(f" · ระดับถัดไป {a['fills'][0]-d*n*b['step']:,.1f}" if n<5 else " · เต็มแล้ว")])
+    if n>=3:
+        lines.append(f"Basket Breakeven ≈ {v['tp']:,.1f} · ต้องสุทธิ > 0")
+    else:
+        lines.append("TP แยกรายไม้ตามที่แสดงด้านบน")
+    lines.append("PnL สุทธิหลังต้นทุนจำลอง ณ ราคาล่าสุด")
     return "\n".join(lines)
 
 
