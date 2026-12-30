@@ -20,28 +20,67 @@ def ema(values, n):
     return v
 
 
-def indicators(m, h, now):
+def dow(rows):
+    # A swing needs two completed bars on either side.
+    def pivots(col, sign):
+        x = [sign*positive(r[col]) for r in rows]
+        return [sign*x[i] for i in range(2,len(x)-2)
+                if x[i]>max(x[i-2:i]) and x[i]>max(x[i+1:i+3])]
+    hi,lo = pivots(2,1),pivots(3,-1)
+    if min(len(hi),len(lo))<2:
+        return "UNKNOWN"
+    if hi[-1]>hi[-2] and lo[-1]>lo[-2] and rows[-1][4]>=lo[-1]:
+        return "LONG"
+    if hi[-1]<hi[-2] and lo[-1]<lo[-2] and rows[-1][4]<=hi[-1]:
+        return "SHORT"
+    return "RANGE"
+
+
+def direction(hour,quarter,micro,fast,medium,slow,rsi):
+    if "UNKNOWN" in (hour,quarter,micro):
+        return "PAUSE"
+    for side,stack,ok in (("LONG",fast>medium>slow,30<=rsi<=65),
+                          ("SHORT",fast<medium<slow,35<=rsi<=70)):
+        if (stack and ok and micro==side and side in (hour,quarter)
+                and all(x in (side,"RANGE") for x in (hour,quarter))):
+            return side
+    return "PAUSE"
+
+
+def wilder(values,n):
+    avg = sum(values[:n])/n
+    for v in values[n:]:
+        avg += (v-avg)/n
+    return avg
+
+
+def indicators(m,q,h,now):
     def closed(rows, period):
         end = now//period*period
-        data = [r for r in rows if r[0] < end][-100:]
-        if len(data) < 60 or any(r[0] != end-(len(data)-i)*period for i,r in enumerate(data)):
+        data = [r for r in rows if r[0] < end][-200:]
+        if len(data)<60 or any(r[0]!=end-(len(data)-i)*period for i,r in enumerate(data)):
             raise ValueError("stale or missing bars")
         return data
-    m = closed(m, 900000)
-    h = closed(h, 3600000)
+    m = closed(m,300000)
+    quarter = dow(closed(q,900000))
+    hour = dow(closed(h,3600000))
+    micro = dow(m)
     c = [positive(r[4]) for r in m]
-    hourly = [positive(r[4]) for r in h]
-    tr = [max(positive(r[2]),p)-min(positive(r[3]),p) for r,p in zip(m[-14:],c[-15:-1])]
-    atr = sum(tr)/14
-    changes = [b-a for a,b in zip(c[-15:],c[-14:])]
-    move = sum(map(abs,changes))
-    rsi = 100*sum(max(d,0) for d in changes)/move if move else 50
-    mid = ema(c,20)
-    spread = ema(hourly,20)-ema(hourly,50)
-    regime = "LONG" if spread > atr else "SHORT" if spread < -atr else "BOTH"
-    if atr <= 0 or atr > .018*mid or tr[-1] > 3*atr or not 20 <= rsi <= 80:
+    tr = [max(positive(r[2]),p)-min(positive(r[3]),p) for r,p in zip(m[1:],c)]
+    atr = wilder(tr,14)
+    changes = [b-a for a,b in zip(c,c[1:])]
+    gain = wilder([max(d,0) for d in changes],4)
+    loss = wilder([max(-d,0) for d in changes],4)
+    rsi = 100*gain/(gain+loss) if gain+loss else 50
+    fast,medium,slow = [ema(c,n) for n in (9,21,55)]
+    regime = direction(hour,quarter,micro,fast,medium,slow,rsi)
+    if atr<=0 or atr>.018*medium or tr[-1]>3*atr:
         regime = "PAUSE"
-    return dict(bar=m[-1][0],mid=mid,step=max(mid*.004,atr*.85),regime=regime,rsi=rsi)
+    step = max(medium*.004,atr*.85)
+    # First pullback at EMA9, subsequent levels one grid step deeper.
+    mid = fast + {"LONG":1,"SHORT":-1,"PAUSE":0}[regime]*step
+    return dict(bar=m[-1][0],mid=mid,step=step,regime=regime,rsi=rsi,
+                hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow))
 
 
 def candidate(book, signal, price):
@@ -194,10 +233,11 @@ class Grid(Live):
         if not self.conn.paper and not await self.sync(now):
             self.summary = "awaiting exchange fill confirmation"
             return
-        if not self.signal or self.signal["bar"] != (int(now)//900-1)*900000:
-            m = await self.ex.fetch_ohlcv(BTC,"15m",limit=105)
-            h = await self.ex.fetch_ohlcv(BTC,"1h",limit=105)
-            self.signal = indicators(m,h,int(now*1000))
+        if not self.signal or self.signal["bar"] != (int(now)//300-1)*300000:
+            m = await self.ex.fetch_ohlcv(BTC,"5m",limit=205)
+            q = await self.ex.fetch_ohlcv(BTC,"15m",limit=205)
+            h = await self.ex.fetch_ohlcv(BTC,"1h",limit=205)
+            self.signal = indicators(m,q,h,int(now*1000))
         s = self.signal
         price = positive((await self.ex.fetch_ticker(BTC))["last"])
         if self.conn.paper and b["legs"]:
@@ -209,7 +249,8 @@ class Grid(Live):
                     if row[0] > b["opened"]*1000:
                         low,high = min(low,row[3]),max(high,row[2])
             await self.paper_exits(price,low,high,now)
-        if not b["legs"] and b.get("bar")!=s["bar"]:
+        if not b["legs"] and (b.get("bar")!=s["bar"] or b.get("model")!="M5"):
+            b["model"]="M5"
             b.update(anchor=s["mid"],step=s["step"],bar=s["bar"],last=price)
         pick = candidate(b,s,price) if now>=b["cooldown"] and now-b.get("sample",0)<60 else None
         b.update(last=price,sample=now)
@@ -218,7 +259,8 @@ class Grid(Live):
             await self.enter(*pick,price)
         self.save()
         cash = f" paper cash={b['cash']:.2f}" if self.conn.paper else ""
-        self.summary = (f"BTCUSDT {price:.1f} | {s['regime']} RSI={s['rsi']:.1f} "
+        self.summary = (f"BTCUSDT {price:.1f} H1={s['hour']} M15={s['quarter']} M5={s['micro']} "
+                        f"{s['regime']} EMA9/21/55={'/'.join(format(v,'.1f') for v in s['ema'])} ATR14={s['atr']:.1f} RSI4={s['rsi']:.1f} "
                         f"anchor={b['anchor']:.1f} step={b['step']:.1f} "
                         f"open={len(b['legs'])}/5 closed={b['closed']}{cash}")
         if now<b["cooldown"]:
@@ -263,7 +305,7 @@ async def run(config,telegram):
                 if cmd in ("/status","/stats","/positions","/balance","/logic","/help"):
                     msg = grid.summary
                     if cmd in ("/help","/logic"):
-                        msg = "BTC only | H1 EMA20/50 | M15 EMA20 ATR14 RSI14 | hedge 5 total | TP 1–2.5 steps SL 2–4.5 steps | /stats /positions /balance"
+                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | hedge 5 total | TP 1 step SL 4.5 steps | /stats /positions /balance"
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"

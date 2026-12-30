@@ -63,13 +63,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     def test_closed(self):
         def bars(t):
             return [[i*t,100,101,99,100] for i in range(401)]
-        m,h=bars(900000),bars(3600000)[:101]
+        m=[[i*300000,100,101,99,100] for i in range(1201)]
+        q,h=bars(900000),bars(3600000)[:101]
         now=360000000
-        s=indicators(m,h,now)
+        s=indicators(m,q,h,now)
         m[-1][4]=10000
-        self.assertEqual(indicators(m,h,now),s)
+        self.assertEqual(indicators(m,q,h,now),s)
         with self.assertRaises(ValueError):
-            indicators(m[:-2],h,now)
+            indicators(m[:-2],q,h,now)
 
     async def test_range_hedge_path(self):
         for p in (99500,100500):
@@ -86,3 +87,24 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             self.b["last"]=p
         self.assertEqual(len(self.b["legs"]),5)
         self.assertIsNone(candidate(self.b,self.s,97000))
+
+    def test_bias(self):
+        from trading.smart_grid import direction
+        for h,q,m,x,r,expected in [
+            ("LONG","RANGE","LONG",(3,2,1),45,"LONG"),
+            ("SHORT","SHORT","SHORT",(1,2,3),60,"SHORT"),
+            ("LONG","SHORT","LONG",(3,2,1),50,"PAUSE"),
+            ("LONG","LONG","SHORT",(3,2,1),50,"PAUSE"),
+            ("LONG","LONG","LONG",(3,1,2),50,"PAUSE"),
+            ("LONG","LONG","LONG",(3,2,1),75,"PAUSE"),
+            ("RANGE","RANGE","SHORT",(1,2,3),50,"PAUSE")]:
+            self.assertEqual(direction(h,q,m,*x,r),expected)
+
+    def test_confirmed_swings(self):
+        from trading.smart_grid import dow,wilder
+        prices=[10,11,14,11,9,12,16,14,11,13,14]
+        rows=[[0,p,p+1,p-1,p] for p in prices]
+        self.assertEqual(dow(rows[:-1]),"UNKNOWN")
+        self.assertEqual(dow(rows),"LONG")
+        self.assertEqual(dow([[0,0,30-r[3],30-r[2],30-r[4]] for r in rows]),"SHORT")
+        self.assertEqual(wilder([1,2,3,4,6],4),3.375)
