@@ -170,9 +170,43 @@ class Grid(Live):
         if not self.book:
             self.book.update(legs={},cash=300.,closed=0,cooldown=0)
             self.save()
+        self.telegram = None
+        self.chart_tasks = set()
+        self.candles = []
         self.bias_cache = {}
         self.signal = None
         self.summary = "waiting for BTC data"
+
+    async def entry_alert(self,v):
+        key = next((k for k,x in self.book["legs"].items() if x is v),v["side"])
+        mode = "PAPER" if self.conn.paper else "LIVE"
+        msg = (f"BTCUSDT M5 | {key.upper()} | {v['qty']} BTC\n"
+               f"Entry {v['entry']:,.1f}   TP {v['tp']:,.1f}   SL {v['sl']:,.1f}")
+        snap = v.get("chart_signal") or self.signal
+        if not self.telegram or not snap:
+            return await self.notify(msg)
+        msg += (f"\nH1 {snap['hour']} | M15 {snap['quarter']} | M5 {snap['micro']}"
+                f"\nRSI4 {snap['rsi']:.1f} | ATR14 {snap['atr']:.1f} | Grid {self.book['step']:.1f}")
+        task = asyncio.create_task(self.send_chart(msg,mode,key,dict(v),dict(snap),
+                                                   self.candles,self.book["step"]))
+        self.chart_tasks.add(task)
+        task.add_done_callback(self.chart_tasks.discard)
+
+    async def send_chart(self,msg,mode,key,v,s,rows,step):
+        import tempfile
+        try:
+            from .grid_chart import render
+            if not rows or rows[-1][0]!=s["bar"]:
+                raw = await self.ex.fetch_ohlcv(BTC,"5m",since=s["bar"]-199*300000,limit=200)
+                rows = closed(raw,300000,s["bar"]+300000)
+            with tempfile.TemporaryDirectory() as folder:
+                path = folder+"/sentinel-btc-m5.png"
+                await asyncio.to_thread(render,path,rows,v,s,mode,key,step)
+                # TelegramNotifier already falls back to text on HTTP failure.
+                await self.telegram._send_photo(path,"SENTINEL SMART GRID "+mode+"\n"+msg,parse_mode="HTML")
+        except Exception as exc:
+            log.warning("Signal chart unavailable: %s",type(exc).__name__)
+            await self.notify(msg)
 
     async def paper_exits(self, price, low, high, now):
         b = self.book
@@ -279,11 +313,12 @@ class Grid(Live):
         qty = self.size(BTC,base)
         if float(qty)*entry < (limits["cost"]["min"] or 0):
             return
+        v["chart_signal"] = self.signal
         b["legs"][key] = v
         if self.conn.paper:
             v.update(qty=qty,entry=price)
             self.save()
-            await self.notify(f"{key} entry={price} qty={qty} TP={v['tp']} SL={v['sl']}")
+            await self.entry_alert(v)
         else:
             await self.submit(BTC,v,"entry",qty,orderType="limit",force="ioc",price=px,
                               presetStopLossPrice=str(v["sl"]),presetStopSurplusPrice=str(v["tp"]))
@@ -310,6 +345,7 @@ class Grid(Live):
         q = await self.bias("15m",900000,ms)
         h = await self.bias("1h",3600000,ms)
         self.signal = indicators(m,None,None,ms,bias=(q,h))
+        self.candles = closed(m,300000,ms)
 
     async def tick(self,now):
         b = self.book
@@ -383,6 +419,7 @@ async def run(config,telegram):
             await verify_access(ex,c)
         grid = Grid(c,conn,[],notify,"/data/btc_grid_"+mode+".json")
         grid.init_book()
+        grid.telegram = telegram
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
@@ -396,7 +433,7 @@ async def run(config,telegram):
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m")
+        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart")
         last = None
         failed = False
         while True:

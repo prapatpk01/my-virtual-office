@@ -193,6 +193,9 @@ class Live:
                 state["force_exit"] = True
         state.pop("pending")
         self.save()
+        if pending["action"]=="entry" and self.c.get("btc_grid") and hasattr(self,"entry_alert"):
+            await self.entry_alert(state)
+            return
         await self.notify(f"{symbol} {state['side']} {pending['action']} fill={price} qty={qty} SL={state['sl']} TP={state.get('tp') or state.get('tp1')}")
 
     def size(self, sym, base):
