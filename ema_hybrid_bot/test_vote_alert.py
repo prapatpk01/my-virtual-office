@@ -40,3 +40,34 @@ class Alerts(unittest.TestCase):
         self.assertTrue(render(*a).startswith(b'\x89PNG'))
         self.assertIn('def fill_chart(',src)
         self.assertLess(src.index('self.t.commit();LOG.info(\'[LIVE FILLED]'),src.rindex('result,d,asof,p)'))
+
+    def test_candidate_panel_is_not_fill_chart(self):
+        from unittest.mock import patch
+        from matplotlib.figure import Figure
+        from vote_alert import report
+        original=Figure.savefig
+        frames=[]
+        def inspect(fig,*args,**kwargs):
+            frames.append((len(fig.axes),[t.get_text() for a in fig.axes for t in a.texts],
+                           [l.get_label() for a in fig.axes for l in a.lines]))
+            return original(fig,*args,**kwargs)
+        c=100+np.sin(np.arange(250))
+        df=pd.DataFrame(dict(open=c,close=c+.1,high=c+.4,low=c-.4,volume=100),
+                        index=pd.date_range('2026-01-01',periods=250,freq='15min',tz='UTC'))
+        votes=dict(zip(LABELS,[1,1,0,1,-1]))
+        info=report(votes,{'TH_V22':98},NS(native_status={},hunter_status={}),
+                    NS(action='ENTER',selected='TH_V22',reason='MAJORITY'),1798502400)
+        p=dict(info,side='long',reference=100,entry=100,qty='1',sl=98,tp1=102.44,tp2=104,engine='TH_V22')
+        with patch.object(Figure,'savefig',inspect):
+            render(df,'SOL/USDT:USDT',p,'CANDIDATE VOTE','15m')
+            render(df,'SOL/USDT:USDT',p,'ENTRY FILL','15m')
+        self.assertEqual(frames[0][0],4)
+        self.assertIn('NO ORDER PLACED',frames[0][1])
+        self.assertIn('SELECTED PLAN',frames[0][1])
+        self.assertIn('3/5',frames[0][1])
+        self.assertIn('1/5',frames[0][1])
+        self.assertTrue(any('Reference close' in x for x in frames[0][2]))
+        self.assertFalse(any('SL planned' in x or 'ORDER DETAIL' in x for x in frames[0][2]))
+        self.assertEqual(frames[1][0],3)
+        self.assertTrue(any('SL planned' in x for x in frames[1][2]))
+        self.assertNotIn('NO ORDER PLACED',frames[1][1])

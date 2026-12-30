@@ -45,6 +45,36 @@ def caption(symbol, pos, event, tf, exit_price=None):
     elif event=='EMERGENCY EXIT':fields.append("Exit confirmed • no new entries")
     return '\n'.join(fields)
 
+def candidate_panel(panel,pos,fg,grid,green,red):
+    """Five-engine snapshot, only actual ballots; no projected price path."""
+    amber='#f4bd5c'; muted='#8eabc0'
+    panel.set_facecolor('#111f2d');panel.set_xlim(0,1);panel.set_ylim(0,1)
+    panel.set_xticks([]);panel.set_yticks([])
+    for spine in panel.spines.values():spine.set_color(grid)
+    rows=pos.get('vote_rows') or []
+    counts={d:sum(r.get('direction')==d for r in rows) for d in ('LONG','SHORT','NEUTRAL')}
+    def label(y,value,color=fg,size=11,weight='normal',x=.06):
+        panel.text(x,y,value,va='center',color=color,fontsize=size,fontweight=weight,clip_on=True)
+    label(.949,'ENGINE COUNCIL  /  5 VOTES',size=12,weight='bold')
+    passed=pos.get('vote_action')=='ENTER'
+    label(.883,'VOTE PASSED' if passed else 'WATCH / WAIT',amber,13,'bold')
+    label(.838,'Risk checks pending' if passed else 'No entry confirmed',muted,10)
+    for x,d,c in ((.06,'LONG',green),(.37,'SHORT',red),(.68,'NEUTRAL',muted)):
+        label(.778,d,c,9,'bold',x)
+        label(.734,f'{counts[d]}/5' if rows else 'N/A',fg,15,'bold',x)
+    for i,r in enumerate(rows[:5]):
+        y=.650-i*.108
+        direction=r.get('direction','NEUTRAL')
+        color={'LONG':green,'SHORT':red}.get(direction,muted)
+        panel.axhline(y+.043,color=grid,lw=.7,xmin=.06,xmax=.94)
+        label(y,r.get('engine','Unknown'),fg,11,'bold')
+        label(y-.037,direction,color,10,'bold')
+        status='SELECTED PLAN' if r.get('selected') else ('CANDIDATE' if r.get('candidate') else 'BIAS ONLY')
+        panel.text(.94,y-.037,status,va='center',ha='right',color=amber if r.get('candidate') else muted,
+                   fontsize=8.5,clip_on=True)
+    label(.083,'NO ORDER PLACED',amber,12,'bold')
+    label(.032,'Directional votes only | not a forecast',muted,9)
+
 def render(frame,symbol,pos,event,tf,exit_price=None):
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -63,8 +93,16 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
     df.loc[(loss==0)&(gain==0),'rsi']=50
     df=df.tail(72)
     bg='#0a1420'; fg='#d9e6f2'; grid='#27394b'; green='#20bf91'; red='#ee5966'
-    fig=Figure(figsize=(12,8),dpi=120,facecolor=bg,layout='constrained'); FigureCanvasAgg(fig)
-    ax,vol,rs=fig.subplots(3,1,sharex=True,gridspec_kw={'height_ratios':[5,1,1.4]})
+    candidate=event=='CANDIDATE VOTE'
+    fig=Figure(figsize=(15,8.6) if candidate else (12,8),dpi=120,facecolor=bg,layout='constrained'); FigureCanvasAgg(fig)
+    if candidate:
+        gs=fig.add_gridspec(3,2,width_ratios=[2.2,1],height_ratios=[5,1,1.4])
+        ax=fig.add_subplot(gs[0,0]);vol=fig.add_subplot(gs[1,0],sharex=ax);rs=fig.add_subplot(gs[2,0],sharex=ax)
+        panel=fig.add_subplot(gs[:,1])
+        candidate_panel(panel,pos,fg,grid,green,red)
+        ax.tick_params(labelbottom=False);vol.tick_params(labelbottom=False)
+    else:
+        ax,vol,rs=fig.subplots(3,1,sharex=True,gridspec_kw={'height_ratios':[5,1,1.4]})
     for a in (ax,vol,rs):
         a.set_facecolor(bg);a.tick_params(colors=fg,labelsize=8);a.grid(alpha=.25,color=grid)
         for spine in a.spines.values():spine.set_color(grid)
@@ -77,11 +115,15 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
     for n,c in ((10,'#f1c75b'),(50,'#64b5ff'),(200,'#c68afa')):
         if df[f'ema{n}'].notna().any():ax.plot(range(len(df)),df[f'ema{n}'],color=c,lw=1.2,label=f'EMA {n}')
     entry,source,verified=entry_evidence(pos)
-    for key,label,c in [('entry','FILL HISTORY' if verified else 'ORDER DETAIL','#5fe8ff'),('sl','SL planned',red),('tp1','TP1 planned',green),('tp2','TP2 planned','#8de1a4')]:
+    for key,label,c in ([] if candidate else [('entry','FILL HISTORY' if verified else 'ORDER DETAIL','#5fe8ff'),('sl','SL planned',red),('tp1','TP1 planned',green),('tp2','TP2 planned','#8de1a4')]):
         if key=='tp1' and pos.get('single_tp'):continue
         v=number(entry if key=='entry' else pos.get(key))
         if v is not None and v>0:ax.axhline(v,color=c,ls='--',lw=1.15,label=f'{label} {fmt(v)}')
-    ex=number(exit_price)
+    if candidate:
+        ref=number(pos.get('reference'))
+        if ref is not None and ref>0:
+            ax.axhline(ref,color='#f4bd5c',ls=':',lw=1.4,label=f'Reference close {fmt(ref)}')
+    ex=None if candidate else number(exit_price)
     if ex is not None and ex>0:ax.axhline(ex,color='#ffaf51',lw=1.5,ls=':',label=f'EXIT FILL {fmt(ex)}')
     ax.legend(loc='upper left',ncol=2,fontsize=7,facecolor=bg,labelcolor=fg,edgecolor=grid)
     ax.set_ylabel('USDT',color=fg)
@@ -93,6 +135,11 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
     ticks=list(range(0,len(df),max(1,len(df)//6)));rs.set_xticks(ticks,[str(df.index[i])[:16] for i in ticks],rotation=20,ha='right')
     ax.set_xlim(-1,len(df));fig.suptitle(f'{symbol} | {event} | {str(pos.get("side","?")).upper()} | {tf} CLOSED',color=fg,fontsize=16,fontweight='bold')
     ax.set_title(f'Entry {fmt(entry)} [{source}] | Qty {fmt(pos.get("initial_qty",pos.get("qty")))} | Risk {fmt(pos.get("fill_risk_usdt"))} USDT | {pos.get("engine","N/A")}',color=fg,fontsize=10)
-    if event=='CANDIDATE VOTE':
-        ax.set_title(f"REFERENCE CLOSE {fmt(pos.get('reference'))} | {pos['vote_time']} | NO FILL",color=fg,fontsize=10)
+    if candidate:
+        fig.suptitle(f'CANDIDATE / WATCH  |  {symbol}  |  {tf.upper()} CLOSED  |  NOT A FILL',
+                     color='#f4bd5c',fontsize=18,fontweight='bold')
+        ax.set_title(f"MARKET SNAPSHOT  |  Reference {fmt(pos.get('reference'))}  |  {pos.get('vote_time','')}",color=fg,fontsize=11)
+    elif event=='ENTRY FILL':
+        fig.suptitle(f'ENTRY SIGNAL / FILLED  |  {symbol}  |  {str(pos.get("side","?")).upper()}',
+                     color=green if pos.get('side')=='long' else red,fontsize=16,fontweight='bold')
     out=io.BytesIO();fig.savefig(out,format='png',facecolor=bg);fig.clear();return out.getvalue()

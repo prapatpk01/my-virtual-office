@@ -25,14 +25,18 @@ def lines(votes,plans,pair):
 def report(votes,plans,pair,d,ts):
     import datetime as dt
     stamp=dt.datetime.fromtimestamp(ts,dt.timezone.utc).strftime('%d %b %H:%M UTC')
-    return dict(vote_text=lines(votes,plans,pair),vote_time=stamp,
+    rows=[dict(engine=label,direction={1:'LONG',-1:'SHORT',0:'NEUTRAL'}[votes[k]],
+               candidate=k in plans,selected=k==getattr(d,'selected',None) and d.action=='ENTER')
+          for k,label in LABELS.items()]
+    return dict(vote_text=lines(votes,plans,pair),vote_time=stamp,vote_rows=rows,
+                vote_action=d.action,vote_reason=getattr(d,'reason',''),
                 vote_result='ผ่านโหวต รอตรวจความเสี่ยง' if d.action=='ENTER' else 'WAIT · '+d.reason,
                 vote_label=' / '.join(f'{LABELS[k]} {DIR[votes[k]]}' for k in plans))
 
 def caption(symbol,p,event,tf,entry,source,fmt):
     if event=='CANDIDATE VOTE':
-        head=['🗳 EMA HYBRID · CANDIDATE VOTE',f"{symbol} · {p['vote_time']}",
-              'ยังไม่ได้เปิด Position',p['vote_label'],p['vote_result'],
+        head=['📡 EMA HYBRID · CANDIDATE / WATCH',f"{symbol} · {p['vote_time']}",
+              'ยังไม่ได้เปิด Position · NO ORDER PLACED',p['vote_label'],p['vote_result'],
               f"ราคาปิด {fmt(p['reference'])}"]
     elif p.get('entry_warning'):
         status='ยืนยัน SL ไม่ได้ · ตรวจ Bitget ทันที' if p.get('sl_unverified') else 'SL verified'
@@ -51,4 +55,6 @@ def caption(symbol,p,event,tf,entry,source,fmt):
               f"ความเสี่ยงประมาณ {fmt(p.get('fill_risk_usdt'))} USDT"]
     if event=='ENTRY FILL' and not p.get('emergency_exit') and p.get('tp1_share')=='0.60':
         head.append('เป้า TP1 1.22R × 60% · TP2 2R × 40% · BE +0.15R')
-    return '\n'.join(head+[p['vote_text'],'★ Candidate · '+tf+' · EMA10/50/200 · RSI14 · Volume'])
+    footer=('Closed '+tf+' · EMA10/50/200 · RSI14 · Volume' if event=='ENTRY FILL'
+            else 'เฉพาะมุมมองจากแท่งปิด '+tf+' · ไม่ใช่ราคา Fill')
+    return '\n'.join(head+[p['vote_text'],footer])
