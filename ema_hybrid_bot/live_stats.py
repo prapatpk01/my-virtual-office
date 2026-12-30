@@ -48,21 +48,33 @@ def identity(row,h):
     recorded.discard(None)
     if any(num(h.get(k))!=q for k in ('openTotalPos','closeTotalPos')) or num(h.get('openAvgPrice')) not in recorded:return False
     o=stamp(row.get('opened_at'))*1000;c=stamp(row.get('closed_at'))*1000
-    ho=stamp(h.get('ctime') or h.get('cTime'));hc=stamp(h.get('utime',h.get('uTime')))
+    ho=stamp(h.get('ctime') or h.get('cTime'));hc=stamp((h.get('utime') or h.get('uTime')))
     if not o or not c or not ho or not hc:return False
     if row.get('exchange_open_ms') is not None:
         if stamp(row['exchange_open_ms'])!=ho:
-            # Live position and historical position timestamps can differ.
-            # Require exact signed economics on BOTH orders and a tight fill window.
+            # Native SL can leave no locally submitted exit order. A tiny
+            # exchange timestamp discrepancy must not hide a proven owned trade.
             meta=row.get('entry_fill_metadata') or {}
             exits=row.get('exit_orders') or []
-            if len(exits)!=1 or not exits[0].get('id') or meta.get('entry_source')!='BITGET_FILL_HISTORY':return False
-            x=exits[0]
-            if (abs(ho-stamp(meta.get('first_fill_ms')))>5000 or abs(hc-c)>15000
-                    or abs(ho-stamp(row['exchange_open_ms']))>5000 or not o-5000<=ho<=o+120000
-                    or num(x.get('qty'))!=q or num(meta.get('fill_qty'))!=q):return False
-            for value,key in [(x.get('price'),'closeAvgPrice'),(meta.get('fee'),'openFee'),(x.get('fee'),'closeFee')]:
-                if num(value) is None or num(value)!=num(h.get(key)):return False
+            delta=abs(stamp(row['exchange_open_ms'])-ho)
+            entry_verified=(meta.get('entry_source')=='BITGET_FILL_HISTORY'
+                and num(meta.get('fill_qty'))==q
+                and num(meta.get('fee')) is not None
+                and num(meta.get('fee'))==num(h.get('openFee'))
+                and stamp(meta.get('first_fill_ms'))>0
+                and abs(ho-stamp(meta['first_fill_ms']))<=5000)
+            # Very narrow tolerance for native exchange closures; only after
+            # exact qty/side/symbol/entry-price checks above and signed fee match.
+            native_match=(row.get('reason')=='EXCHANGE_FLAT' and delta<=2
+                and entry_verified and abs(hc-c)<=120000)
+            if not native_match:
+                # Existing full bot-order fallback also validates exit economics.
+                if len(exits)!=1 or not exits[0].get('id') or not entry_verified:return False
+                x=exits[0]
+                if (abs(hc-c)>15000 or delta>5000 or not o-5000<=ho<=o+120000
+                        or num(x.get('qty'))!=q):return False
+                for value,key in [(x.get('price'),'closeAvgPrice'),(x.get('fee'),'closeFee')]:
+                    if num(value) is None or num(value)!=num(h.get(key)):return False
     elif not o-5000<=ho<=o+120000:return False
     return c-120000<=hc<=c+120000 and ho<=hc
 
@@ -74,7 +86,7 @@ def normalized(h):
     if abs(n['pnl']+n['totalFunding']+n['openFee']+n['closeFee']-n['netProfit'])>Decimal('.0001'):return None
     return dict(position_id=str(h['positionId']),gross=str(n['pnl']),net=str(n['netProfit']),
                 fees=str(-n['openFee']-n['closeFee']),funding=str(-n['totalFunding']),
-                exit=str(n['closeAvgPrice']),closed_at=stamp(h.get('utime',h.get('uTime')))/1000)
+                exit=str(n['closeAvgPrice']),closed_at=stamp((h.get('utime') or h.get('uTime')))/1000)
 
 def partial_match(row, exit_row, entry_order, close_order):
     """Exact signed order details for an owned partial reduction."""
@@ -194,16 +206,23 @@ class LiveStats:
                 if len(candidates)!=1:
                     for h in part['rows']:
                         if row.get('market')==h.get('symbol') and abs(stamp(h.get('utime') or h.get('uTime'))-stamp(row.get('closed_at'))*1000)<120000:
-                            LOG.info('[STATS CHECK] %s history=%s open_delta_ms=%s',row['market'],
-                                {k:h.get(k) for k in ('holdSide','openAvgPrice','closeAvgPrice','openTotalPos','closeTotalPos','openFee','closeFee','netProfit','totalFunding','ctime','cTime','utime','uTime')},
-                                stamp(h.get('ctime') or h.get('cTime'))-stamp(row.get('exchange_open_ms')))
+                            LOG.info('[STATS CHECK] %s %s unmatched | entry %s/%s · qty %s/%s · open delta %dms · close delta %dms',
+                                row['market'],row.get('side'),row.get('entry'),h.get('openAvgPrice'),
+                                row.get('initial_qty'),h.get('openTotalPos'),
+                                stamp(h.get('ctime') or h.get('cTime'))-stamp(row.get('exchange_open_ms')),
+                                stamp(h.get('utime') or h.get('uTime'))-stamp(row.get('closed_at'))*1000)
                     continue
                 h=candidates[0];m=normalized(h)
                 if not m:LOG.info('[STATS CHECK] %s incomplete economics %s',row['market'],{k:h.get(k) for k in ('pnl','netProfit','totalFunding','openFee','closeFee','closeAvgPrice')})
                 if m and m['position_id'] not in used and sum(identity(r,h) for r in rows)==1:
                     found[own_key(row)]=m;used.add(m['position_id'])
                     LOG.info('[STATS CHECK] %s matched gross=%s fees=%s funding=%s net=%s',row['market'],m['gross'],m['fees'],m['funding'],m['net'])
-            if found:matches.update(found);self.persist()
+            if found:
+                matches.update(found);self.persist()
+                m=metrics(sorted(rows,key=lambda r:stamp(r.get('closed_at'))),matches)
+                LOG.info('[EMA STATS AUDIT] closed=%d W=%d L=%d BE=%d pending=%d | WR=%s | gross=%s fees=%s funding=%s net=%s',
+                         m['n'],m['w'],m['l'],m['be'],m['pending'],m['wr'],usd(m['gross'],signed=True),
+                         usd(m['fees'],4),usd(m['funding'],4,True),usd(m['net'],signed=True))
             LOG.info('[EMA LIVE STATS] history GET OK | reconciled=%d pending=%d',len(matches),len(missing)-len(found))
         except asyncio.CancelledError:raise
         except Exception as exc:LOG.warning('[EMA LIVE STATS] history unavailable: %s',type(exc).__name__)
@@ -230,6 +249,7 @@ def metrics(rows,matches):
     holds=[max(0,stamp(r.get('closed_at'))-stamp(r.get('opened_at'))) for r in rows if stamp(r.get('opened_at')) and stamp(r.get('closed_at'))]
     return dict(n=len(rows),w=wins,l=losses,be=be,pending=len(rows)-len(good),complete=complete,wr=ratio(wins),
                 gross=total('gross'),net=total('net'),fees=total('fees'),funding=total('funding'),
+                verified_net=sum(nets,ZERO),verified_wr=f'{100*wins/len(good):.1f}%' if good else 'N/A',
                 pf=f'{pos/neg:.2f}' if complete and neg>0 else ('∞' if complete and pos>0 else 'N/A'),
                 avg_r=f'{sum(rs,ZERO)/len(rs):+.2f}R' if complete and rs and len(rs)==len(rows) else 'N/A',
                 dd=dd if complete else None,hold=int(sum(holds)/len(holds)/60) if holds else 0)
@@ -311,6 +331,9 @@ def render(snap,state,report,mode,age,detail=False):
             f"Profit Factor: {m['pf']} | Avg R: {m['avg_r']}",f"Max realized DD: {usd(m['dd'])} | Avg hold: {m['hold']}m",
             f"MTD {now.strftime('%b')}: {mtd['n']} closes | WR {mtd['wr']} | Net {usd(mtd['net'],signed=True)}",'',
             '🧬 BY STRATEGY VERSION',SEP]
+    if m['pending']:
+        idx=lines.index('🧬 BY STRATEGY VERSION')
+        lines[idx:idx]=[f"Verified subset only: {m['n']-m['pending']}/{m['n']} closes | WR {m['verified_wr']} | Net {usd(m['verified_net'],signed=True)}",'']
     # Existing dual router is V3.1B plus TH V2.2; gold remains distinct.
     version=lambda r:r.get('strategy_version') or ('XAU V1.1' if str(r.get('engine','')).startswith('XAU') else ('TH V2.2 + EMA V3.1B' if r.get('engine') in ('TH_V22','EMA_V31B') else 'UNKNOWN'))
     vg=group_rows(rows,version,matches)

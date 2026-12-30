@@ -14,3 +14,20 @@ class Pairing(unittest.TestCase):
         for k,v in [('openFee','0'),('closeAvgPrice','59'),('cTime','1010000'),('holdSide','long'),('openTotalPos','1')]:
             self.assertFalse(identity(row,dict(h,**{k:v})))
         self.assertIsNone(normalized(dict(h,netProfit='0')))
+
+    def test_native_stop_one_ms_drift(self):
+        row=dict(market='SOLUSDT',side='short',entry_order='a',initial_qty='6.2',entry='59.265',
+            opened_at=1798598720,closed_at=1798607529,exchange_open_ms=1798598716659,reason='EXCHANGE_FLAT',
+            entry_fill_metadata=dict(entry_source='BITGET_FILL_HISTORY',first_fill_ms=1798598716660,
+            fill_qty='6.2',fee='-0.2204658'),exit_orders=[])
+        h=dict(symbol='SOLUSDT',holdSide='short',marginCoin='USDT',positionId='p',openAvgPrice='59.265',
+            closeAvgPrice='59.656',openTotalPos='6.2',closeTotalPos='6.2',ctime='1798598716660',
+            utime='1798607527175',openFee='-0.2204658',closeFee='-0.22192032',totalFunding='0',
+            pnl='-2.4242',netProfit='-2.86658612')
+        self.assertTrue(identity(row,h))
+        self.assertEqual(normalized(h)['net'],'-2.86658612')
+        for k,v in [('openFee','0'),('openAvgPrice','59.264'),('openTotalPos','6.1'),('ctime','1798598716662'),
+                    ('utime','1798607999000'),('holdSide','long')]:
+            self.assertFalse(identity(row,dict(h,**{k:v})),k)
+        self.assertFalse(identity(dict(row,entry_fill_metadata={}),h))
+        self.assertFalse(identity(dict(row,reason='HEALTH_EXIT'),h))
