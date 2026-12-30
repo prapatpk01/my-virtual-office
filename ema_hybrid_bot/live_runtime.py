@@ -480,17 +480,29 @@ class Runner:
 
     async def finish_lock(self,s,p,snap):
         """Resume only a known TP1 fill. Never cancel an existing stop."""
-        old=self.stop(snap,p,allow_old_size=p.get('pretrim_qty'))
+        try:old=self.stop(snap,p,allow_old_size=p.get('pretrim_qty'))
+        except (ValueError,KeyError,TypeError,ArithmeticError):return False
         d=1 if p['side']=='long' else -1
         lock=self.price(s,positive(p['entry'])+d*Decimal('.15')*positive(p['risk']))
         if d*(lock-positive(p['sl']))<=0:
             raise ValueError('lock would not tighten stop')
+        # A delayed BE move must not submit a stop already crossed by the market.
+        ticker=await self.t.ex.fetch_ticker(s)
+        raw=(ticker.get('mark') or (ticker.get('info') or {}).get('markPrice')) if old['triggerType']=='mark_price' else ticker.get('last')
+        try:ref=positive(raw)
+        except (ValueError,TypeError,ArithmeticError):return False
+        if d*(ref-positive(p['sl']))<=0:return False
+        resize_only=d*(ref-lock)<=0
+        if resize_only:
+            if old['planType']=='pos_loss' or positive(old['size'])==positive(p['qty']):return False
+            lock=positive(p['sl'])
         args=dict(symbol=p['market'],productType=PRODUCT,marginCoin='USDT',orderId=old['orderId'],
                   triggerPrice=str(lock),triggerType=old['triggerType'],executePrice='0',
                   size='' if old['planType']=='pos_loss' else p['qty'])
         await self.t.mutate('privateMixPostV2MixOrderModifyTpslOrder',args,
-                          dict(kind='lock',symbol=s,target=str(lock),stop_id=old['orderId']))
+                          dict(kind='lock',symbol=s,target=str(lock),stop_id=old['orderId'],resize_only=resize_only))
         self.confirm_lock(await self.t.snapshot())
+        return True
 
     def confirm_lock(self,snap):
         """Read-only reconciliation of ambiguous modify response after restart.
@@ -509,9 +521,13 @@ class Runner:
         stop=self.stop(snap,p,target=pending['target'])
         if stop['orderId']!=pending['stop_id']:
             raise ValueError('lock order id mismatch')
-        p['sl']=pending['target'];p['needs_lock']=False
+        p['sl']=pending['target'];p['needs_lock']=bool(pending.get('resize_only'))
         p.pop('pretrim_qty',None)
         self.t.commit()
+        if pending.get('resize_only'):
+            LOG.info('[LIVE TP1] %s stop size reconciled; BE deferred until valid price',pending['symbol'])
+            self.alert(f"{pending['symbol']} SL qty {p['qty']} verified · BE pending")
+            return
         LOG.info('[LIVE TP1] %s BE lock exchange verified=%s',pending['symbol'],p['sl'])
         self.alert(f'🎯 EMA HYBRID — TP1 locked\n{pending["symbol"]} | Remaining {p["qty"]} | SL {p["sl"]} (verified)')
 
@@ -558,7 +574,7 @@ class Runner:
                 self.alert(f"Bitget Fill History verified {s} | Entry {p['entry']} | SL unchanged {p['sl']} | TP2 {p['tp2']}")
             self.t.ledger.save()
         if p.get('needs_lock') and not p.get('sl_unverified'):
-            return await self.finish_lock(s,p,snap)
+            if await self.finish_lock(s,p,snap):return
         ticker=await self.t.ex.fetch_ticker(s);q=pr.quote(ticker)
         d=1 if p['side']=='long' else -1
         qty=positive(p['qty'])
@@ -612,6 +628,7 @@ class Runner:
         # Some Bitget plans preserve the pre-trim size until modified. Require
         # the exact original protective trigger; only resize/tighten that plan.
         self.t.commit()
+        self.alert(f'✅ EMA HYBRID — TP1 HIT\n{s} | Qty {actual} | Fill {fill} | Remaining {remaining}\nSL adjustment pending; PnL verification in /stats')
         if not self.check_protection(s,p,after):return
         await self.finish_lock(s,p,after)
 

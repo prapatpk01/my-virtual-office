@@ -25,7 +25,7 @@ def stop_for(rows, position, *, allow_old_size=None, target=None):
         raise ValueError('not a closing stop')
     if row.get('orderType') not in (None,'','market'):
         raise ValueError('not a market order')
-    if not row.get('orderId') or row.get('planStatus')!='not_trigger':
+    if not row.get('orderId') or row.get('planStatus') not in ('not_trigger','live'):
         raise ValueError('stop is not verified pending')
     if str(row.get('marginCoin','')).upper()!='USDT':
         raise ValueError('unexpected stop settlement')

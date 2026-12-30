@@ -17,6 +17,12 @@ class Protection(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):stop_for([dict(self.row,**{field:value})],self.p)
         for rows in ([],[self.row]*2):
             with self.assertRaises(ValueError):stop_for(rows,self.p)
+    def test_live_pending(self):
+        row=dict(self.row,planStatus='live')
+        self.assertEqual(stop_for([row],self.p),row)
+        p=dict(self.p,qty='2.4')
+        with self.assertRaises(ValueError):stop_for([row],p)
+        self.assertEqual(stop_for([row],p,allow_old_size='5.5'),row)
     def test_latest(self):
         rows=[dict(market=m,closed_at=t,entry_order='x',emergency_exit=True) for t,m in enumerate(['XAUUSDT','SOLUSDT'])]
         self.assertEqual(latest_closed(dict(closed=rows))['market'],'SOLUSDT')

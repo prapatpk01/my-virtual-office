@@ -76,6 +76,35 @@ def normalized(h):
                 fees=str(-n['openFee']-n['closeFee']),funding=str(-n['totalFunding']),
                 exit=str(n['closeAvgPrice']),closed_at=stamp(h.get('utime',h.get('uTime')))/1000)
 
+def partial_match(row, exit_row, entry_order, close_order):
+    """Exact signed order details for an owned partial reduction."""
+    def valid(order, oid, trade_side, qty, price):
+        return (str(order.get('orderId'))==str(oid) and order.get('symbol')==row.get('market')
+                and order.get('posSide')==row.get('side') and order.get('tradeSide')==trade_side
+                and order.get('state')=='filled' and str(order.get('marginCoin','')).upper()=='USDT'
+                and num(order.get('baseVolume'))==qty and num(order.get('priceAvg'))==price)
+    q=num(row.get('initial_qty'));x=num(exit_row.get('qty'))
+    if q is None or x is None or not 0<x<q:return None
+    entry=num((row.get('entry_fill_metadata') or {}).get('order_detail_avg')) or num(row.get('entry'))
+    price=num(exit_row.get('price'))
+    if entry is None or price is None or not valid(entry_order,own_key(row),'open',q,entry) or not valid(close_order,exit_row.get('id'),'close',x,price):return None
+    fee=num(entry_order.get('fee'));cf=num(close_order.get('fee'));gross=num(close_order.get('totalProfits'))
+    if any(v is None for v in (fee,cf,gross)):return None
+    if fee>0 or cf>0:return None
+    allocated=fee*x/q
+    return dict(id=str(exit_row['id']),gross=str(gross),close_fee=str(-cf),entry_fee=str(-allocated),
+                net=str(gross+cf+allocated),qty=str(x),price=str(price))
+
+def partial_for(row, report):
+    parts=report.get('partial_orders',{}).get(own_key(row),{})
+    ids=[str(x.get('id') or '') for x in row.get('exit_orders',[])]
+    if not ids or len(set(ids))!=len(ids) or not all(i in parts for i in ids):return None
+    return sum((Decimal(parts[i]['net']) for i in ids),ZERO)
+
+def state_active(state):
+    closed={own_key(r) for r in state.get('closed',[]) if own_key(r)}
+    return [r for r in state.get('positions',{}).values() if own_key(r) and own_key(r) not in closed]
+
 class LiveStats:
     def __init__(self, ledger, exchange=None):
         self.ledger=ledger;self.exchange=exchange;self.task=None;self.last_try=0;self.report={};self.entry_cursor=0
@@ -91,7 +120,7 @@ class LiveStats:
         closed=self.ledger.data.get('closed',[])
         owned=list(self.ledger.data.get('positions',{}).values())+list(closed)
         pending_entry=any((r.get('entry_fill_metadata') or {}).get('entry_source')=='ORDER_DETAIL_PENDING_HISTORY' for r in owned)
-        if self.exchange is not None and (pending_entry or any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in closed)):
+        if self.exchange is not None and (pending_entry or any(r.get('exit_orders') and partial_for(r,self.report) is None for r in state_active(self.ledger.data)) or any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in closed)):
             if (self.task is None or self.task.done()) and (not self.last_try or time.monotonic()-self.last_try>=60):
                 self.last_try=time.monotonic();self.task=asyncio.create_task(self.refresh())
     def persist(self):
@@ -121,9 +150,34 @@ class LiveStats:
         matched[0]['entry_fill_metadata']=m
         self.ledger.save()
         LOG.info('[EMA ENTRY FILL HISTORY] %s VERIFIED asynchronously | count=%s | report only',market,confirmed['fill_count'])
+    async def refresh_partial(self):
+        from bitget_live import payload
+        # At most one unresolved partial per refresh; signed GETs, no write calls.
+        for row in state_active(self.ledger.data):
+            parts=self.report.setdefault('partial_orders',{}).setdefault(own_key(row),{})
+            for x in row.get('exit_orders',[]):
+                oid=str(x.get('id') or '')
+                if not oid or oid in parts:continue
+                try:
+                    async with asyncio.timeout(12):
+                        async def detail(order_id):
+                            return payload(await self.exchange.privateMixGetV2MixOrderDetail(
+                                dict(symbol=row['market'],productType='USDT-FUTURES',orderId=order_id)))
+                        a=await detail(own_key(row));b=await detail(oid)
+                    m=partial_match(row,x,a,b)
+                    if m:
+                        parts[oid]=m;self.persist()
+                        LOG.info('[EMA PARTIAL HISTORY] %s qty=%s fill=%s gross=%s close_fee=%s entry_fee_alloc=%s net_before_funding=%s',
+                                 row['market'],m['qty'],m['price'],m['gross'],m['close_fee'],m['entry_fee'],m['net'])
+                    else:LOG.warning('[EMA PARTIAL HISTORY] %s order match pending',row['market'])
+                except (ValueError,KeyError,TypeError,ArithmeticError,TimeoutError) as exc:
+                    LOG.warning('[EMA PARTIAL HISTORY] %s unavailable %s',row['market'],type(exc).__name__)
+                return
+
     async def refresh(self):
         try:
             await self.refresh_entry_fills()
+            await self.refresh_partial()
             rows=[r for r in self.ledger.data.get('closed',[]) if own_key(r)]
             matches=self.report.setdefault('matches',{})
             missing=[r for r in rows if own_key(r) not in matches]
@@ -190,6 +244,10 @@ def group_rows(rows,key,matches):
         out.append(f"{label}: {m['n']} closes | WR {m['wr']} | Net {usd(m['net'],signed=True)}")
     return out
 
+def tp1_hit(row):
+    # Set by the live manager after a confirmed partial fill, before SL adjustment.
+    return bool(row.get('trimmed')) and not row.get('single_tp')
+
 def render(snap,state,report,mode,age,detail=False):
     rows=list(state.get('closed',[]));rows.sort(key=lambda r:stamp(r.get('closed_at')))
     matches=report.get('matches',{});b=snap.get('balance',{});now=datetime.now(timezone.utc)
@@ -204,6 +262,24 @@ def render(snap,state,report,mode,age,detail=False):
                       f"Entry: {entry} | Mark: {nfmt(p.get('markPrice'))}",f"Entry source: {source}",
                       f"Qty: {nfmt(p.get('total'))} | Margin: {usd(p.get('marginSize'))} | uPnL: {usd(p.get('unrealizedPL'),signed=True)}"])
         if o:
+            if tp1_hit(o):
+                first=next(iter(o.get('exit_orders') or []),{})
+                label='✅ TP1 HIT'
+                if num(first.get('qty')) is not None:
+                    label+=f" · ปิด {nfmt(first['qty'])}"
+                if num(first.get('price')) is not None:
+                    label+=f" @ {nfmt(first['price'])}"
+                lines.append(label)
+                value=partial_for(o,report)
+                lines.append(f"Partial net (before funding): {usd(value,signed=True)}")
+            plans=[r for r in snap.get('protection',[]) if str(r.get('symbol','')).upper()==market and r.get('planType') in ('loss_plan','pos_loss') and (r.get('posSide') or r.get('holdSide'))==side]
+            if len(plans)==1:
+                r=plans[0]
+                lines.append(f"Exchange SL: {nfmt(r.get('triggerPrice'))} · Qty {nfmt(r.get('size')) if r.get('planType')=='loss_plan' else 'full position'} · {r.get('planStatus','?')}")
+                if r.get('planType')=='loss_plan' and num(r.get('size'))!=num(p.get('total')):
+                    lines.append('⚠️ SL quantity mismatch · awaiting sync')
+            if o.get('sl_unverified'):
+                lines.append('⚠️ SL ยังไม่ยืนยันบน Bitget')
             meta=o.get('entry_fill_metadata') or {}
             if meta.get('entry_source')=='BITGET_FILL_HISTORY':
                 lines.append(f"Initial filled qty: {nfmt(meta.get('fill_qty'))}"+(f" | First fill: {utc(stamp(meta['first_fill_ms'])/1000)}" if meta.get('first_fill_ms') else ''))
@@ -211,16 +287,23 @@ def render(snap,state,report,mode,age,detail=False):
     if not pos:lines.append('None')
     live_label='DEMO' if 'DEMO' in mode else 'LIVE'
     u=b.get('unrealized') if b.get('unrealized') is not None else (ZERO if not pos else None)
-    tp1=sum(bool(r.get('trimmed')) and not r.get('single_tp') for r in rows);tp2=sum(r.get('reason')=='TP2' for r in rows)
+    closed_ids={own_key(r) for r in rows if own_key(r)}
+    active=[r for r in owned.values() if own_key(r) not in closed_ids]
+    partials=[partial_for(r,report) for r in active if r.get('exit_orders')]
+    partial_net=sum(partials,ZERO) if all(v is not None for v in partials) else None
+    realized=m['net']+partial_net if m['net'] is not None and partial_net is not None else None
+    tp1=sum(tp1_hit(r) for r in rows+active)
+    tp2=sum(r.get('reason')=='TP2' for r in rows)
     single=sum(r.get('reason')=='TP_SINGLE' for r in rows);sl=sum(r.get('reason')=='SL' for r in rows);locked=sum(r.get('reason') in ('TP1_LOCK','LOCK') for r in rows)
     unknown=sum(r.get('reason')=='EXCHANGE_FLAT' for r in rows)
     lines+=['',f'💰 ACCOUNT BALANCE — {live_label}',SEP,
             f"Starting Balance: {usd(report.get('starting_wallet'))}",f"Wallet (equity − uPnL): {usd(wallet(snap))}",
             f"Current Equity: {usd(b.get('equity'))}",f"Available Balance (cross): {usd(b.get('cross_available'))}",f"Used Margin: {usd(b.get('margin_used'))}",
-            f"Realized PnL (bot closes): {usd(m['net'],signed=True)}",f"Unrealized PnL (Bitget): {usd(u,signed=True)}",'',
+            f"Realized (fully closed): {usd(m['net'],signed=True)}",f"Partial net (before funding): {usd(partial_net,signed=True)}",
+            f"Combined realized (open funding excluded): {usd(realized,signed=True)}",f"Unrealized PnL (Bitget): {usd(u,signed=True)}",'',
             '📈 OVERALL — SINCE START',SEP,
-            f"Trades: {m['n']} ({m['w']}W / {m['l']}L / {m['be']}BE"+(f" / {m['pending']} pending" if m['pending'] else '')+')',
-            f"Win rate: {m['wr']}",f"TP1: {tp1} | TP2: {tp2} | SL: {sl} | Locked: {locked}",
+            f"Total Trades: {len(rows)+len(active)} | Open: {len(active)}",f"Closed Trades: {m['n']} ({m['w']}W / {m['l']}L / {m['be']}BE"+(f" / {m['pending']} pending" if m['pending'] else '')+')',
+            f"Win rate: {m['wr']}",f"TP1 HIT: {tp1} | TP2: {tp2} | SL: {sl} | Locked: {locked}",
             f"Emergency exits: {sum(str(r.get('reason')).endswith('EMERGENCY_EXIT') for r in rows)} | Vote exits: {sum(r.get('reason')=='HEALTH_EXIT' for r in rows)}",
             f"Single TP: {single} | Exchange-flat (reason unknown): {unknown}",
             f"Gross PnL: {usd(m['gross'],signed=True)} | Net: {usd(m['net'],signed=True)}",
@@ -238,6 +321,7 @@ def render(snap,state,report,mode,age,detail=False):
     for row in list(reversed(rows))[:20 if detail else 5]:
         h=matches.get(own_key(row)) or {}
         lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {row.get('reason','?')} | Net {usd(h.get('net'),signed=True)}")
+        if tp1_hit(row):lines[-1]+=' · ✅ TP1 HIT'
         if detail:
             entry,source=entry_display(row)
             lines.append(f"  Entry {entry} ({source}) → Exit {nfmt(h.get('exit'))} | fee {usd(h.get('fees'),4)} | funding {usd(h.get('funding'),4,True)}")
