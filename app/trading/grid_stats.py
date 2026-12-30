@@ -38,6 +38,8 @@ def history(b):
                       f"   {stamp(r['closed'])}  {r['entry']:,.1f} → {out}"])
     if rows and any(r["net"] is None for r in rows):
         lines.append("LIVE เวลาเป็นเวลาตรวจพบการปิด · — ไม่มีข้อมูลยืนยัน")
+    if b.get("v2"):
+        lines=[line.replace("ไม้","รอบ") for line in lines]
     return "\n".join(lines)
 
 
@@ -81,4 +83,12 @@ def stats(b,s,paper,now):
     else:
         lines.append("ยอดบัญชี /balance · ไม่ประมาณกำไรปิดจากราคาตลาด")
     lines.extend(["",f"📌 เปิด {len(legs)}/5 · PnL ก่อนค่าธรรมเนียม",*(open_lines or ["ไม่มีไม้เปิด"]),"",history(b)])
+    if b.get("v2"):
+        n=len((b.get("basket") or {}).get("fills",[]))
+        lines=[line.replace("ปิดสะสม "+str(b["closed"])+" ไม้",f"ปิดสะสม {b['closed']} รอบ")
+               .replace("หักค่าธรรมเนียมแล้ว","หักต้นทุนจำลองแล้ว")
+               .replace("Structure 0",f"RSI {a.get('RSI',0)}")
+               .replace(f"เปิด {len(legs)}/5",f"ถัว {n}/5 ไม้") for line in lines]
+        if n:
+            lines.insert(1,f"Basket Net ≈ {b['floating']:+.4f} USDT | Avg {next(iter(legs.values()))['entry']:,.1f}")
     return "\n".join(lines)

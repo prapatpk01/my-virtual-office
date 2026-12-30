@@ -448,7 +448,10 @@ async def run(config,telegram):
                            passphrase=c["api_passphrase"],paper=paper,futures=True,
                            leverage=c["leverage"],hedge_mode=True,margin_mode="cross",
                            demo_trading=False,allow_live_trading=not paper)
-    prefix = "SENTINEL SMART GRID "+mode+" | "
+    basket = paper is True and os.getenv("SENTINEL_BASKET_PAPER","true").lower()=="true"
+    if basket:
+        from .basket_grid import BasketGrid, RULE
+    prefix = ("SENTINEL BASKET V2 " if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -466,6 +469,13 @@ async def run(config,telegram):
         if not paper:
             await verify_access(ex,c)
         grid = Grid(c,conn,[],notify,"/data/btc_grid_"+mode+".json")
+        if basket and grid.book.get("legs"):
+            basket=False
+            prefix="SENTINEL SMART GRID PAPER | "
+            await notify("Legacy positions open, staying on V1 until flat and restarted")
+        if basket:
+            grid.lock.close()
+            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v2_PAPER.json")
         grid.init_book()
         grid.telegram = telegram
         if telegram:
@@ -480,13 +490,15 @@ async def run(config,telegram):
                     msg = grid.summary
                     if cmd in ("/help","/logic"):
                         msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /history /positions /balance"
+                        if basket:
+                            msg=RULE+" | /stats /history /positions /balance"
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
+        await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
         last = None
         failed = False
         while True:

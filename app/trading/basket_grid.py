@@ -1,0 +1,136 @@
+"""Sentinel V2, paper only. One equal-size BTC basket, sampled prices."""
+import math
+from .smart_grid import Grid, BTC, positive, ema, FEE
+from .grid_stats import record
+
+TARGET = .01
+COST = FEE + .0002  # extra estimated execution cost per side
+RULE = "H1 bias | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | 5 equal legs | net +0.01 USDT or opposite RSI | risk 0.3% per basket"
+
+
+def trigger(s, closes):
+    side = s["hour"]
+    if side not in ("LONG","SHORT"):
+        return "WAIT_H1"
+    if s["atr"]<=0 or s.get("detail")=="VOLATILITY_GUARD":
+        return "VOLATILITY_GUARD"
+    d = 1 if side=="LONG" else -1
+    if d*(s["rsi"]-50)<=-20:
+        return "RSI4"
+    prev = ema(closes[:-1],9)-ema(closes[:-1],21)
+    if d*prev<=0<d*(s["ema"][0]-s["ema"][1]) and d*(s["rsi"]-50)<20:
+        return "EMA_CROSS"
+    return "WAIT_RSI_OR_EMA"
+
+
+def mark(b,p):
+    a = b["basket"]
+    avg = sum(a["fills"])/len(a["fills"])
+    qty = a["unit"]*len(a["fills"])
+    d = a["d"]
+    fees = COST*qty*(avg+p)
+    net = d*qty*(p-avg)-fees
+    tp = ((d+COST)*avg+TARGET/qty)/(d-COST)
+    v = dict(entry=avg,level=avg,qty=qty,side="long" if d==1 else "short",
+             tp=tp,sl=a["stop"],count=len(a["fills"]))
+    b["legs"]={"basket"+str(v["count"]):v}
+    b["floating"]=net
+    return v,net,fees
+
+
+def advance(b,s,p,now):
+    bar=s["bar"]
+    b.update(last=p,sample=now)
+    if b.get("basket"):
+        a=b["basket"]
+        d=a["d"]
+        v,net,fees=mark(b,p)
+        reason=None
+        if d*(p-a["stop"])<=0 or net<=-a["risk"]:
+            reason="SL"
+        elif net>=TARGET:
+            reason="TP"
+        elif d*(s["rsi"]-50)>=20:
+            reason="RSI"
+        if reason:
+            b["cash"]+=net
+            b["closed"]+=1
+            b.setdefault("results",dict(w=0,l=0,flat=0,gains=0.,losses=0.,fees=0.,TP=0,SL=0,STRUCTURE=0))
+            b["results"].setdefault("RSI",0)
+            record(b,"basket"+str(v["count"]),v,now,reason,p,net,fees)
+            b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
+            return "CLOSE_"+reason
+        n=len(a["fills"])
+        if n<5 and d*(a["fills"][0]-p)>=n*b["step"]:
+            if s["hour"]!=v["side"].upper() or s.get("detail")=="VOLATILITY_GUARD":
+                return "ADD_PAUSED"
+            if d*(a["fills"][0]-p)>(n+.25)*b["step"]:
+                return "SKIP_GAP"
+            a["fills"].append(p)
+            mark(b,p)
+            return "ADD"
+        return "HOLD"
+    if now<b["cooldown"]:
+        return "COOLDOWN"
+    if b.get("used")==bar:
+        return "WAIT_NEW_BAR"
+    if s["trigger"] not in ("RSI4","EMA_CROSS"):
+        return s["trigger"]
+    d=1 if s["hour"]=="LONG" else -1
+    step=max(.004*p,.85*s["atr"])
+    stop=p-d*5*step
+    risk=b["cash"]*.003
+    # Budget all five fills at the planned stop including estimated costs.
+    worst=sum((5-i)*step+COST*(p-d*i*step+stop) for i in range(5))
+    unit=math.floor(min(risk/worst,min(400,b["cash"]*3)/max(p,stop))*10000)/10000
+    if unit<.0001 or unit*min(p,stop)<5:
+        return "SIZE_BELOW_MINIMUM"
+    b.update(used=bar,anchor=p,step=step,basket=dict(d=d,unit=unit,fills=[p],stop=stop,risk=risk))
+    mark(b,p)
+    return "OPEN_"+s["trigger"]
+
+
+class BasketGrid(Grid):
+    def init_book(self):
+        if self.conn.paper is not True:
+            raise RuntimeError("Basket requires PAPER")
+        super().init_book()
+        self.book["v2"]=True
+        if self.book["legs"] and not self.book.get("basket"):
+            raise RuntimeError("unexpected legacy exposure")
+
+    async def refresh(self,now):
+        await super().refresh(now)
+        s=self.signal
+        s["trigger"]=trigger(s,[float(r[4]) for r in self.candles])
+        s["regime"]=s["hour"] if s["trigger"] in ("RSI4","EMA_CROSS") else "PAUSE"
+
+    async def tick(self,now):
+        if self.conn.paper is not True:
+            raise RuntimeError("PAPER only")
+        p=positive((await self.ex.fetch_ticker(BTC))["last"])
+        b=self.book
+        try:
+            await self.refresh(now)
+            s=self.signal
+        except Exception:
+            if not b.get("basket"):
+                raise
+            s=dict(hour="UNKNOWN",bar=(int(now)//300-1)*300000,rsi=50,trigger="DATA_WAIT")
+        b.setdefault("anchor",p)
+        b.setdefault("step",s.get("step",0))
+        event=advance(b,s,p,now)
+        b["entry_reason"]=event
+        self.save()
+        self.summary=(f"Basket V2 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} {event} "
+                      f"closed={b['closed']} cash={b['cash']:.3f}")
+        if b.get("basket"):
+            k,v=next(iter(b["legs"].items()))
+            self.summary+=f" {v['side']} {v['count']}/5 avg={v['entry']:.1f} net~{b['floating']:+.4f} TP={v['tp']:.1f} SL={v['sl']:.1f}"
+            if event.startswith("OPEN") or event=="ADD":
+                await self.notify(self.summary)
+                await self.entry_alert(v)
+        elif event.startswith("CLOSE"):
+            await self.notify(self.summary+f" net={b['history'][0]['net']:+.4f}")
+        if s.get("trigger")=="DATA_WAIT":
+            self.summary+=" DATA_WAIT"
