@@ -5,7 +5,7 @@ from .grid_stats import record
 
 TARGET_R = .45
 COST = FEE + .0002  # extra estimated execution cost per side
-RULE = "H1 trend or RANGE (RSI4 or EMA21 band) | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | pullback/reclaim/retest/BOS/CHoCH/IFVG/double bottom-top/hammer-star | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
+RULE = "H1 trend or RANGE (RSI4 or EMA21 band) | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | pullback/reclaim/retest/BOS/CHoCH/IFVG/double bottom-top/hammer-star | SMC sweep MSS OB FVG supply demand premium discount OTE | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
 
 
 def trigger(s, closes):
@@ -196,7 +196,7 @@ class BasketGrid(Grid):
         event=advance(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        self.summary=(f"Basket V3.1 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
+        self.summary=(f"Basket V3.2 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))

@@ -46,3 +46,46 @@ class Patterns(unittest.TestCase):
         evaluate(s,b)
         self.assertIn("SHOOTING_STAR_SHORT",s["patterns"])
         self.assertEqual(entry_side(s),"SHORT")
+
+class SmcTests(unittest.TestCase):
+    def setUp(self):
+        self.b=[(100,100.5,99.5,100)]*49
+    def hits(self,side="LONG"):
+        from trading.grid_patterns import smc
+        return smc(self.b,1,side)
+    def test_sweep(self):
+        self.b[-1]=(99.3,101,99,100)
+        self.assertIn("LIQ_SWEEP",self.hits())
+        self.b[-1]=(99,100,98,99.2)
+        self.assertNotIn("LIQ_SWEEP",self.hits())
+    def test_mss(self):
+        self.b[-2]=(99.3,100,99,100)
+        self.b[-1]=(100,102,99.9,101)
+        self.assertIn("SWEEP_MSS",self.hits())
+    def test_pd(self):
+        self.b[0]=(98,99,95,97)
+        self.b[1]=(105,110,104,108)
+        self.b[-1]=(100,102,99.5,101)
+        self.assertIn("DISCOUNT_REJECT",self.hits())
+        self.assertIn("PREMIUM_REJECT",self.hits("SHORT"))
+        self.assertIn("OTE",self.hits())
+        self.b[-1]=(100,100.5,99.5,100.1)
+        self.assertNotIn("DISCOUNT_REJECT",self.hits())
+    def test_fresh(self):
+        self.b[-4:]=[(100,100.5,99.5,99.8),(99.8,103,99.7,102),(102,103,101,102),(100.4,102,100,101)]
+        self.assertIn("DEMAND",self.hits())
+        self.assertIn("SUPPLY",self.hits("SHORT"))
+        self.assertIn("ORDER_BLOCK",self.hits())
+        self.b[-2]=(102,103,100.2,102)
+        self.assertNotIn("DEMAND",self.hits())
+    def test_fvg(self):
+        self.b[-4:]=[(100,100.5,99.5,99.8),(99.8,103,99.7,102),(102,103,101,102),(101,102,100.8,101.6)]
+        self.assertIn("FVG_RETEST",self.hits())
+    def test_mirrored(self):
+        from trading.grid_patterns import detect
+        self.b[-1]=(99.3,101,99,100)
+        rows=[[i,200-o,200-l,200-h,200-c] for i,(o,h,l,c) in enumerate(self.b)]
+        s=dict(hour="RANGE",ema=(100,100,100),atr=1)
+        self.assertIn(("LIQ_SWEEP","SHORT"),detect(rows,s))
+        s["hour"]="LONG"
+        self.assertNotIn(("LIQ_SWEEP","SHORT"),detect(rows,s))
