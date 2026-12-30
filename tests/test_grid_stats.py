@@ -28,3 +28,26 @@ class StatsTests(unittest.TestCase):
         record(self.b,"long1",self.v,100,"CLOSED")
         self.assertIn("รอยืนยัน",history(self.b))
         self.assertNotIn("300.00",stats(self.b,None,False,120))
+
+    def test_basket_dashboard(self):
+        from trading.basket_grid import advance
+        b=self.b
+        b["v2"]=True
+        s=dict(hour="SHORT",bar=1,atr=100,rsi=71,trigger="RANGE_RSI_SHORT",quarter="RANGE",micro="SHORT")
+        s["trigger"]="RSI4"
+        for p in (50000,50200,49700,50200,50400,50100):
+            advance(b,s,p,100)
+        self.assertEqual(b["closed"],1)
+        self.assertIn("ทยอยปิด 1",history(b))
+        b["history"]=[dict(b["history"][0],setup="DISCOUNT_REJECT_LONG") for _ in range(10)]
+        s["bar"]=2
+        for p in range(50000,51000,200):
+            advance(b,s,p,200)
+        b=json.loads(json.dumps(b))
+        msg=stats(b,s,True,201)
+        self.assertEqual(msg.count("Entry "),5)
+        self.assertIn("10/10",msg)
+        self.assertIn(f"Equity ≈ {b['cash']+b['floating']:.4f}",msg)
+        self.assertLess(len(msg.encode("utf-16-le"))//2,3800)
+        b["basket"].pop("times")
+        self.assertIn("5/5",stats(b,s,True,201))

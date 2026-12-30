@@ -6,7 +6,7 @@ import logging
 import os
 import time
 
-from .grid_stats import record, stats, history
+from .grid_stats import record, stats, history, basket_positions
 from .sentinel_live import Live, enabled, positive, verify_access, error_code
 
 BTC = "BTC/USDT:USDT"
@@ -481,6 +481,8 @@ async def run(config,telegram):
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
+                if basket and cmd=="/positions":
+                    return await telegram._send(prefix.rstrip(" |")+"\n"+basket_positions(grid.book),parse_mode="")
                 if cmd in ("/stats","/history"):
                     msg = history(grid.book) if cmd=="/history" else stats(grid.book,grid.signal,paper,time.time())
                     if grid.summary.startswith("scan blocked"):

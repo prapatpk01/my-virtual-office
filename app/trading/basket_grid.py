@@ -115,6 +115,8 @@ def advance(b,s,p,now):
                 reason="TP"
             elif winners:
                 entry,gain=winners[0]
+                idx=a["fills"].index(entry)
+                a.setdefault("times",[None]*len(a["fills"])).pop(idx)
                 a["fills"].remove(entry)
                 b["cash"]+=gain
                 a["realized"]=a.get("realized",0)+gain
@@ -131,7 +133,7 @@ def advance(b,s,p,now):
             b.setdefault("results",dict(w=0,l=0,flat=0,gains=0.,losses=0.,fees=0.,TP=0,SL=0,STRUCTURE=0))
             b["results"].setdefault("RSI",0)
             record(b,"basket"+str(v["count"]),v,now,reason,p,net,fees)
-            b["history"][0].update(partials=a.get("partials",0),partial_net=a.get("realized",0))
+            b["history"][0].update(opened=a.get("opened"),setup=a.get("setup"),count=v["count"],partials=a.get("partials",0),partial_net=a.get("realized",0))
             b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
             return "CLOSE_"+reason
         n=len(a["fills"])
@@ -140,6 +142,7 @@ def advance(b,s,p,now):
                 return "ADD_PAUSED"
             if d*(a["fills"][0]-p)>(n+.25)*b["step"]:
                 return "SKIP_GAP"
+            a.setdefault("times",[None]*n).append(now)
             a["fills"].append(p)
             mark(b,p)
             return "ADD"
@@ -159,7 +162,7 @@ def advance(b,s,p,now):
     unit=math.floor(min(risk/worst,min(400,b["cash"]*3)/max(p,stop))*10000)/10000
     if unit<.0001 or unit*min(p,stop)<5:
         return "SIZE_BELOW_MINIMUM"
-    b.update(used=bar,anchor=p,step=step,basket=dict(d=d,unit=unit,fills=[p],stop=stop,risk=risk))
+    b.update(used=bar,anchor=p,step=step,basket=dict(d=d,unit=unit,fills=[p],times=[now],opened=now,setup=s["trigger"],stop=stop,risk=risk))
     mark(b,p)
     return "OPEN_"+s["trigger"]
 
