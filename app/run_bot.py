@@ -423,6 +423,17 @@ def _trade_analytics(trades):
     return rows
 
 
+def live_loss_guard(symbol, trades, now, equity, peak):
+    """Use persisted full-close timestamps, including across UTC midnight and restarts."""
+    if not (equity > 0 and equity > .85 * peak):
+        return "ACCOUNT_DRAWDOWN_GUARD"
+    rows = _trade_analytics([t for t in trades if t.get("symbol")==symbol and t.get("mode")=="LIVE"])
+    until = max((float(r["close"]["timestamp"]) + 7200 for r in rows if r["pnl"] < 0), default=0)
+    if until > now:
+        return f"SYMBOL_LOSS_COOLDOWN_{int(until-now+0.999)}s"
+    return "PASS"
+
+
 def _performance_metrics(rows):
     pnls = [float(row.get("gross_pnl", row.get("pnl", 0)) or 0) for row in rows]
     wins = [v for v in pnls if v > 0]; losses = [v for v in pnls if v < 0]
@@ -1217,7 +1228,8 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "4️⃣ PORTFOLIO · PAPER only",
         f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
         (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · {os.getenv('COUNCIL_LIVE_SIZING','fixed').upper()} sizing · margin cap ${margin:.2f} · notional cap ${margin*leverage:.2f} · estimated SL risk cap ${float(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}; strategy SL/TP unchanged."),
-        "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m.",
+        ("LIVE: net losing close pauses its symbol 2h, other closes 30m. Account peak drawdown guard 15%. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
+        "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m."),
         "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
         "",
         "/logic is read-only · no order, account, risk or stats changes.",
@@ -2118,10 +2130,14 @@ async def main() -> None:
         day=int(time.time()//86400)*86400
         daily=sum(float(r.get("pnl",0)) for r in trades if r.get("event") in {"PARTIAL","CLOSE"} and float(r.get("timestamp",0))>=day)
         daybase=(cash if paper else equity)-daily
+        if paper:
+            loss_reason="PASS" if daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak else "LOSS_GUARD"
+        else:
+            loss_reason=live_loss_guard(symbol,trades,time.time(),equity,peak)
         base=simple_asset(symbol)
         correlated=base in {"BTC","SOL"} and side and any(bb.position and simple_asset(ss) in {"BTC","SOL"} and ss!=symbol and bb.position.direction==side for ss,bb in bots.items())
         fx_ok=base not in {"XAU","XAG","CL","WTI","BRENT"} or fx_open(now_utc)
-        checks=[(fresh,"STALE"),(fx_ok,"MARKET_CLOSED"),(bots[symbol].position_open or time.time()>=bots[symbol].symbol_pause_until,"POST_EXIT_COOLDOWN"),(not aegis_block,"AEGIS"),(symbol not in blocked_external,"EXTERNAL_POSITION"),(not correlated,"CORRELATED_CRYPTO"),(sum(int(bb.position_open) for bb in bots.values())<max_positions,"MAX_POSITIONS"),(daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak,"LOSS_GUARD")]
+        checks=[(fresh,"STALE"),(fx_ok,"MARKET_CLOSED"),(loss_reason=="PASS",loss_reason),(bots[symbol].position_open or time.time()>=bots[symbol].symbol_pause_until,"POST_EXIT_COOLDOWN"),(not aegis_block,"AEGIS"),(symbol not in blocked_external,"EXTERNAL_POSITION"),(not correlated,"CORRELATED_CRYPTO"),(sum(int(bb.position_open) for bb in bots.values())<max_positions,"MAX_POSITIONS")]
         why=next((name for ok,name in checks if not ok),"PASS")
         return cash,equity,used,why
 
@@ -2261,6 +2277,7 @@ async def main() -> None:
         except asyncio.CancelledError:raise
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
+    if not paper:logger.info("[LOSS GUARD LIVE] per-symbol net losing close 7200s | account peak drawdown 15%")
     if not paper:logger.info("[COST LIVE] new entries V8.4=0.20R SK/CL=0.25R all NetRR>=1.10")
     logger.info("[COUNCIL MODE] %s | 3 entry sources | AEGIS separate (not a vote) | legacy positions unchanged", "ACTIVE "+mode_text if council_active else "SHADOW ONLY")
     logger.info("[COUNCIL SHADOW] %s | legacy positions only when active | closed M5", "ENABLED" if council_enabled else "DISABLED")
