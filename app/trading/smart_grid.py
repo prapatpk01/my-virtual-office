@@ -9,6 +9,8 @@ from .sentinel_live import Live, enabled, positive, verify_access, error_code
 
 BTC = "BTC/USDT:USDT"
 CAP = 5
+TP_STEPS, SL_STEPS, RISK = 1.5, 2, .003
+RULES = "TP 1.5 grids 100% | SL 2 grids | risk 0.3% | M5+M15 structure exit"
 FEE = .0006
 log = logging.getLogger("smart_grid")
 
@@ -123,11 +125,17 @@ def candidate(book, signal, price):
                          and i==1 and not legs and book.get("turn_bar")!=signal["bar"])
             if key in legs or not ((confirmed or sign*(prev-level)>0) and 0 <= sign*(level-price) <= .25*step):
                 continue
-            # Inner range leg can coexist with a hedge across the midpoint.
-            target = 2.5 if i==1 and signal["regime"]=="BOTH" else 1
-            stop = 4.5 if signal["regime"]!="BOTH" else 2
-            return key,dict(side=side,level=level,tp=level+sign*target*step,
-                            sl=level-sign*stop*step,bar=signal["bar"])
+            return key,dict(side=side,level=level,tp=level+sign*TP_STEPS*step,
+                            sl=level-sign*SL_STEPS*step,bar=signal["bar"])
+
+
+def reversal(side,signal):
+    if not signal:
+        return False
+    opposite = "SHORT" if side=="long" else "LONG"
+    fast,medium,_ = signal["ema"]
+    crossed = fast<medium if side=="long" else fast>medium
+    return crossed and signal["micro"]==signal["quarter"]==opposite
 
 
 def reconcile(legs, positions, plans):
@@ -170,20 +178,43 @@ class Grid(Live):
             sign = 1 if v["side"]=="long" else -1
             stop = low<=v["sl"] if sign==1 else high>=v["sl"]
             take = high>=v["tp"] if sign==1 else low<=v["tp"]
-            if not (stop or take):
+            if not (stop or take or reversal(v["side"],self.signal)):
                 continue
-            out = (min(price,v["sl"]) if sign==1 else max(price,v["sl"])) if stop else v["tp"]
+            out = (min(price,v["sl"]) if sign==1 else max(price,v["sl"])) if stop else (v["tp"] if take else price)
             pnl = float(v["qty"])*(sign*(out-v["entry"])-FEE*(out+v["entry"]))
             b["cash"] += pnl
             b["closed"] += 1
-            if stop:
-                b["cooldown"] = now+3600
+            reason = "SL" if stop else "TP" if take else "STRUCTURE"
+            if reason != "TP":
+                b["cooldown"] = max(b["cooldown"],now+(3600 if stop else 900))
             del b["legs"][key]
             self.save()
-            await self.notify(f"{key} {'SL' if stop else 'TP'} exit={out:.1f} net={pnl:+.2f} USDT")
+            await self.notify(f"{key} {reason} exit={out:.1f} net={pnl:+.2f} USDT")
+
+    async def technical_close(self):
+        # Hedge positions are aggregated by side. Close only reconciled BTC size.
+        b = self.book
+        for side in ("long","short"):
+            legs = [v for v in b["legs"].values() if v["side"]==side]
+            if not legs or not reversal(side,self.signal):
+                continue
+            if (await self.api("order/orders-pending",BTC))["entrustedList"]:
+                raise RuntimeError("pending BTC orders")
+            qty = sum(D(v["qty"]) for v in legs)
+            state = dict(side=side,qty=format(qty,"f"),sl=legs[0]["sl"])
+            b["structure_exit"] = state
+            await self.close_position(BTC,state)
+            await self.notify(f"STRUCTURE close submitted {side} qty={qty}")
+            return True
+        return False
 
     async def sync(self, now):
         b = self.book
+        closing = b.get("structure_exit")
+        if closing and closing.get("pending"):
+            await self.settle(BTC,closing)
+            if closing.get("pending"):
+                return False
         for k,v in list(b["legs"].items()):
             if v.get("pending"):
                 if BTC not in b:
@@ -196,6 +227,10 @@ class Grid(Live):
         rows = await self.api("position/all-position",marginCoin="USDT")
         plans = await self.plans(BTC)
         keep = reconcile(b["legs"],rows,plans)
+        if closing:
+            if any(v["side"]==closing["side"] for v in keep.values()):
+                raise RuntimeError("structure exit not fully reconciled")
+            del b["structure_exit"]
         gone = set(b["legs"])-set(keep)
         if gone:
             b.update(legs=keep,closed=b["closed"]+len(gone),cooldown=now+900)
@@ -233,7 +268,7 @@ class Grid(Live):
         if not (sign*(v["tp"]-entry)>0 and sign*(entry-price)>=0 and sign*(price-v["sl"])>0):
             return
         risk = abs(entry-v["sl"])+entry*.0016
-        base = min(20*lev/entry,free*.9*lev/entry,equity*.005/risk)
+        base = min(20*lev/entry,free*.9*lev/entry,equity*RISK/risk)
         market = self.ex.market(BTC)
         limits = market["limits"]
         minimum = (limits["amount"]["min"] or 0)*positive(market["contractSize"])
@@ -263,6 +298,9 @@ class Grid(Live):
             h = await self.ex.fetch_ohlcv(BTC,"1h",limit=205)
             self.signal = indicators(m,q,h,int(now*1000))
         s = self.signal
+        if not self.conn.paper and await self.technical_close():
+            self.summary = "STRUCTURE closing, awaiting Bitget confirmation"
+            return
         price = positive((await self.ex.fetch_ticker(BTC))["last"])
         if self.conn.paper and b["legs"]:
             low = high = price
@@ -331,14 +369,14 @@ async def run(config,telegram):
                 if cmd in ("/status","/stats","/positions","/balance","/logic","/help"):
                     msg = grid.summary
                     if cmd in ("/help","/logic"):
-                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | TP 1 step SL 4.5 steps | /stats /positions /balance"
+                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /positions /balance"
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total")
+        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES}")
         last = 0
         failed = False
         while True:

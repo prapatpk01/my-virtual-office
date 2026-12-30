@@ -72,21 +72,46 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             indicators(m[:-2],q,h,now)
 
-    async def test_range_hedge_path(self):
-        for p in (99500,100500):
-            await self.g.paper_exits(p,p,p,0)
-            await self.g.enter(*candidate(self.b,self.s,p),p)
-            self.b["last"]=p
-        self.assertEqual(set(self.b["legs"]),{"long1","short1"})
+    async def test_full_profit_before_opposite_level(self):
+        await self.g.enter(*candidate(self.b,self.s,99500),99500)
+        self.assertEqual(self.b["legs"]["long1"]["tp"],100250)
+        await self.g.paper_exits(100500,100500,100500,0)
+        self.assertFalse(self.b["legs"])
+        self.assertEqual(self.b["closed"],1)
 
-    async def test_five_levels_trend(self):
+    async def test_stop_before_third_level(self):
         self.s["regime"]="LONG"
-        for p in (99500,99000,98500,98000,97500):
-            await self.g.paper_exits(p,p,p,0)
+        for p in (99500,99000):
             await self.g.enter(*candidate(self.b,self.s,p),p)
             self.b["last"]=p
-        self.assertEqual(len(self.b["legs"]),5)
-        self.assertIsNone(candidate(self.b,self.s,97000))
+        await self.g.paper_exits(98500,98500,98500,1)
+        self.assertEqual(set(self.b["legs"]),{"long2"})
+        self.assertEqual(self.b["cooldown"],3601)
+
+    async def test_short_risk_and_structure(self):
+        await self.g.enter(*candidate(self.b,self.s,100500),100500)
+        v=self.b["legs"]["short1"]
+        self.assertEqual((v["tp"],v["sl"]),(99750,101500))
+        self.assertLessEqual(float(v["qty"])*(1000+100500*.0016),.9)
+        self.g.signal=dict(micro="LONG",quarter="RANGE",ema=(3,2,1))
+        await self.g.paper_exits(100600,100600,100600,1)
+        self.assertTrue(self.b["legs"])
+        self.g.signal["quarter"]="LONG"
+        await self.g.paper_exits(100600,100600,100600,2)
+        self.assertFalse(self.b["legs"])
+        self.assertEqual(self.b["cooldown"],902)
+        self.g.conn._private.assert_not_called()
+
+    async def test_live_structure_mock(self):
+        self.g.signal=dict(micro="SHORT",quarter="SHORT",ema=(1,2,3))
+        self.b["legs"]={k:dict(side=side,qty=".001",sl=1) for k,side in
+                        (("long1","long"),("long2","long"),("short1","short"))}
+        self.g.conn.paper=False
+        self.g.api=AsyncMock(return_value={"entrustedList":[]})
+        self.g.submit=AsyncMock()
+        self.assertTrue(await self.g.technical_close())
+        self.g.submit.assert_awaited_once_with(BTC,self.b["structure_exit"],"exit","0.002",orderType="market")
+        self.assertEqual(self.b["structure_exit"]["side"],"long")
 
     def test_bias(self):
         from trading.smart_grid import direction
