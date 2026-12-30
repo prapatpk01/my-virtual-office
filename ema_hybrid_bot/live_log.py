@@ -29,13 +29,31 @@ def details(symbol,pair,rd,fd,trace,reasons,filters,plans,gaps):
         ('SMC',f"SMC 5M/15M/1H/4H · {status('SMC')} | sweep {trace.get('sweep','-')} · break {trace.get('displaced_break','-')} · retest {trace.get('retest','-')}")]
     return lines,gaps,filters
 
+def position_health_badge(risk_label, sl_state):
+    """Display only: paper risk labels plus explicit exchange SL status."""
+    if sl_state!='VERIFIED':
+        return '🔴 AT RISK · SL UNVERIFIED'
+    if risk_label in ('HIGH','CRITICAL'):
+        return '🔴 AT RISK'
+    if risk_label=='LOW':
+        return '🟢 HEALTHY'
+    return '🟠 WATCH' if risk_label=='CAUTION' else '🟠 DATA PENDING'
+
+def vote_health_badge(decision):
+    if decision.action=='EXIT':
+        return '🔴 EXIT'
+    if decision.action=='HOLD' and decision.reason=='SUPPORTED':
+        return '🟢 HEALTHY'
+    return '🟠 WATCH'
+
 def scan(kind,symbol,ts,q,d,votes,plans):
     root=symbol.split('/')[0].removesuffix('USDT')
     stamp=datetime.fromtimestamp(ts,timezone.utc).astimezone(timezone(timedelta(hours=9)))
     count=list(votes.values()).count
     action='SETUP '+('LONG' if d.side==1 else 'SHORT') if d.action=='ENTER' else d.action
     reason='NO_CANDIDATE' if d.reason=='NO_CONFIRMED_MAJORITY' and not plans else d.reason
-    rows=[f"[EMA {kind} 15M] {root} · {action} · {stamp:%H:%M} KST",
+    badge=vote_health_badge(d)+' · ' if kind=='HEALTH VOTE' else ''
+    rows=[f"[EMA {kind} 15M] {badge}{root} · {action} · {stamp:%H:%M} KST",
           f"LONG {count(1)} · SHORT {count(-1)} · NEUTRAL {count(0)} | {reason}",
           f"Px {num(q[0],2 if root in ('BTC','XAU') else 3)} · spread {num(10000*(q[2]-q[1])/q[0])} bps · closed bars"]
     if plans:rows.append('Candidates '+', '.join(plans)+' | selected '+(d.selected or '-'))

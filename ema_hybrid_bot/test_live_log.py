@@ -17,3 +17,13 @@ class Display(unittest.TestCase):
                 self.assertNotIn('None',msg)
                 self.assertNotIn('254748',msg)
                 self.assertEqual(plans,{})
+
+    def test_health_badges(self):
+        for risk,badge in [('LOW','🟢 HEALTHY'),('CAUTION','🟠 WATCH'),('HIGH','🔴 AT RISK'),('CRITICAL','🔴 AT RISK'),('UNKNOWN','🟠 DATA PENDING')]:
+            self.assertEqual(log.position_health_badge(risk,'VERIFIED'),badge)
+            self.assertTrue(log.position_health_badge(risk,'UNVERIFIED').startswith('🔴'))
+        for action,reason,badge in [('HOLD','SUPPORTED','🟢 HEALTHY'),('HOLD','WATCH','🟠 WATCH'),('EXIT','OPPOSITE_MAJORITY','🔴 EXIT'),('WAIT','INVALID_BALLOT','🟠 WATCH')]:
+            p=log.Plans()
+            d=NS(action=action,reason=reason)
+            self.assertIn('[EMA HEALTH VOTE 15M] '+badge,log.scan('HEALTH VOTE','SOL/USDT:USDT',1800000000,(100,99.99,100),d,{},p))
+            self.assertNotIn(badge,log.scan('SCAN','SOL/USDT:USDT',1800000000,(100,99.99,100),d,{},p))
