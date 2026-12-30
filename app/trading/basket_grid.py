@@ -1,19 +1,31 @@
-"""Sentinel V2, paper only. One equal-size BTC basket, sampled prices."""
+"""Sentinel V3, paper only. One equal-size BTC basket, sampled prices."""
 import math
 from .smart_grid import Grid, BTC, positive, ema, FEE
 from .grid_stats import record
 
 TARGET_R = .45
 COST = FEE + .0002  # extra estimated execution cost per side
-RULE = "H1 bias | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
+RULE = "H1 trend or RANGE (RSI4 or EMA21 band) | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
 
 
 def trigger(s, closes):
     side = s["hour"]
-    if side not in ("LONG","SHORT"):
+    if side not in ("LONG","SHORT","RANGE"):
         return "WAIT_H1"
     if s["atr"]<=0 or s.get("detail")=="VOLATILITY_GUARD":
         return "VOLATILITY_GUARD"
+    if side=="RANGE":
+        if s["rsi"]>=70:
+            return "RANGE_RSI_SHORT"
+        if s["rsi"]<=30:
+            return "RANGE_RSI_LONG"
+        center=s["ema"][1]
+        band=max(.002*center,.85*s["atr"])
+        if closes[-1]>=center+band and s["rsi"]>=55:
+            return "BAND_SHORT"
+        if closes[-1]<=center-band and s["rsi"]<=45:
+            return "BAND_LONG"
+        return "WAIT_BAND_OR_RSI"
     d = 1 if side=="LONG" else -1
     if d*(s["rsi"]-50)<=-20:
         return "RSI4"
@@ -21,6 +33,16 @@ def trigger(s, closes):
     if d*prev<=0<d*(s["ema"][0]-s["ema"][1]) and d*(s["rsi"]-50)<20:
         return "EMA_CROSS"
     return "WAIT_RSI_OR_EMA"
+
+
+def entry_side(s):
+    if s["hour"]=="RANGE":
+        for direction in ("LONG","SHORT"):
+            if s["trigger"] in ("RANGE_RSI_"+direction,"BAND_"+direction):
+                return direction
+    elif s["hour"] in ("LONG","SHORT") and s["trigger"] in ("RSI4","EMA_CROSS"):
+        return s["hour"]
+    return "PAUSE"
 
 
 def leg_values(a,entry,p):
@@ -92,7 +114,7 @@ def advance(b,s,p,now):
             return "CLOSE_"+reason
         n=len(a["fills"])
         if n<5 and d*(a["fills"][0]-p)>=n*b["step"]:
-            if s["hour"]!=v["side"].upper() or s.get("detail")=="VOLATILITY_GUARD":
+            if s["hour"] not in ("RANGE",v["side"].upper()) or s.get("detail")=="VOLATILITY_GUARD":
                 return "ADD_PAUSED"
             if d*(a["fills"][0]-p)>(n+.25)*b["step"]:
                 return "SKIP_GAP"
@@ -104,9 +126,9 @@ def advance(b,s,p,now):
         return "COOLDOWN"
     if b.get("used")==bar:
         return "WAIT_NEW_BAR"
-    if s["trigger"] not in ("RSI4","EMA_CROSS"):
+    if entry_side(s)=="PAUSE":
         return s["trigger"]
-    d=1 if s["hour"]=="LONG" else -1
+    d=1 if entry_side(s)=="LONG" else -1
     step=max(.004*p,.85*s["atr"])
     stop=p-d*5*step
     risk=b["cash"]*.003
@@ -133,7 +155,7 @@ class BasketGrid(Grid):
         await super().refresh(now)
         s=self.signal
         s["trigger"]=trigger(s,[float(r[4]) for r in self.candles])
-        s["regime"]=s["hour"] if s["trigger"] in ("RSI4","EMA_CROSS") else "PAUSE"
+        s["regime"]=entry_side(s)
 
     async def tick(self,now):
         if self.conn.paper is not True:
@@ -152,7 +174,7 @@ class BasketGrid(Grid):
         event=advance(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        self.summary=(f"Basket V2.1 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} {event} "
+        self.summary=(f"Basket V3.0 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))

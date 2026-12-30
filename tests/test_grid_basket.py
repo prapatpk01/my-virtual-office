@@ -54,3 +54,28 @@ class Basket(unittest.TestCase):
         tp=self.b['legs']['basket1']['tp']
         self.assertEqual(advance(self.b,self.s,tp,1),"HOLD")
         self.assertEqual(advance(self.b,self.s,tp-1,2),"CLOSE_TP")
+
+    def test_range_replay_and_recycle(self):
+        self.s.update(hour="RANGE",rsi=79.4,ema=(48600,48600,48500))
+        self.s["trigger"]=trigger(self.s,[48677.7]*200)
+        self.assertEqual(advance(self.b,self.s,48677.7,1),"OPEN_RANGE_RSI_SHORT")
+        self.assertEqual(advance(self.b,self.s,48873,2),"ADD")
+        self.assertEqual(advance(self.b,self.s,49068,3),"ADD")
+        self.assertEqual(advance(self.b,self.s,48700,4),"CLOSE_TP")
+        self.assertEqual(advance(self.b,self.s,48700,5),"WAIT_NEW_BAR")
+        self.s.update(bar=300001,rsi=25)
+        self.s["trigger"]=trigger(self.s,[48700]*200)
+        self.assertEqual(advance(self.b,self.s,48700,301),"OPEN_RANGE_RSI_LONG")
+        self.assertEqual(self.b["basket"]["d"],1)
+        self.s["hour"]="SHORT"
+        self.assertEqual(advance(self.b,self.s,48505,302),"ADD_PAUSED")
+
+    def test_band_both_and_guards(self):
+        self.s.update(hour="RANGE",ema=(50000,50000,50000))
+        for price,rsi,want in [(50120,59,"BAND_SHORT"),(49880,41,"BAND_LONG"),(50000,50,"WAIT_BAND_OR_RSI")]:
+            self.s.update(rsi=rsi)
+            self.assertEqual(trigger(self.s,[price]*200),want)
+        self.s.update(rsi=80,detail="VOLATILITY_GUARD")
+        self.assertEqual(trigger(self.s,[50120]*200),"VOLATILITY_GUARD")
+        self.s.update(hour="UNKNOWN")
+        self.assertEqual(trigger(self.s,[50120]*200),"WAIT_H1")

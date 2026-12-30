@@ -451,7 +451,7 @@ async def run(config,telegram):
     basket = paper is True and os.getenv("SENTINEL_BASKET_PAPER","true").lower()=="true"
     if basket:
         from .basket_grid import BasketGrid, RULE
-    prefix = ("SENTINEL BASKET V2.1 " if basket else "SENTINEL SMART GRID ")+mode+" | "
+    prefix = ("SENTINEL BASKET V3.0 " if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
