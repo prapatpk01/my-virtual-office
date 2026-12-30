@@ -77,16 +77,17 @@ def setup(hour,quarter,micro,fast,medium,slow,previous,rsi,body):
     return direction(hour,quarter,micro,fast,medium,slow,rsi),"PULLBACK"
 
 
-def indicators(m,q,h,now):
-    def closed(rows, period):
-        end = now//period*period
-        data = [r for r in rows if r[0] < end][-200:]
-        if len(data)<60 or any(r[0]!=end-(len(data)-i)*period for i,r in enumerate(data)):
-            raise ValueError("stale or missing bars")
-        return data
-    m = closed(m,300000)
-    quarter = dow(closed(q,900000))
-    hour = dow(closed(h,3600000))
+def closed(rows, period, now):
+    end = now//period*period
+    data = [r for r in rows if r[0] < end][-200:]
+    if len(data)<60 or any(r[0]!=end-(len(data)-i)*period for i,r in enumerate(data)):
+        raise ValueError("stale or missing bars")
+    return data
+
+
+def indicators(m,q,h,now,*,bias=None):
+    m = closed(m,300000,now)
+    quarter,hour = bias if bias is not None else (dow(closed(q,900000,now)),dow(closed(h,3600000,now)))
     micro = dow(m)
     c = [positive(r[4]) for r in m]
     tr = [max(positive(r[2]),p)-min(positive(r[3]),p) for r,p in zip(m[1:],c)]
@@ -169,6 +170,7 @@ class Grid(Live):
         if not self.book:
             self.book.update(legs={},cash=300.,closed=0,cooldown=0)
             self.save()
+        self.bias_cache = {}
         self.signal = None
         self.summary = "waiting for BTC data"
 
@@ -287,16 +289,34 @@ class Grid(Live):
                               presetStopLossPrice=str(v["sl"]),presetStopSurplusPrice=str(v["tp"]))
             await self.sync(time.time())
 
+    def interval(self,now):
+        busy = self.book["legs"] or self.book.get("structure_exit")
+        ready = self.signal and self.signal["regime"]!="PAUSE" and now>=self.book["cooldown"]
+        return 15 if busy or ready else 60
+
+    async def bias(self,tf,period,ms):
+        bucket = ms//period
+        cached = self.bias_cache.get(tf)
+        if not cached or cached[0]!=bucket:
+            rows = await self.ex.fetch_ohlcv(BTC,tf,limit=205)
+            self.bias_cache[tf] = (bucket,dow(closed(rows,period,ms)))
+        return self.bias_cache[tf][1]
+
+    async def refresh(self,now):
+        ms = int(now*1000)
+        if self.signal and self.signal["bar"]==(ms//300000-1)*300000:
+            return
+        m = await self.ex.fetch_ohlcv(BTC,"5m",limit=205)
+        q = await self.bias("15m",900000,ms)
+        h = await self.bias("1h",3600000,ms)
+        self.signal = indicators(m,None,None,ms,bias=(q,h))
+
     async def tick(self,now):
         b = self.book
         if not self.conn.paper and not await self.sync(now):
             self.summary = "awaiting exchange fill confirmation"
             return
-        if not self.signal or self.signal["bar"] != (int(now)//300-1)*300000:
-            m = await self.ex.fetch_ohlcv(BTC,"5m",limit=205)
-            q = await self.ex.fetch_ohlcv(BTC,"15m",limit=205)
-            h = await self.ex.fetch_ohlcv(BTC,"1h",limit=205)
-            self.signal = indicators(m,q,h,int(now*1000))
+        await self.refresh(now)
         s = self.signal
         if not self.conn.paper and await self.technical_close():
             self.summary = "STRUCTURE closing, awaiting Bitget confirmation"
@@ -314,8 +334,8 @@ class Grid(Live):
         if not b["legs"] and (b.get("bar")!=s["bar"] or b.get("model")!="M5_RSI_TURN"):
             b["model"]="M5_RSI_TURN"
             b.update(anchor=s["mid"],step=s["step"],bar=s["bar"],last=price)
-        pick = candidate(b,s,price) if now>=b["cooldown"] and now-b.get("sample",0)<60 else None
-        b.update(last=price,sample=now)
+        pick = candidate(b,s,price) if now>=b["cooldown"] and 0<=now-b.get("sample",0)<b.get("sample_limit",60) else None
+        b.update(last=price,sample=now,sample_limit=75 if self.interval(now)==60 else 60)
         if pick:
             if s["trigger"] in ("OS_REBOUND","OB_REJECTION"):
                 b["turn_bar"] = s["bar"]
@@ -376,21 +396,26 @@ async def run(config,telegram):
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES}")
-        last = 0
+        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m")
+        last = None
         failed = False
         while True:
             try:
-                await grid.tick(time.time())
-                if time.time()-last>=300 or failed:
-                    log.info("%s%s",prefix,grid.summary)
-                    last = time.time()
+                started = time.time()
+                await grid.tick(started)
+                if last is None or int(started)//900!=int(last)//900 or failed:
+                    log.info("%s%s | scan=%ss",prefix,grid.summary,grid.interval(started))
+                    last = started
                 failed = False
             except Exception as exc:
                 grid.summary = f"scan blocked {type(exc).__name__} code={error_code(exc)}"
                 if not failed:
                     await notify(grid.summary)
                 failed = True
-            await asyncio.sleep(15)
+            # Wake just after M5 close, even when idle. Include API latency in cadence.
+            now = time.time()
+            cadence = 15 if failed else grid.interval(now)
+            boundary = (int(started)//300+1)*300+1
+            await asyncio.sleep(max(1,min(started+cadence,boundary)-now))
     finally:
         await conn.close()

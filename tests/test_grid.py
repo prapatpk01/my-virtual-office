@@ -156,3 +156,37 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(candidate(self.b,s,99600))
         self.b["turn_bar"]=1
         self.assertIsNone(candidate(self.b,s,99500))
+
+    def test_adaptive_interval(self):
+        self.g.signal = dict(regime="PAUSE")
+        self.assertEqual(self.g.interval(100),60)
+        self.g.signal = dict(regime="SHORT")
+        self.assertEqual(self.g.interval(100),15)
+        self.b["cooldown"]=200
+        self.assertEqual(self.g.interval(100),60)
+        self.b["legs"]["long1"]={"pending":True}
+        self.assertEqual(self.g.interval(100),15)
+        self.g.signal = dict(regime="PAUSE")
+        self.assertEqual(self.g.interval(100),15)
+
+    async def test_candle_cache(self):
+        counts={"5m":0,"15m":0,"1h":0}
+        async def fetch(sym,tf,limit):
+            counts[tf]+=1
+            step={"5m":300,"15m":900,"1h":3600}[tf]
+            return [[i*step*1000,100,101,99,100] for i in range(now//step-100,now//step+1)]
+        self.g.ex.fetch_ohlcv=fetch
+        for offset in (0,15,60,299,300,600,900,3600):
+            now=360000+offset
+            await self.g.refresh(now)
+        self.assertEqual(counts,{"5m":5,"15m":3,"1h":2})
+
+    async def test_idle_to_turn_after_60_seconds(self):
+        self.g.signal=dict(self.s,bar=300000,mid=100000,step=500,regime="LONG",
+                           trigger="OS_REBOUND",rsi=24,hour="LONG",quarter="RANGE",
+                           micro="LONG",ema=(3,2,1),atr=400)
+        self.g.ex.fetch_ticker=AsyncMock(return_value={"last":99500})
+        self.b["sample"]=541
+        self.b["sample_limit"]=75
+        await self.g.tick(602)
+        self.assertIn("long1",self.b["legs"])
