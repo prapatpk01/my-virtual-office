@@ -3,9 +3,9 @@ import math
 from .smart_grid import Grid, BTC, positive, ema, FEE
 from .grid_stats import record
 
-TARGET = .01
+TARGET_R = .45
 COST = FEE + .0002  # extra estimated execution cost per side
-RULE = "H1 bias | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | 5 equal legs | net +0.01 USDT or opposite RSI | risk 0.3% per basket"
+RULE = "H1 bias | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
 
 
 def trigger(s, closes):
@@ -23,6 +23,14 @@ def trigger(s, closes):
     return "WAIT_RSI_OR_EMA"
 
 
+def leg_values(a,entry,p):
+    d,q,stop=a["d"],a["unit"],a["stop"]
+    risk=q*(abs(entry-stop)+COST*(entry+stop))
+    net=q*(d*(p-entry)-COST*(entry+p))
+    tp=((d+COST)*entry+TARGET_R*risk/q)/(d-COST)
+    return net,risk,tp
+
+
 def mark(b,p):
     a = b["basket"]
     avg = sum(a["fills"])/len(a["fills"])
@@ -30,7 +38,9 @@ def mark(b,p):
     d = a["d"]
     fees = COST*qty*(avg+p)
     net = d*qty*(p-avg)-fees
-    tp = ((d+COST)*avg+TARGET/qty)/(d-COST)
+    tp = (d+COST)*avg/(d-COST)
+    if len(a["fills"])<=2:
+        tp=leg_values(a,a["fills"][-1],p)[2]
     v = dict(entry=avg,level=avg,qty=qty,side="long" if d==1 else "short",
              tp=tp,sl=a["stop"],count=len(a["fills"]))
     b["legs"]={"basket"+str(v["count"]):v}
@@ -48,16 +58,36 @@ def advance(b,s,p,now):
         reason=None
         if d*(p-a["stop"])<=0 or net<=-a["risk"]:
             reason="SL"
-        elif net>=TARGET:
-            reason="TP"
-        elif d*(s["rsi"]-50)>=20:
-            reason="RSI"
+        elif v["count"]>=3:
+            if net>1e-12:
+                reason="TP"
+        else:
+            winners=[]
+            for entry in a["fills"]:
+                gain,risk,_=leg_values(a,entry,p)
+                if gain>TARGET_R*risk+1e-12:
+                    winners.append((entry,gain))
+            if len(winners)==v["count"]:
+                reason="TP"
+            elif winners:
+                entry,gain=winners[0]
+                a["fills"].remove(entry)
+                b["cash"]+=gain
+                a["realized"]=a.get("realized",0)+gain
+                a["costs"]=a.get("costs",0)+a["unit"]*COST*(entry+p)
+                a["partials"]=a.get("partials",0)+1
+                b["last_partial"]=dict(entry=entry,exit=p,net=gain)
+                mark(b,p)
+                return "PARTIAL_TP"
         if reason:
             b["cash"]+=net
+            net+=a.get("realized",0)
+            fees+=a.get("costs",0)
             b["closed"]+=1
             b.setdefault("results",dict(w=0,l=0,flat=0,gains=0.,losses=0.,fees=0.,TP=0,SL=0,STRUCTURE=0))
             b["results"].setdefault("RSI",0)
             record(b,"basket"+str(v["count"]),v,now,reason,p,net,fees)
+            b["history"][0].update(partials=a.get("partials",0),partial_net=a.get("realized",0))
             b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
             return "CLOSE_"+reason
         n=len(a["fills"])
@@ -122,11 +152,13 @@ class BasketGrid(Grid):
         event=advance(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        self.summary=(f"Basket V2 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} {event} "
+        self.summary=(f"Basket V2.1 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))
             self.summary+=f" {v['side']} {v['count']}/5 avg={v['entry']:.1f} net~{b['floating']:+.4f} TP={v['tp']:.1f} SL={v['sl']:.1f}"
+            if event=="PARTIAL_TP":
+                await self.notify(self.summary+f" leg net={b['last_partial']['net']:+.4f}")
             if event.startswith("OPEN") or event=="ADD":
                 await self.notify(self.summary)
                 await self.entry_alert(v)

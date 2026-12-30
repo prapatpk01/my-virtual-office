@@ -36,6 +36,8 @@ def history(b):
         icon="⚪" if not net else "🟢" if net>0 else "🔴"
         lines.extend([f"{i:02} {icon} {r['key'].upper()} · {r['reason']} · {result}",
                       f"   {stamp(r['closed'])}  {r['entry']:,.1f} → {out}"])
+        if r.get("partials"):
+            lines.append(f"   รวมปิดบางส่วน {r['partials']} ครั้ง +{r['partial_net']:.4f} USDT")
     if rows and any(r["net"] is None for r in rows):
         lines.append("LIVE เวลาเป็นเวลาตรวจพบการปิด · — ไม่มีข้อมูลยืนยัน")
     if b.get("v2"):
@@ -90,5 +92,8 @@ def stats(b,s,paper,now):
                .replace("Structure 0",f"RSI {a.get('RSI',0)}")
                .replace(f"เปิด {len(legs)}/5",f"ถัว {n}/5 ไม้") for line in lines]
         if n:
-            lines.insert(1,f"Basket Net ≈ {b['floating']:+.4f} USDT | Avg {next(iter(legs.values()))['entry']:,.1f}")
+            basket=b["basket"]
+            lines.insert(1,f"ปิดบางส่วนรอบนี้ {basket.get('realized',0):+.4f} USDT · รวมใน Balance แล้ว")
+            lines.insert(1,"เกณฑ์ปิดรายไม้ >0.45R" if n<=2 else "ปิดรวมเมื่อสุทธิ >0")
+            lines.insert(1,f"Open Net ≈ {b['floating']:+.4f} USDT | Avg {next(iter(legs.values()))['entry']:,.1f}")
     return "\n".join(lines)

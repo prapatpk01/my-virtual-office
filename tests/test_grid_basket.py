@@ -22,8 +22,9 @@ class Basket(unittest.TestCase):
         self.s.update(hour="LONG",rsi=29)
         advance(self.b,self.s,50000,0)
         self.s.update(rsi=70)
-        self.assertEqual(advance(self.b,self.s,49900,300),"CLOSE_RSI")
-        self.assertLess(self.b["cash"],300)
+        self.assertEqual(advance(self.b,self.s,49900,300),"HOLD")
+        self.assertEqual(self.b["cash"],300)
+        self.assertEqual(advance(self.b,self.s,50600,301),"CLOSE_TP")
     def test_stop(self):
         advance(self.b,self.s,50000,0)
         self.assertEqual(advance(self.b,self.s,51000,60),"CLOSE_SL")
@@ -31,3 +32,25 @@ class Basket(unittest.TestCase):
     def test_cross(self):
         self.s.update(ema=(1,2,3),rsi=50)
         self.assertEqual(trigger(self.s,[1]*200),"EMA_CROSS")
+
+    def test_recycle_restart_and_accounting(self):
+        for x in (50000,50200):
+            advance(self.b,self.s,x,1)
+        self.assertEqual(advance(self.b,self.s,49700,2),"PARTIAL_TP")
+        self.b=json.loads(json.dumps(self.b))
+        self.assertEqual(self.b['basket']['fills'],[50000])
+        self.assertEqual(self.b['closed'],0)
+        self.assertEqual(advance(self.b,self.s,50200,3),"ADD")
+        self.assertEqual(advance(self.b,self.s,50400,4),"ADD")
+        self.assertEqual(advance(self.b,self.s,50150,5),"HOLD")
+        self.assertEqual(advance(self.b,self.s,50100,6),"CLOSE_TP")
+        self.assertAlmostEqual(self.b['cash']-300,self.b['history'][0]['net'])
+        self.assertEqual(self.b['closed'],1)
+        self.s['bar']=300001
+        self.assertEqual(advance(self.b,self.s,50000,301),"OPEN_RSI4")
+
+    def test_strict_boundary(self):
+        advance(self.b,self.s,50000,0)
+        tp=self.b['legs']['basket1']['tp']
+        self.assertEqual(advance(self.b,self.s,tp,1),"HOLD")
+        self.assertEqual(advance(self.b,self.s,tp-1,2),"CLOSE_TP")
