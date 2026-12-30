@@ -190,3 +190,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.b["sample_limit"]=75
         await self.g.tick(602)
         self.assertIn("long1",self.b["legs"])
+
+    def test_entry_reason_reports_pause(self):
+        from trading.smart_grid import no_entry_reason
+        s=dict(self.s,regime='PAUSE',trigger='PULLBACK',detail='EMA_STACK_MISMATCH')
+        self.assertEqual(no_entry_reason(self.b,s,100000),'SIGNAL_PAUSE:EMA_STACK_MISMATCH')

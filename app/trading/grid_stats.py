@@ -50,6 +50,8 @@ def stats(b,s,paper,now):
     if s:
         lines.extend([f"H1 {s['hour']}  |  M15 {s['quarter']}  |  M5 {s['micro']}",
                       f"{s['regime']} · {s['trigger']} · RSI4 {s['rsi']:.1f} · ATR14 {s['atr']:.1f}"])
+    if b.get("entry_reason"):
+        lines.append("Entry: "+b["entry_reason"])
     if b["cooldown"]>now:
         lines.append("พักเปิดไม้ถึง "+stamp(b["cooldown"])+" KST")
     open_lines=[]

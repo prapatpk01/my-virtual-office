@@ -1,0 +1,285 @@
+{
+  "start": 1797392700000,
+  "end": 1798602300000,
+  "minute_bars": 20205,
+  "v1_1": {
+    "closed": 113,
+    "wins": 58,
+    "losses": 55,
+    "win_rate": 51.33,
+    "net": -14.5424,
+    "pf": 0.624,
+    "fees": 12.0555,
+    "exit_reasons": {
+      "SL": 38,
+      "TP": 56,
+      "STRUCTURE": 19
+    },
+    "triggers": {
+      "PULLBACK_CONFIRM": 49,
+      "OB_REJECTION": 32,
+      "OS_REBOUND": 26,
+      "RANGE_GRID": 6
+    },
+    "cash": 285.4576,
+    "equity": 285.5819,
+    "dd_pct": 5.5045,
+    "open": 1,
+    "max_open": 2,
+    "modes": {
+      "PAUSE": 3480,
+      "SHORT": 195,
+      "LONG": 221,
+      "BOTH": 136
+    },
+    "minute_reasons": {
+      "SIGNAL_PAUSE:HTF_CONFLICT_OR_UNKNOWN": 1976,
+      "SIGNAL_PAUSE:PULLBACK": 4192,
+      "SIGNAL_PAUSE:OS_WAIT": 2439,
+      "SIGNAL_PAUSE:OS_REBOUND": 826,
+      "SIGNAL_PAUSE:WAIT_PULLBACK_CONFIRM": 2335,
+      "ENTRY": 114,
+      "TURN_ALREADY_USED": 417,
+      "WAIT_GRID_TOUCH": 1134,
+      "COOLDOWN": 2355,
+      "SIGNAL_PAUSE:VOLATILITY_GUARD": 132,
+      "SIGNAL_PAUSE:OB_WAIT": 2480,
+      "SIGNAL_PAUSE:OB_REJECTION": 923,
+      "WAIT_EXISTING_GRID": 568,
+      "WAIT_RANGE_RSI": 269
+    },
+    "by_trigger": {
+      "OB_REJECTION": {
+        "closed": 32,
+        "wins": 12,
+        "losses": 20,
+        "win_rate": 37.5,
+        "net": -8.006,
+        "pf": 0.392,
+        "fees": 3.4435,
+        "exit_reasons": {
+          "TP": 12,
+          "SL": 13,
+          "STRUCTURE": 7
+        },
+        "triggers": {
+          "OB_REJECTION": 32
+        }
+      },
+      "OS_REBOUND": {
+        "closed": 26,
+        "wins": 13,
+        "losses": 13,
+        "win_rate": 50.0,
+        "net": -2.8354,
+        "pf": 0.65,
+        "fees": 2.7909,
+        "exit_reasons": {
+          "TP": 12,
+          "STRUCTURE": 6,
+          "SL": 8
+        },
+        "triggers": {
+          "OS_REBOUND": 26
+        }
+      },
+      "PULLBACK_CONFIRM": {
+        "closed": 49,
+        "wins": 29,
+        "losses": 20,
+        "win_rate": 59.18,
+        "net": -3.1399,
+        "pf": 0.798,
+        "fees": 5.1866,
+        "exit_reasons": {
+          "SL": 15,
+          "TP": 29,
+          "STRUCTURE": 5
+        },
+        "triggers": {
+          "PULLBACK_CONFIRM": 49
+        }
+      },
+      "RANGE_GRID": {
+        "closed": 6,
+        "wins": 4,
+        "losses": 2,
+        "win_rate": 66.67,
+        "net": -0.5611,
+        "pf": 0.701,
+        "fees": 0.6344,
+        "exit_reasons": {
+          "STRUCTURE": 1,
+          "TP": 3,
+          "SL": 2
+        },
+        "triggers": {
+          "RANGE_GRID": 6
+        }
+      }
+    },
+    "first_half": {
+      "closed": 60,
+      "wins": 31,
+      "losses": 29,
+      "win_rate": 51.67,
+      "net": -11.2003,
+      "pf": 0.531,
+      "fees": 6.4572,
+      "exit_reasons": {
+        "SL": 24,
+        "TP": 29,
+        "STRUCTURE": 7
+      },
+      "triggers": {
+        "PULLBACK_CONFIRM": 20,
+        "OB_REJECTION": 24,
+        "OS_REBOUND": 14,
+        "RANGE_GRID": 2
+      }
+    },
+    "second_half": {
+      "closed": 53,
+      "wins": 27,
+      "losses": 26,
+      "win_rate": 50.94,
+      "net": -3.3422,
+      "pf": 0.775,
+      "fees": 5.5982,
+      "exit_reasons": {
+        "TP": 27,
+        "STRUCTURE": 12,
+        "SL": 14
+      },
+      "triggers": {
+        "OS_REBOUND": 12,
+        "PULLBACK_CONFIRM": 29,
+        "OB_REJECTION": 8,
+        "RANGE_GRID": 4
+      }
+    }
+  },
+  "v1_0": {
+    "closed": 52,
+    "wins": 30,
+    "losses": 22,
+    "win_rate": 57.69,
+    "net": -4.467,
+    "pf": 0.756,
+    "fees": 5.6159,
+    "exit_reasons": {
+      "SL": 19,
+      "TP": 30,
+      "STRUCTURE": 3
+    },
+    "triggers": {
+      "PULLBACK": 46,
+      "OB_REJECTION": 3,
+      "OS_REBOUND": 3
+    },
+    "cash": 295.533,
+    "equity": 295.533,
+    "dd_pct": 2.4756,
+    "open": 0,
+    "max_open": 2,
+    "modes": {
+      "PAUSE": 3750,
+      "SHORT": 123,
+      "LONG": 159
+    },
+    "minute_reasons": {
+      "WAIT": 19038,
+      "ENTRY": 52,
+      "COOLDOWN": 1070
+    },
+    "by_trigger": {
+      "OB_REJECTION": {
+        "closed": 3,
+        "wins": 3,
+        "losses": 0,
+        "win_rate": 100.0,
+        "net": 1.3002,
+        "pf": null,
+        "fees": 0.324,
+        "exit_reasons": {
+          "TP": 3
+        },
+        "triggers": {
+          "OB_REJECTION": 3
+        }
+      },
+      "OS_REBOUND": {
+        "closed": 3,
+        "wins": 1,
+        "losses": 2,
+        "win_rate": 33.33,
+        "net": -0.7219,
+        "pf": 0.373,
+        "fees": 0.3221,
+        "exit_reasons": {
+          "STRUCTURE": 1,
+          "TP": 1,
+          "SL": 1
+        },
+        "triggers": {
+          "OS_REBOUND": 3
+        }
+      },
+      "PULLBACK": {
+        "closed": 46,
+        "wins": 26,
+        "losses": 20,
+        "win_rate": 56.52,
+        "net": -5.0452,
+        "pf": 0.706,
+        "fees": 4.9698,
+        "exit_reasons": {
+          "SL": 18,
+          "TP": 26,
+          "STRUCTURE": 2
+        },
+        "triggers": {
+          "PULLBACK": 46
+        }
+      }
+    },
+    "first_half": {
+      "closed": 25,
+      "wins": 15,
+      "losses": 10,
+      "win_rate": 60.0,
+      "net": -1.4748,
+      "pf": 0.826,
+      "fees": 2.7053,
+      "exit_reasons": {
+        "SL": 8,
+        "TP": 15,
+        "STRUCTURE": 2
+      },
+      "triggers": {
+        "PULLBACK": 21,
+        "OB_REJECTION": 2,
+        "OS_REBOUND": 2
+      }
+    },
+    "second_half": {
+      "closed": 27,
+      "wins": 15,
+      "losses": 12,
+      "win_rate": 55.56,
+      "net": -2.9921,
+      "pf": 0.697,
+      "fees": 2.9105,
+      "exit_reasons": {
+        "TP": 15,
+        "STRUCTURE": 1,
+        "SL": 11
+      },
+      "triggers": {
+        "PULLBACK": 25,
+        "OS_REBOUND": 1,
+        "OB_REJECTION": 1
+      }
+    }
+  }
+}

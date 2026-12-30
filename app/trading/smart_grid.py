@@ -3,6 +3,7 @@ import asyncio
 from collections import Counter
 from decimal import Decimal as D
 import logging
+import os
 import time
 
 from .grid_stats import record, stats, history
@@ -97,14 +98,34 @@ def indicators(m,q,h,now,*,bias=None):
     prev,rsi = rsi4(changes[:-1]),rsi4(changes)
     fast,medium,slow = [ema(c,n) for n in (9,21,55)]
     regime,trigger = setup(hour,quarter,micro,fast,medium,slow,prev,rsi,c[-1]-positive(m[-1][1]))
+    detail = "READY"
+    if regime == "PAUSE":
+        if "UNKNOWN" in (hour,quarter,micro):
+            detail = "STRUCTURE_UNKNOWN"
+        elif hour == quarter == "RANGE":
+            detail = "HTF_RANGE_NO_DIRECTION"
+        elif hour != "RANGE" and quarter != "RANGE" and hour != quarter:
+            detail = "HTF_CONFLICT"
+        elif trigger in ("OS_WAIT","OB_WAIT","WAIT_CANDLE"):
+            detail = trigger
+        else:
+            side = hour if hour != "RANGE" else quarter
+            if trigger in ("OS_REBOUND","OB_REJECTION") and side != ("LONG" if trigger=="OS_REBOUND" else "SHORT"):
+                detail = "RSI_TURN_OPPOSES_HTF"
+            elif micro != side:
+                detail = "M5_STRUCTURE_MISMATCH"
+            elif not (fast>medium>slow if side=="LONG" else fast<medium<slow):
+                detail = "EMA_STACK_MISMATCH"
+            else:
+                detail = "RSI_WINDOW"
     if atr<=0 or atr>.018*medium or tr[-1]>3*atr:
-        regime = "PAUSE"
+        regime,detail = "PAUSE","VOLATILITY_GUARD"
     step = max(medium*.004,atr*.85)
     # First pullback at EMA9, subsequent levels one grid step deeper.
     first = c[-1] if trigger in ("OS_REBOUND","OB_REJECTION") else fast
     mid = first + {"LONG":1,"SHORT":-1,"PAUSE":0}[regime]*step
     return dict(bar=m[-1][0],mid=mid,step=step,regime=regime,rsi=rsi,trigger=trigger,
-                hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow))
+                hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow),detail=detail)
 
 
 def candidate(book, signal, price):
@@ -129,6 +150,18 @@ def candidate(book, signal, price):
                 continue
             return key,dict(side=side,level=level,tp=level+sign*TP_STEPS*step,
                             sl=level-sign*SL_STEPS*step,bar=signal["bar"])
+
+
+def no_entry_reason(book, signal, price):
+    if len(book["legs"])>=CAP:
+        return "MAX_POSITIONS"
+    if signal["regime"]=="PAUSE":
+        return "SIGNAL_PAUSE:"+signal.get("detail",signal["trigger"])
+    if abs(price-book["anchor"])>5.25*book["step"]:
+        return "OUTSIDE_GRID"
+    if signal.get("trigger") in ("OS_REBOUND","OB_REJECTION") and book.get("turn_bar")==signal["bar"]:
+        return "TURN_ALREADY_USED"
+    return "WAIT_GRID_TOUCH"
 
 
 def reversal(side,signal):
@@ -283,7 +316,7 @@ class Grid(Live):
     async def enter(self,key,v,price):
         b = self.book
         if len(b["legs"])>=CAP or key in b["legs"]:
-            return
+            return "MAX_OR_DUPLICATE"
         lev = self.c["leverage"]
         if self.conn.paper:
             equity = b["cash"]
@@ -293,7 +326,7 @@ class Grid(Live):
         else:
             pending = await self.api("order/orders-pending",BTC)
             if pending["entrustedList"]:
-                return
+                return "PENDING_ORDER"
             settings = await self.api("account/account",BTC,marginCoin="USDT")
             if settings["posMode"]!="hedge_mode":
                 raise RuntimeError("hedge required")
@@ -308,17 +341,17 @@ class Grid(Live):
             v[field] = positive(self.ex.price_to_precision(BTC,v[field]))
         sign = 1 if v["side"]=="long" else -1
         if not (sign*(v["tp"]-entry)>0 and sign*(entry-price)>=0 and sign*(price-v["sl"])>0):
-            return
+            return "PRICE_OUTSIDE_ENTRY"
         risk = abs(entry-v["sl"])+entry*.0016
         base = min(20*lev/entry,free*.9*lev/entry,equity*RISK/risk)
         market = self.ex.market(BTC)
         limits = market["limits"]
         minimum = (limits["amount"]["min"] or 0)*positive(market["contractSize"])
         if base<=0 or base<minimum:
-            return
+            return "SIZE_BELOW_MINIMUM"
         qty = self.size(BTC,base)
         if float(qty)*entry < (limits["cost"]["min"] or 0):
-            return
+            return "NOTIONAL_BELOW_MINIMUM"
         v["chart_signal"] = self.signal
         b["legs"][key] = v
         if self.conn.paper:
@@ -329,6 +362,7 @@ class Grid(Live):
             await self.submit(BTC,v,"entry",qty,orderType="limit",force="ioc",price=px,
                               presetStopLossPrice=str(v["sl"]),presetStopSurplusPrice=str(v["tp"]))
             await self.sync(time.time())
+        return "ENTRY_SUBMITTED"
 
     def interval(self,now):
         busy = self.book["legs"] or self.book.get("structure_exit")
@@ -377,18 +411,22 @@ class Grid(Live):
             b["model"]="M5_RSI_TURN"
             b.update(anchor=s["mid"],step=s["step"],bar=s["bar"],last=price)
         pick = candidate(b,s,price) if now>=b["cooldown"] and 0<=now-b.get("sample",0)<b.get("sample_limit",60) else None
+        reason = ("READY" if pick else "COOLDOWN" if now<b["cooldown"] else
+                  "WAIT_FRESH_SAMPLE" if s["regime"]!="PAUSE" and not 0<=now-b.get("sample",0)<b.get("sample_limit",60)
+                  else no_entry_reason(b,s,price))
         b.update(last=price,sample=now,sample_limit=75 if self.interval(now)==60 else 60)
         if pick:
             if s["trigger"] in ("OS_REBOUND","OB_REJECTION"):
                 b["turn_bar"] = s["bar"]
             b["opened"] = now
-            await self.enter(*pick,price)
+            reason = await self.enter(*pick,price) or "ENTRY_NOT_SUBMITTED"
+        b["entry_reason"] = reason
         self.save()
         cash = f" paper cash={b['cash']:.2f}" if self.conn.paper else ""
         self.summary = (f"BTCUSDT {price:.1f} H1={s['hour']} M15={s['quarter']} M5={s['micro']} "
                         f"{s['regime']} {s['trigger']} EMA9/21/55={'/'.join(format(v,'.1f') for v in s['ema'])} ATR14={s['atr']:.1f} RSI4={s['rsi']:.1f} "
                         f"anchor={b['anchor']:.1f} step={b['step']:.1f} "
-                        f"open={len(b['legs'])}/5 closed={b['closed']}{cash}")
+                        f"open={len(b['legs'])}/5 closed={b['closed']}{cash} | entry={reason}")
         if now<b["cooldown"]:
             self.summary += " cooldown"
         for k,v in b["legs"].items():
@@ -396,6 +434,10 @@ class Grid(Live):
 
 
 async def run(config,telegram):
+    # Experimental build is deliberately opt-in and cannot be invoked in LIVE.
+    if config.get("paper") and os.getenv("SENTINEL_GRID_V11_PAPER","").strip().lower()=="true":
+        from .smart_grid_v11 import run as run_experiment
+        return await run_experiment(config,telegram)
     from .connectors.bitget_conn import BitgetConnector
     c = dict(config,btc_grid=True,max_positions=CAP,symbols=[BTC])
     paper = c["paper"]
