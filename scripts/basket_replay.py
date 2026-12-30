@@ -20,7 +20,7 @@ for t,p,*_ in m:
             i=bisect.bisect_left(data,[t//ms*ms])
             rows.append(data[i-200:i])
         s=g.indicators(*rows,t)
-        s['trigger']=bg.trigger(s,[x[4] for x in rows[0]])
+        bg.evaluate(s,rows[0])
     e=bg.advance(b,s,p,t/1000)
     events[e]+=1
     if e.startswith('CLOSE'):counts[b['history'][0]['key']]+=1

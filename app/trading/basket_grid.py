@@ -5,7 +5,7 @@ from .grid_stats import record
 
 TARGET_R = .45
 COST = FEE + .0002  # extra estimated execution cost per side
-RULE = "H1 trend or RANGE (RSI4 or EMA21 band) | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
+RULE = "H1 trend or RANGE (RSI4 or EMA21 band) | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | pullback/reclaim/retest/BOS/CHoCH/IFVG/double bottom-top/hammer-star | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
 
 
 def trigger(s, closes):
@@ -35,7 +35,29 @@ def trigger(s, closes):
     return "WAIT_RSI_OR_EMA"
 
 
+def evaluate(s,rows):
+    from .grid_patterns import detect
+    base=trigger(s,[float(r[4]) for r in rows])
+    s.update(trigger=base,patterns=[])
+    if base in ("WAIT_H1","VOLATILITY_GUARD"):
+        return
+    hits=detect(rows,s)
+    s["patterns"]=[name+"_"+side for name,side in hits]
+    sides={side for _,side in hits}
+    original=entry_side(s)
+    if original!="PAUSE":
+        sides.add(original)
+    if len(sides)>1:
+        s["trigger"]="CONFLICT"
+    elif original=="PAUSE" and hits:
+        s["trigger"]=s["patterns"][0]
+
+
 def entry_side(s):
+    if s["trigger"] in s.get("patterns",[]):
+        side=s["trigger"].rsplit("_",1)[-1]
+        if side in ("LONG","SHORT") and s["hour"] in ("RANGE",side):
+            return side
     if s["hour"]=="RANGE":
         for direction in ("LONG","SHORT"):
             if s["trigger"] in ("RANGE_RSI_"+direction,"BAND_"+direction):
@@ -154,7 +176,7 @@ class BasketGrid(Grid):
     async def refresh(self,now):
         await super().refresh(now)
         s=self.signal
-        s["trigger"]=trigger(s,[float(r[4]) for r in self.candles])
+        evaluate(s,self.candles)
         s["regime"]=entry_side(s)
 
     async def tick(self,now):
@@ -174,7 +196,7 @@ class BasketGrid(Grid):
         event=advance(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        self.summary=(f"Basket V3.0 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} {event} "
+        self.summary=(f"Basket V3.1 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))

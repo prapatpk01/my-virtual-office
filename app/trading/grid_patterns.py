@@ -1,0 +1,52 @@
+"""Closed M5 setups. Reflect prices for symmetric SHORT rules."""
+from .smart_grid import ema,dow
+
+def detect(rows,s):
+    if len(rows)<20:
+        return []
+    prior=dow(rows[:-1])
+    out=[]
+    for sign,side in ((1,"LONG"),(-1,"SHORT")):
+        if s["hour"] not in (side,"RANGE"):
+            continue
+        bars=[(sign*o,max(sign*h,sign*l),min(sign*h,sign*l),sign*c)
+              for _,o,h,l,c,*_ in rows]
+        names=patterns(bars,sign*s["ema"][0],sign*s["ema"][1],s["atr"],prior,side)
+        out.extend((name,side) for name in names)
+    return out
+
+def patterns(bars,fast,mid,atr,prior,side):
+    o,h,l,c=bars[-1]
+    prev=bars[-2][3]
+    zone=.15*atr
+    result=[]
+    if c>o and fast>mid and prev>=fast and fast-zone<=l<=fast+zone and c>fast:
+        result.append("PULLBACK")
+    if prev<=ema([x[3] for x in bars[:-1]],21) and c>mid and c>o:
+        result.append("RECLAIM")
+    for age in range(1,5):
+        j=len(bars)-1-age
+        level=max(x[1] for x in bars[j-12:j])
+        if (bars[j][3]>level and all(x[3]>level for x in bars[j:-1])
+                and level-zone<=l<=level+zone and c>level and c>o):
+            result.append("RETEST")
+            break
+    if c>max(x[1] for x in bars[-13:-1]) and prior in ("LONG","SHORT"):
+        result.append("BOS" if prior==side else "CHOCH")
+    # Down gap between candles j-2 and j, first close above its far edge.
+    for j in range(len(bars)-2,len(bars)-14,-1):
+        edge=bars[j-2][2]
+        if (edge-bars[j][1]>.05*atr and c>edge
+                and all(x[3]<=edge for x in bars[j:-1])):
+            result.append("IFVG")
+            break
+    body=c-o
+    if (body>0 and o-l>=2*body and h-c<=body and h-l>=.5*atr
+            and l<=min(x[2] for x in bars[-6:-1])):
+        result.append("HAMMER" if side=="LONG" else "SHOOTING_STAR")
+    # Second test of a prior trough with a bounce between the two lows.
+    trough=min(x[2] for x in bars[-16:-4])
+    if (abs(l-trough)<=zone and max(x[1] for x in bars[-4:-1])>=trough+atr
+            and min(x[2] for x in bars[-4:-1])>trough+zone and c>prev and c>o):
+        result.append("DOUBLE_BOTTOM" if side=="LONG" else "DOUBLE_TOP")
+    return result
