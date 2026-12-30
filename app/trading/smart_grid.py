@@ -5,6 +5,7 @@ from decimal import Decimal as D
 import logging
 import time
 
+from .grid_stats import record, stats, history
 from .sentinel_live import Live, enabled, positive, verify_access, error_code
 
 BTC = "BTC/USDT:USDT"
@@ -221,6 +222,7 @@ class Grid(Live):
             b["cash"] += pnl
             b["closed"] += 1
             reason = "SL" if stop else "TP" if take else "STRUCTURE"
+            record(b,key,v,now,reason,out,pnl,float(v["qty"])*FEE*(out+v["entry"]))
             if reason != "TP":
                 b["cooldown"] = max(b["cooldown"],now+(3600 if stop else 900))
             del b["legs"][key]
@@ -269,6 +271,10 @@ class Grid(Live):
             del b["structure_exit"]
         gone = set(b["legs"])-set(keep)
         if gone:
+            for key in sorted(gone):
+                v = b["legs"][key]
+                reason = "STRUCTURE" if closing and closing["side"]==v["side"] else "CLOSED"
+                record(b,key,v,now,reason)
             b.update(legs=keep,closed=b["closed"]+len(gone),cooldown=now+900)
             self.save()
             await self.notify("BTC confirmed flat levels: "+", ".join(sorted(gone)))
@@ -423,17 +429,22 @@ async def run(config,telegram):
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
-                if cmd in ("/status","/stats","/positions","/balance","/logic","/help"):
+                if cmd in ("/stats","/history"):
+                    msg = history(grid.book) if cmd=="/history" else stats(grid.book,grid.signal,paper,time.time())
+                    if grid.summary.startswith("scan blocked"):
+                        msg = grid.summary+"\n"+msg
+                    return await telegram._send(prefix.rstrip(" |")+"\n"+msg,parse_mode="")
+                if cmd in ("/status","/positions","/balance","/logic","/help"):
                     msg = grid.summary
                     if cmd in ("/help","/logic"):
-                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /positions /balance"
+                        msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /history /positions /balance"
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart")
+        await notify(f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
         last = None
         failed = False
         while True:
