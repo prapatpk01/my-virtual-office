@@ -168,6 +168,10 @@ def advance(b,s,p,now):
 
 
 class BasketGrid(Grid):
+    version="3.2"
+    evaluate_signal=staticmethod(evaluate)
+    process=staticmethod(advance)
+
     def init_book(self):
         if self.conn.paper is not True:
             raise RuntimeError("Basket requires PAPER")
@@ -179,7 +183,7 @@ class BasketGrid(Grid):
     async def refresh(self,now):
         await super().refresh(now)
         s=self.signal
-        evaluate(s,self.candles)
+        self.evaluate_signal(s,self.candles)
         s["regime"]=entry_side(s)
 
     async def tick(self,now):
@@ -196,10 +200,10 @@ class BasketGrid(Grid):
             s=dict(hour="UNKNOWN",bar=(int(now)//300-1)*300000,rsi=50,trigger="DATA_WAIT")
         b.setdefault("anchor",p)
         b.setdefault("step",s.get("step",0))
-        event=advance(b,s,p,now)
+        event=self.process(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        self.summary=(f"Basket V3.2 BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
+        self.summary=(f"Basket V{self.version} BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))

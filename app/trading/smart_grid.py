@@ -450,11 +450,14 @@ async def run(config,telegram):
                            demo_trading=False,allow_live_trading=not paper)
     basket = paper is True and os.getenv("SENTINEL_BASKET_PAPER","true").lower()=="true"
     v33 = basket and os.getenv("SENTINEL_BASKET_V33_PAPER","false").lower()=="true"
-    if v33:
+    v34 = basket and os.getenv("SENTINEL_BASKET_V34_PAPER","false").lower()=="true"
+    if v34:
+        from .basket_grid_v34 import BasketGrid, RULE, analytics
+    elif v33:
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
         from .basket_grid import BasketGrid, RULE
-    prefix = (("SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+    prefix = (("SENTINEL BASKET V3.4 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -478,12 +481,14 @@ async def run(config,telegram):
             await notify("Legacy positions open, staying on V1 until flat and restarted")
         if basket:
             grid.lock.close()
-            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
+            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v34_PAPER.json" if v34 else "/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
         grid.init_book()
         grid.telegram = telegram
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
+                if basket and v34 and cmd=="/setups":
+                    return await notify(analytics(grid.book))
                 if basket and cmd=="/positions":
                     return await telegram._send(prefix.rstrip(" |")+"\n"+basket_positions(grid.book),parse_mode="")
                 if cmd in ("/stats","/history"):

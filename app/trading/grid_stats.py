@@ -115,7 +115,10 @@ def basket_positions(b):
     from .basket_grid import leg_values
     a=b.get("basket")
     v33=(a or {}).get("version")=="3.3"
-    if v33:
+    v34=(a or {}).get("version")=="3.4"
+    if v34:
+        from .basket_grid_v34 import leg_values
+    elif v33:
         from .basket_grid_v33 import leg_values
     p=b.get("last")
     lines=[f"📍 POSITIONS · BTCUSDT · {stamp(b.get('sample'))} KST"]
@@ -132,6 +135,7 @@ def basket_positions(b):
     times=a.get("times") or [None]*n
     lines.extend([f"{side} · {n}/5 ไม้ · {b.get('entry_reason','—')}",
                   f"Market {p:,.1f} · Setup {a.get('setup') or '—'}",
+                  (f"Exit: TP {a['target']:.2f}R · Trail 0.35R gap 0.15R" if n<=2 else f"Exit: Basket ≥ {a['basket_r']:.2f}R") if v34 else
                   ("Exit: รายไม้เมื่อสุทธิ > 0.45R" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด > 0") if not v33 else
                   f"Exit: รายไม้ {a.get('target',.60):.2f}R · Trail 0.45R (ระยะ 0.15R)" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด ≥ 0.15R"])
     total_net=0.0
@@ -155,7 +159,9 @@ def basket_positions(b):
                   f"Basket SL {a['stop']:,.1f} · งบเสี่ยง {a['risk']:.4f} USDT",
                   f"ระยะ Grid {b['step']:,.1f}"+(f" · ระดับถัดไป {a['fills'][0]-d*n*b['step']:,.1f}" if n<5 else " · เต็มแล้ว")])
     if n>=3:
-        if not v33:
+        if v34:
+            lines.append(f"Basket TP ≈ {v['tp']:,.1f} · สุทธิ ≥ {a['basket_r']:.2f}R")
+        elif not v33:
             lines.append(f"Basket Breakeven ≈ {v['tp']:,.1f} · ต้องสุทธิ > 0")
         else:
             lines.append(f"Basket TP ≈ {v['tp']:,.1f} · สุทธิ ≥ 0.15R")
@@ -180,6 +186,8 @@ def basket_stats(b,s,now):
            f"ต้นทุนจำลองรอบปิด {a.get('fees',0):.4f} (หักแล้ว)",
            f"ปิด {b['closed']} รอบ · ชนะ {w} แพ้ {l} เสมอ {f}",
            f"WR {wr} · PF {pf} · TP {a.get('TP',0)} SL {a.get('SL',0)} RSI {a.get('RSI',0)}"]
+    if b.get("setups"):
+        lines.append(f"Structure exits {a.get('STRUCTURE',0)} · /setups")
     if b.get("sample") and now-b["sample"]>120:
         lines.append("⚠️ ข้อมูลเกิน 2 นาที")
     if s:
