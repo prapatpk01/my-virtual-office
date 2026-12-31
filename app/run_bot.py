@@ -509,6 +509,11 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         "――――――――――――――――",
     ]
 
+    if not paper:
+        lines=["📊 Adaptive V10.1 · Council LIVE · AEGIS",
+               "Closed M5 · 2 independent families · SOL V8.4 needs strong confirmation",
+               "TP 1.12R gross · 100% | Net RR ≥0.70 | Risk cap $1–2",
+               f"Stats since: {started}", "", *lines[-2:]]
     count = 0
     floating = 0.0
     used_margin=0.0
@@ -570,45 +575,74 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
             "Exchange available balance: N/A", "",
         ]
 
-    current_rows=[r for r in eligible if r.get("close",{}).get("v92_profile")]
-    current_metrics=_performance_metrics(current_rows)
-    current_wins=sum(float(r["pnl"])>0 for r in current_rows)
-    lines += ["V9.2 CLOSED ROUND TRIPS", "――――――――――――――――",
-              f"Trades: {len(current_rows)} | Net wins: {current_wins}/{len(current_rows)}",
-              f"Net PnL: ${sum(float(r['pnl']) for r in current_rows):+.2f}",
-              f"Net PF: {_format_pf(current_metrics['net_profit_factor'])}" if current_metrics["net_trades"] else "Net PF: N/A",""]
-    lines += [
-        "EXPOSURE", "――――――――――――――――",
-        f"Margin Target : ${count * margin:.2f}",
-        f"Floating PnL  : ${floating:+.2f}", "",
-        "OVERALL (includes legacy)", "――――――――――――――――",
-        f"Trades   : {len(eligible)} ({len(wins)}W / {len(losses)}L / {breakeven}BE)",
-        f"Pending/Unverified LIVE: {len(rows)-len(eligible)}",
-        f"Win rate : {wr:.0f}%",
-        f"TP1 hit  : {sum(t.get('reason') == 'TP1' for t in partials) + sum(t.get('reason') == 'TP1_EXCHANGE_FULL' for t in closed)}",
-        f"TP2 hit  : {sum(t.get('reason') == 'TP2' for t in closed)}",
-        f"Single TP exits: {sum(t.get('reason') == 'TP' for t in closed)}",
-        f"SL hit   : {sum(t.get('reason') == 'SL' for t in closed)}",
-        f"Locked SL: {sum(t.get('reason') == 'LOCKED_SL' for t in closed)}",
-        f"M15 CHOCH runner exits: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT'} for t in closed)}",
-        f"M5 opposite-distribution exits: {sum(t.get('reason') == 'RUNNER_M5_OPPOSITE_DISTRIBUTION' for t in closed)}",
-        f"SMC runner exits total: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT', 'RUNNER_M5_OPPOSITE_DISTRIBUTION'} for t in closed)}",
-        f"AEGIS exits: {sum(str(t.get('reason','')).startswith('AEGIS_') for t in closed)}",
-        f"Exchange reconciles: {sum(str(t.get('reason','')).startswith('EXCHANGE_') for t in closed)}",
-        f"Completed Position PnL (legacy mixed): ${net:+.2f}",
-        f"Gross PnL: ${metrics['gross_pnl']:+.2f}",
-        f"Net PnL (cost-complete subset): ${metrics['net_pnl']:+.2f}" if metrics["net_pnl"] is not None else "Net PnL (cost-complete): N/A",
-        f"Fees (closed): ${sum(row['fees_usdt'] for row in eligible):.4f} | Funding: ${sum(row['funding_usdt'] for row in eligible):+.4f}",
-        f"Gross PF: {_format_pf(metrics['profit_factor'])} | Gross expectancy: {metrics['expectancy_r']:+.3f}R",
-        f"Net PF: {_format_pf(metrics['net_profit_factor'])} | Net expectancy: {metrics['net_expectancy_r']:+.3f}R" if metrics["net_trades"] else "Net PF/expectancy: N/A",
-        f"Legacy/unknown: {sum(row['accounting_version']=='legacy' for row in rows)} | Paper model: {sum(row['accounting_version']=='paper_v9' for row in rows)}",
-        "Paper costs are estimates; legacy records retained.", "",
-        "BY STRATEGY", "――――――――――――――――",
-    ]
-
-    current=[row for row in eligible if row["close"].get("style") in {"SMC_MTF_V1","SMC_MTF_V2"}]
-    current_wr=100*sum(row["pnl"]>1e-9 for row in current)/len(current) if current else 0.0
-    lines.append(f"SMC_MTF_V2 {len(current)} closes · {current_wr:.0f}%WR · ${sum(row['pnl'] for row in current):+.2f}")
+    if not paper:
+        opens={t["position_id"]:t for t in trades if t.get("event")=="OPEN" and t.get("position_id")}
+        def origin(row):
+            return opens.get(row["position_id"],{}).get("council_origin") or row["close"].get("council_origin") or "UNKNOWN"
+        lines+=["VERIFIED RESULTS · BY ENTRY VERSION"]
+        def policy(row):
+            opened=opens.get(row["position_id"],{})
+            if (opened.get("decision_context") or {}).get("policy")=="V10.1":return "V10.1"
+            ts=float(row["close"].get("opened_at") or opened.get("timestamp") or 0)
+            # First V10 LIVE activation, 2026-12-31 01:47:03 UTC.
+            return "V10" if ts>=1798681623 else "Pre-V10" if ts else "Unknown"
+        for label in ("Pre-V10","V10","V10.1","Unknown"):
+            cohort=[r for r in eligible if policy(r)==label]
+            if label=="Unknown" and not cohort:continue
+            lines.append(f"{label} · {len(cohort)} closed · net ${sum(r['pnl'] for r in cohort):+.2f}")
+        lines+=["","EXPOSURE",f"Margin used ~${used_margin:.2f} · Floating ${floating:+.2f}","",
+                f"OVERALL · {len(eligible)} verified ({len(wins)}W / {len(losses)}L / {breakeven}BE) · pending {len(rows)-len(eligible)}",
+                f"Win rate {wr:.1f}% · Net ${net:+.2f}" if eligible else "No verified closes",
+                f"Gross ${sum(r['gross_pnl'] for r in eligible):+.2f} · Fees ${sum(r['fees_usdt'] for r in eligible):.4f} · Funding ${sum(r['funding_usdt'] for r in eligible):+.4f}",
+                f"Net PF {_format_pf(metrics['net_profit_factor'])} · Expectancy {metrics['net_expectancy_r']:+.3f}R" if metrics["net_trades"] else "Net PF N/A",
+                "", "BY ENGINE · verified"]
+        for name in sorted({origin(r) for r in eligible}):
+            group=[r for r in eligible if origin(r)==name]
+            lines.append(f"{name} · {len(group)} closed · {sum(r['pnl']>1e-9 for r in group)}W · ${sum(r['pnl'] for r in group):+.2f}")
+        from collections import Counter
+        reasons=Counter(r["close"].get("reason") or "UNKNOWN" for r in eligible)
+        lines+=["","EXIT REASONS · verified"]+[f"{k} × {v}" for k,v in reasons.items()]
+        if reasons["EXCHANGE_CLOSED"]:lines.append("EXCHANGE_CLOSED = ปิดที่ตลาด ยังไม่ยืนยันว่า SL หรือ TP")
+    else:
+        current_rows=[r for r in eligible if r.get("close",{}).get("v92_profile")]
+        current_metrics=_performance_metrics(current_rows)
+        current_wins=sum(float(r["pnl"])>0 for r in current_rows)
+        lines += ["V9.2 CLOSED ROUND TRIPS", "――――――――――――――――",
+                  f"Trades: {len(current_rows)} | Net wins: {current_wins}/{len(current_rows)}",
+                  f"Net PnL: ${sum(float(r['pnl']) for r in current_rows):+.2f}",
+                  f"Net PF: {_format_pf(current_metrics['net_profit_factor'])}" if current_metrics["net_trades"] else "Net PF: N/A",""]
+        lines += [
+            "EXPOSURE", "――――――――――――――――",
+            f"Margin Target : ${count * margin:.2f}",
+            f"Floating PnL  : ${floating:+.2f}", "",
+            "OVERALL (includes legacy)", "――――――――――――――――",
+            f"Trades   : {len(eligible)} ({len(wins)}W / {len(losses)}L / {breakeven}BE)",
+            f"Pending/Unverified LIVE: {len(rows)-len(eligible)}",
+            f"Win rate : {wr:.0f}%",
+            f"TP1 hit  : {sum(t.get('reason') == 'TP1' for t in partials) + sum(t.get('reason') == 'TP1_EXCHANGE_FULL' for t in closed)}",
+            f"TP2 hit  : {sum(t.get('reason') == 'TP2' for t in closed)}",
+            f"Single TP exits: {sum(t.get('reason') == 'TP' for t in closed)}",
+            f"SL hit   : {sum(t.get('reason') == 'SL' for t in closed)}",
+            f"Locked SL: {sum(t.get('reason') == 'LOCKED_SL' for t in closed)}",
+            f"M15 CHOCH runner exits: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT'} for t in closed)}",
+            f"M5 opposite-distribution exits: {sum(t.get('reason') == 'RUNNER_M5_OPPOSITE_DISTRIBUTION' for t in closed)}",
+            f"SMC runner exits total: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT', 'RUNNER_M5_OPPOSITE_DISTRIBUTION'} for t in closed)}",
+            f"AEGIS exits: {sum(str(t.get('reason','')).startswith('AEGIS_') for t in closed)}",
+            f"Exchange reconciles: {sum(str(t.get('reason','')).startswith('EXCHANGE_') for t in closed)}",
+            f"Completed Position PnL (legacy mixed): ${net:+.2f}",
+            f"Gross PnL: ${metrics['gross_pnl']:+.2f}",
+            f"Net PnL (cost-complete subset): ${metrics['net_pnl']:+.2f}" if metrics["net_pnl"] is not None else "Net PnL (cost-complete): N/A",
+            f"Fees (closed): ${sum(row['fees_usdt'] for row in eligible):.4f} | Funding: ${sum(row['funding_usdt'] for row in eligible):+.4f}",
+            f"Gross PF: {_format_pf(metrics['profit_factor'])} | Gross expectancy: {metrics['expectancy_r']:+.3f}R",
+            f"Net PF: {_format_pf(metrics['net_profit_factor'])} | Net expectancy: {metrics['net_expectancy_r']:+.3f}R" if metrics["net_trades"] else "Net PF/expectancy: N/A",
+            f"Legacy/unknown: {sum(row['accounting_version']=='legacy' for row in rows)} | Paper model: {sum(row['accounting_version']=='paper_v9' for row in rows)}",
+            "Paper costs are estimates; legacy records retained.", "",
+            "BY STRATEGY", "――――――――――――――――",
+        ]
+    
+        current=[row for row in eligible if row["close"].get("style") in {"SMC_MTF_V1","SMC_MTF_V2"}]
+        current_wr=100*sum(row["pnl"]>1e-9 for row in current)/len(current) if current else 0.0
+        lines.append(f"SMC_MTF_V2 {len(current)} closes · {current_wr:.0f}%WR · ${sum(row['pnl'] for row in current):+.2f}")
     if rows:
         lines += ["", "LAST 5 COMPLETED POSITIONS", "――――――――――――――――"]
         for idx,row in enumerate(reversed(rows[-5:]),1):
@@ -1203,7 +1237,7 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "1️⃣ COUNCIL · candidate / vote / veto",
         "V9.3H-SK → V9.3S → V8.4 (origin priority among candidates).",
         "Closed M5 review; entries require a fresh setup from at least one version and a matching 2/3 direction vote. Opposing candidates or clear strong conflict veto.",
-        ("Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation." if paper else "V10 LIVE: 2 independent families, reject extended M5 or prior level before TP, elevated requires next M5 retest and fresh setup."),
+        ("Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation." if paper else "V10.1 LIVE: SOL V8.4 needs strong independent confirmation, 2 independent families, reject extended M5 or prior level before TP, elevated requires next M5 retest and fresh setup."),
         ("Candidate owns original SL/TP, not a blended stop." if paper else "Candidate owns original SL; every new LIVE position targets 1.12R gross, closes 100%, min net RR 0.70."),
         "" if council_active else "Council is advisory only in current mode; flat entries follow V9.3H-SK routing.",
         "2️⃣ ENGINE ROUTES · H-SK / 9.3S / 8.4",
@@ -2157,6 +2191,7 @@ async def main() -> None:
     from trading.adaptive_v10_live import Gate
     v10_gate=Gate()
     if not paper:logger.info("[LIVE RISK TIERS] NORMAL=$2.00 CAUTION=$1.50 DEFENSIVE=$1.00 ONE_ENTRY=$1.00 PROTECT=BLOCK | existing positions unchanged")
+    if not paper:logger.info("[V10.1 LIVE] SOL V8.4 strong independent confirmation required")
     if not paper:logger.info("[V10 LIVE] independent families >=2 | extension and prior level veto | elevated M5 retest")
     live_guard_risk = 0.
     live_entry_manual = False
@@ -2603,7 +2638,7 @@ async def main() -> None:
                             if not paper:
                                 vote=v10_gate.check(symbol,int(base_close),ops,emergency,all5,plan,vote)
                                 if plan and vote.action=="PASS":
-                                    plan=dict(plan,decision_context=trade_journal.snapshot(base_close,ops,vote,shock,emergency,inds,all5,live_guard_risk))
+                                    plan=dict(plan,decision_context=dict(trade_journal.snapshot(base_close,ops,vote,shock,emergency,inds,all5,live_guard_risk),policy="V10.1"))
                             event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh,live_risk_cap=None if paper else live_guard_risk) if plan else None
                             if event:
                                 council_seen[symbol]=base_close

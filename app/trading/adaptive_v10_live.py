@@ -13,6 +13,11 @@ class Gate:
             return vote
         def hold(reason):
             return replace(vote,action="WATCH",reason="V10_"+reason)
+        if symbol.split("/")[0]=="SOL" and vote.origin=="V8.4":
+            families={o.family for o in ops if o.fresh and o.side==vote.side
+                      and (o.candidate or o.strong)}
+            if len(families)<2:
+                return hold("SOL84_WAIT_STRONG_CONFIRMATION")
         if not plan or len(rows)<25:
             return hold("INCOMPLETE")
         bars=[candle(x) for x in rows[-25:]]

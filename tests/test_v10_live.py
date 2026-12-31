@@ -40,3 +40,13 @@ class TestLive(unittest.TestCase):
         self.assertEqual(self.run_gate().action,"PASS")
         self.plan["entry"]=100
         self.assertIn("PRIOR_LEVEL",self.run_gate().reason)
+    def test_sol84_replay(self):
+        for side in ("LONG","SHORT"):
+            for strong in (True,False):
+                ops=[Opinion(VERSIONS[0],"SK","NEUTRAL"),Opinion(VERSIONS[1],"SMC92",side,False,True,strong),Opinion(VERSIONS[2],"SMC84",side,True)]
+                vote=entry(ops)
+                self.assertEqual(vote.action,"PASS")
+                plan=self.plan if side=="LONG" else dict(entry=98.9,tp2=97)
+                for symbol in ("SOL/USDT:USDT","XAU/USDT:USDT"):
+                    result=self.g.check(symbol,self.rows[-1][0]+300,ops,Emergency(),self.rows,plan,vote)
+                    self.assertEqual(result.action,"WATCH" if symbol.startswith("SOL") and not strong else "PASS")
