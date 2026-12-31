@@ -1497,11 +1497,11 @@ async def main() -> None:
                     except Exception:
                         logger.exception("[COUNCIL WATCH | CHART] render unavailable; text fallback")
                         rendered=False
-                    if rendered and len(item["caption"])<=1024:
+                    if rendered and len(item["caption"].encode("utf-16-le"))//2<=1024:
                         item.update(kind="photo",path=path)
                     else:
                         if os.path.exists(path):os.remove(path)
-                        item.update(kind="text",text=item["caption"])
+                        item.update(kind="text",text=item.get("full_caption",item["caption"]))
                 if item["kind"] == "photo":
                     result = await asyncio.to_thread(
                         telegram_api, "sendPhoto",
@@ -2362,12 +2362,12 @@ async def main() -> None:
                 sk_rows=sk_history.snapshot(symbol)
         fee=float(os.getenv("PAPER_FEE_RATE","0.0006"));slip=float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001"))
         return await asyncio.to_thread(council_shadow.opinions,symbol,all5,all15,all1,all4,sk_rows,int(base_close),price,fee,slip,live_entry=live_entry)
-    def queue_candidate_watch(symbol,base_close,ops,plans,vote,shock,fallback,*,emergency=None,checks=None,guard="N/A",shadow=False):
+    def queue_candidate_watch(symbol,base_close,ops,plans,vote,shock,fallback,*,emergency=None,checks=None,guard="N/A",shadow=False,engine_status=None):
         # Candidate/watch alerts are separate from actual entry fills and from
         # position-only AEGIS alerts. The caller owns existing alert dedup.
         item=council_watch_chart.make_message(symbol,tf_cache.get((symbol,"15m"),[]),int(base_close),
             ops,plans,vote,shock,emergency=emergency,checks=checks,guard=guard,
-            shadow=shadow,fallback=fallback)
+            shadow=shadow,fallback=fallback,engine_status=engine_status)
         queue.put_nowait(item)
 
     async def council_scan(symbol,all5,base_close,price,shock,events,cooldown_until):
@@ -2677,7 +2677,8 @@ async def main() -> None:
                                     council_alerted[key]=ts
                                     message=f"📡 COUNCIL {mode_text} | {symbol} {vote.side}\n{opinions}\n{vote.action} {vote.support}/{len(ops)} | {vote.reason}\nAEGIS {shock.score}/100 (separate) | Guard {why}\nNo order placed."
                                     queue_candidate_watch(symbol,base_close,ops,plans,vote,shock,message,
-                                        emergency=emergency,checks=checks,guard=why)
+                                        emergency=emergency,checks=checks,guard=why,
+                                        engine_status=guard_state if use_v11 else None)
                             continue
                         except Exception as exc:
                             logger.exception("[COUNCIL %s | BLOCK] %s — no fallback entry; native protection retained",mode_text,symbol)

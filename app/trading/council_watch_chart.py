@@ -16,6 +16,10 @@ from .aegis_alert_chart import price_text
 logger = logging.getLogger("adaptive_v9_3h_sk")
 PERIOD = 900
 DIRECTIONS = {"LONG", "SHORT"}
+ENGINE_NAMES = ("Momentum", "SMC", "Reversal", "Breakout", "Auction")
+SIDE_COLORS = {"LONG": "#4ade80", "SHORT": "#f87171", "NEUTRAL": "#cbd5e1", "STALE": "#94a3b8"}
+SIDE_MARKS = {"LONG": "▲", "SHORT": "▼", "NEUTRAL": "●", "STALE": "×"}
+TELEGRAM_MARKS = {"LONG": "🟢 ▲", "SHORT": "🔴 ▼", "NEUTRAL": "⚪ ●", "STALE": "⚫ ×"}
 
 
 def _closed_rows(candles, asof):
@@ -58,18 +62,22 @@ def _plan_levels(plan, side):
         return None
 
 
-def _opinions(opinions, plans, emergency, checks):
+def _opinions(opinions, plans, emergency, checks, origin=None, engine_status=None):
     """Preserve factual opinion status (STALE / NEUTRAL never shows an arrow)."""
     rows = []
     elevated = bool(emergency and emergency.elevated)
-    for o in council.validated(opinions):
+    for i, o in enumerate(council.validated(opinions)):
         side = o.side if o.fresh and o.side in DIRECTIONS else "NEUTRAL" if o.fresh else "STALE"
         candidate = bool(o.fresh and o.candidate and side in DIRECTIONS)
         strength = "candidate" if candidate else "strong bias" if side in DIRECTIONS and o.strong else "weak bias" if side in DIRECTIONS else "abstain"
         extra = ("PASS" if checks.get(side, {}).get(o.family, False) else "WAIT") if elevated and side in DIRECTIONS else "N/A"
         plan = _plan_levels(plans.get(o.version), side) if candidate else None
+        remaining = max(0, int((engine_status or {}).get(o.version, (0, 0))[1]))
         rows.append(dict(version=o.version, family=o.family, side=side, strength=strength,
-                         candidate=candidate, extra=extra, plan=plan))
+                         candidate=candidate, extra=extra, plan=plan,
+                         label=f"E{i+1}", name=ENGINE_NAMES[i] if len(opinions)==5 else o.family,
+                         strong=bool(o.strong and side in DIRECTIONS), origin=o.version==origin,
+                         pause_minutes=math.ceil(remaining/60)))
     return tuple(rows)
 
 
@@ -78,11 +86,26 @@ def _plan_text(levels):
     return " · ".join(f"{names[k]} {price_text(v)}" for k, v in levels)
 
 
+def _roles(o, telegram=False):
+    parts = []
+    if o["side"] in DIRECTIONS:
+        parts.append("★ STRONG" if o["strong"] else "◇ WEAK")
+    else:
+        parts.append("ABSTAIN")
+    if o["candidate"]:
+        parts.append("SETUP")
+    if o["origin"]:
+        parts.append("👑 ORIGIN" if telegram else "ORIGIN")
+    if o["pause_minutes"]:
+        parts.append(("⏸ " if telegram else "II ") + f"VOTE ONLY {o['pause_minutes']}m")
+    return " · ".join(parts)
+
+
 def make_message(symbol, candles, bar_close, opinions, plans, vote, shock, *,
-                 emergency=None, checks=None, guard="N/A", shadow=False, fallback=""):
+                 emergency=None, checks=None, guard="N/A", shadow=False, fallback="", engine_status=None):
     """Snapshot a no-fill Council alert. Failure always preserves the text alert."""
     try:
-        ops = _opinions(opinions, plans, emergency, checks or {})
+        ops = _opinions(opinions, plans, emergency, checks or {}, vote.origin, engine_status)
         mode = "SHADOW" if shadow else "LIVE" if len(ops)==5 else "PAPER"
         risk = (f"{shock.score}/100 {shock.direction}" if shock and shock.fresh else "M5 unavailable/stale")
         emergency_mode = emergency.mode if emergency else "N/A (shadow)"
@@ -91,19 +114,24 @@ def make_message(symbol, candles, bar_close, opinions, plans, vote, shock, *,
         lines = [
             f"📡 CANDIDATE / WATCH — {mode} | {symbol}",
             "NO ORDER PLACED · not a fill",
-            f"Council {vote.action} {vote.side} · {vote.support}/{len(ops)} · opp {vote.opposing} · independent {vote.independent}",
+            f"{TELEGRAM_MARKS.get(vote.side, '⚪')} {vote.action} {vote.side} · {vote.support}/{len(ops)} · opp {vote.opposing} · independent {vote.independent}",
             f"Origin: {vote.origin or 'none'} | {vote.reason}",
             f"Guard: {guard} | AEGIS {risk} (separate)",
             f"Emergency: {emergency_mode} {emergency_reason}".strip(),
         ]
         for o in ops:
             extra = f" | extra {o['extra']}" if emergency and emergency.elevated else ""
-            lines.append(f"{o['version']} {o['side']} · {o['strength']}{extra}")
+            lines.append(f"{TELEGRAM_MARKS[o['side']]} {o['label']} {o['name']} | {o['side']} · {_roles(o, telegram=True)}{extra}")
+        vote_lines = list(lines)
         for o in ops:
             if o["plan"]:
                 lines.append(f"Plan only {o['version']}: {_plan_text(o['plan'])}")
-        lines.extend([f"As of {stamp} · M15 closed bars", "Dashed direction = illustrative vote only, not a price forecast."])
+        lines.extend([f"As of {stamp} · M15 closed bars", "Direction markers = votes only, not price forecasts."])
         caption = "\n".join(lines)
+        # Telegram captions are limited to 1024 UTF-16 units. Keep every vote
+        # visible; plans remain on the chart and in the full text fallback.
+        compact = "\n".join(vote_lines+[f"As of {stamp} · M15 closed", "Plan levels on chart · NO ORDER"])
+        photo_caption = caption if len(caption.encode("utf-16-le"))//2<=1024 else compact
         # Snapshot all values before async render. Missing M15 is text only.
         try:
             rows = _closed_rows(candles, float(bar_close))
@@ -116,7 +144,7 @@ def make_message(symbol, candles, bar_close, opinions, plans, vote, shock, *,
                         reason=vote.reason, origin=vote.origin, support=vote.support,
                         opposing=vote.opposing, independent=vote.independent),
                     risk=risk, emergency=emergency_mode, emergency_reason=emergency_reason,
-                    guard=str(guard), mode=mode, stamp=stamp, caption=caption)
+                    guard=str(guard), mode=mode, stamp=stamp, caption=photo_caption, full_caption=caption)
     except Exception:
         logger.exception("[COUNCIL WATCH | CHART] snapshot unavailable; text fallback")
         return {"kind": "text", "text": fallback or f"📡 CANDIDATE / WATCH | {symbol}\nNO ORDER PLACED."}
@@ -144,21 +172,22 @@ def render_chart(item, path):
     matplotlib.use("Agg")
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.patches import Rectangle, FancyArrowPatch
+    from matplotlib.patches import Rectangle, FancyArrowPatch, FancyBboxPatch
     from matplotlib.ticker import FuncFormatter
     import pandas as pd
 
     rows = item["candles"]
-    visible = rows[-80:]
+    visible = rows[-64:] if len(item["opinions"])==5 else rows[-80:]
     offset = len(rows)-len(visible)
     fig = None
     try:
         bg, fg, muted = "#101826", "#f8fafc", "#94a3b8"
-        fig = Figure(figsize=(13.5, 8.2), facecolor=bg)
+        mobile = len(item["opinions"])==5
+        fig = Figure(figsize=(9, 12.5) if mobile else (13.5, 8.2), facecolor=bg)
         FigureCanvasAgg(fig)
-        ax = fig.add_axes([.07,.31,.57,.58])
-        vol = fig.add_axes([.07,.13,.57,.14], sharex=ax)
-        panel = fig.add_axes([.68,.12,.30,.78])
+        ax = fig.add_axes([.12,.59,.83,.32] if mobile else [.07,.31,.57,.58])
+        vol = fig.add_axes([.12,.52,.83,.055] if mobile else [.07,.13,.57,.14], sharex=ax)
+        panel = fig.add_axes([.055,.055,.89,.405] if mobile else [.68,.12,.30,.78])
         panel.set_axis_off()
         for p in (ax,vol):
             p.set_facecolor(bg)
@@ -192,7 +221,7 @@ def render_chart(item, path):
         ax.yaxis.set_major_formatter(FuncFormatter(lambda value,_:price_text(value)))
         ax.set_ylabel("Price");vol.set_ylabel("Volume");vol.set_ylim(bottom=0)
         ax.set_xlim(-1,len(visible))
-        ax.legend(loc="upper left",ncol=2,fontsize=7.5,facecolor=bg,labelcolor=fg,framealpha=.85)
+        ax.legend(loc="upper left",ncol=2,fontsize=8.5 if mobile else 7.5,facecolor=bg,labelcolor=fg,framealpha=.85)
         ticks=list(range(0,len(visible),12))
         vol.set_xticks(ticks,[datetime.fromtimestamp(visible[i][0]+PERIOD,timezone.utc).strftime("%m-%d %H:%M") for i in ticks],rotation=20,ha="right")
         ax.tick_params(labelbottom=False)
@@ -201,17 +230,46 @@ def render_chart(item, path):
         d=item["decision"]
         def write(x,y,value,*,size=10,color=fg,weight="normal"):
             panel.text(x,y,value,transform=panel.transAxes,va="top",ha="left",color=color,fontsize=size,fontweight=weight)
+        if mobile:
+            side=d["side"]
+            write(.015,1,"ENGINE COUNCIL",size=15,weight="bold")
+            write(.015,.941,f"{SIDE_MARKS.get(side,'●')} {d['action']} {side}   {d['support']}/5",size=18,
+                  color=SIDE_COLORS.get(side,muted),weight="bold")
+            write(.55,.93,f"Independent {d['independent']}  |  Oppose {d['opposing']}",size=11,color=muted)
+            write(.015,.878,d["reason"],size=10,color="#fbbf24")
+            for i,o in enumerate(item["opinions"]):
+                y=.83-i*.126
+                color=SIDE_COLORS[o["side"]]
+                panel.add_patch(FancyBboxPatch((0,y-.111),1,.111,boxstyle="round,pad=0.002,rounding_size=.012",
+                    transform=panel.transAxes,facecolor="#1b2638",edgecolor="#304056",linewidth=.85))
+                panel.add_patch(Rectangle((0,y-.105),.008,.100,transform=panel.transAxes,color=color,linewidth=0))
+                write(.022,y-.014,f"{o['label']}  {o['name']}",size=13,weight="bold")
+                write(.43,y-.014,f"{SIDE_MARKS[o['side']]} {o['side']}",size=14,color=color,weight="bold")
+                strength="STRONG" if o["strong"] else "WEAK" if o["side"] in DIRECTIONS else "ABSTAIN"
+                write(.76,y-.017,("★ " if strength=="STRONG" else "◇ " if strength=="WEAK" else "")+strength,
+                      size=11,color="#fbbf24" if strength=="WEAK" else color,weight="bold")
+                tags=[]
+                if o["origin"]:tags.append("ORIGIN")
+                if o["candidate"]:tags.append("SETUP")
+                if o["pause_minutes"]:tags.append(f"II VOTE ONLY {o['pause_minutes']}m")
+                if o["extra"]!="N/A":tags.append("Extra "+o["extra"])
+                write(.022,y-.060," · ".join(tags) or o["version"],size=10,
+                      color="#fbbf24" if o["pause_minutes"] or o["origin"] else muted)
+                if o["plan"]:
+                    write(.43,y-.060,_plan_text(o["plan"]),size=9.4,color=fg)
+            write(.015,.185,f"AEGIS {item['risk']}  |  {item['emergency']}",size=12,color="#fbbf24",weight="bold")
+            write(.015,.133,"Account guard: "+item["guard"],size=11,color=fg)
+            write(.015,.078,"WATCH ONLY · NO ORDER PLACED",size=14,color="#fbbf24",weight="bold")
+            fig.suptitle(f"{item['symbol'].split(':')[0]}  •  CANDIDATE / WATCH",fontsize=21,fontweight="bold",color=fg,y=.975)
+            fig.text(.12,.936,f"{item['mode']}  |  {item['stamp']}  |  CLOSED M15",color=muted,fontsize=11)
+            fig.text(.055,.023,"Direction markers show engine votes only. Plan lines are reference levels, not fills.",color=muted,fontsize=9)
+            fig.savefig(path,dpi=160,facecolor=bg)
+            return os.path.isfile(path) and os.path.getsize(path)>0
         write(0,1,"COUNCIL DIRECTIONAL SCENARIOS",size=13,weight="bold")
         write(0,.955,f"{d['action']} {d['side']}  |  support {d['support']}/{len(item['opinions'])}",size=11,weight="bold")
         write(0,.915,f"Opposing {d['opposing']} · independent {d['independent']} · origin {d['origin'] or 'none'}",size=8.5,color=muted)
         write(0,.875,d["reason"],size=9,color="#fbbf24")
         for i,o in enumerate(item["opinions"]):
-            if len(item["opinions"])==5:
-                y=.815-i*.12
-                write(0,y,f"{o['version']} | {o['side']} | {o['strength']}",size=9,weight="bold")
-                write(0,y-.04,f"{o['family']} · Extra {o['extra']}",size=8,color=muted)
-                if o["plan"]:write(0,y-.075,_plan_text(o["plan"]),size=7)
-                continue
             y=.815-i*.195
             side=o["side"]
             color="#4ade80" if side=="LONG" else "#f87171" if side=="SHORT" else muted
