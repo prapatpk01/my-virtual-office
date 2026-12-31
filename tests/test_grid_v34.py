@@ -50,3 +50,22 @@ class AdaptiveBasket(unittest.TestCase):
         self.assertIn("0.80R",basket_positions(self.b))
         self.step(2,50600,hour="RANGE")
         self.assertIn("0.65R",basket_positions(self.b))
+
+    def test_context_only(self):
+        for trigger in ("RSI4","IFVG_LONG","IFVG_SHORT"):
+            self.s.update(trigger=trigger,patterns=["IFVG_LONG","IFVG_SHORT"])
+            bg.filter_entries(self.s)
+            self.assertEqual(bg.entry_side(self.s),"PAUSE")
+
+    def test_independent_setup(self):
+        for trigger in ("RSI4","IFVG_LONG"):
+            self.s.update(trigger=trigger,patterns=["IFVG_LONG","PULLBACK_LONG"])
+            bg.filter_entries(self.s)
+            self.assertEqual(self.s["trigger"],"PULLBACK_LONG")
+            self.assertEqual(bg.entry_side(self.s),"LONG")
+
+    def test_preserve_range_and_veto(self):
+        for trigger in ("RANGE_RSI_LONG","RANGE_RSI_SHORT","CONFLICT","VOLATILITY_GUARD"):
+            self.s.update(hour="RANGE",trigger=trigger,patterns=["RETEST_LONG"])
+            bg.filter_entries(self.s)
+            self.assertEqual(self.s["trigger"],trigger)

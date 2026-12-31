@@ -4,13 +4,14 @@ from . import basket_grid as base
 from .basket_grid import COST, entry_side
 from .grid_stats import record
 
-RULE = ("V3.4 PAPER | M5 RSI4 EMA SMC | 5 equal legs | ATR spacing & stop | "
+RULE = ("V3.4.1 PAPER | M5 range RSI4, trend RSI4 context only, IFVG confirmation only, EMA SMC | 5 equal legs | ATR spacing & stop | "
         "expansion guard + structure exit | TP .45/.65/.80R trail .35R gap .15R | "
         "basket .08/.15R | risk budget 0.3% | /setups")
 
 
 def evaluate(s,rows):
     base.evaluate(s,rows)
+    filter_entries(s)
     o,h,l,c=map(float,rows[-1][1:5])
     ref=rows[-13:-1]
     up=c>max(float(x[2]) for x in ref)
@@ -26,6 +27,20 @@ def evaluate(s,rows):
     side=entry_side(s)
     if side!="PAUSE" and s["expansion"]==(-1 if side=="LONG" else 1):
         s["trigger"]="WAIT_EXPANSION"
+
+
+def filter_entries(s):
+    """Preserve range RSI, conflict vetoes and independent same-side setups."""
+    trigger=s["trigger"]
+    if trigger=="RSI4":
+        side=s["hour"]
+    elif trigger in ("IFVG_LONG","IFVG_SHORT"):
+        side=trigger.split("_")[1]
+    else:
+        return
+    fallback="WAIT_SETUP" if trigger=="RSI4" else "WAIT_IFVG_CONFIRM"
+    s["trigger"]=next((x for x in s["patterns"]
+                       if not x.startswith("IFVG_") and x.endswith("_"+side)),fallback)
 
 
 def targets(a,s):
@@ -179,6 +194,6 @@ def advance(b,s,p,now):
 
 
 class BasketGrid(base.BasketGrid):
-    version="3.4"
+    version="3.4.1"
     evaluate_signal=staticmethod(evaluate)
     process=staticmethod(advance)
