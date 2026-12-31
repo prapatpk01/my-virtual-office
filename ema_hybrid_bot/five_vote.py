@@ -2,6 +2,7 @@
 from adaptive_v22 import execution_quality
 import asyncio
 import live_log
+import trade_journal
 import logging
 LOG=logging.getLogger("ema_bitget_live")
 from dataclasses import dataclass
@@ -192,6 +193,23 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
                      REGIME=rwhy,FIB=fwhy,SMC=swhy)
         gaps=(regime.missing_bars(m.index[-202:],15,symbol),regime.missing_bars(h.index[-203:],60,symbol))
         plans.details=live_log.details(symbol,pair,rd,fd,trace,reasons,filters,plans,gaps)
+        plans.journal_diagnostics=trade_journal.diagnostic(pair,rd,fd,trace,reasons)
+        if rc:
+            plans.journal_diagnostics['REGIME'].update(trade_journal.pick(rc,'mode signal atr sl room tp2r'))
+        if fc:
+            plans.journal_diagnostics['FIB'].update(trade_journal.pick(fc,'structural_stop signal_close atr hatr'))
+        if setups and setups[-1]['asof']==ts:
+            setup=setups[-1]
+            info=plans.journal_diagnostics['SMC']
+            info.update(trade_journal.pick(setup,'trigger zone h1 m15 h4 extreme atr shock'))
+            info['quality_score']=trade_journal.scalar((setup.get('quality') or {}).get('score'))
+            for key in ('fib','zone_bounds'):
+                bounds=setup.get(key)
+                if bounds and len(bounds)==2:
+                    info[key+'_low'],info[key+'_high']=map(trade_journal.scalar,bounds)
+        plans.journal_bars={tf:dict(close_ts=int(frame.index[-1].timestamp()),
+                  **{k:trade_journal.scalar(frame.iloc[-1][k]) for k in ('open','high','low','close','volume')})
+                            for tf,frame in zip(('5M','15M','1H','4H'),(m5,m,h,h4))}
     except Exception as exc:
         LOG.warning('[EMA LOG] %s details unavailable %s',symbol,type(exc).__name__)
     return decision,votes,plans

@@ -8,6 +8,7 @@ from datetime import datetime,timezone
 from decimal import Decimal
 from bitget_real_history import num, nfmt, _section
 from live_entry_fills import try_entry_fills, entry_display
+from trade_journal import exchange_close_evidence, ENGINES, LABELS, DIR
 
 LOG=logging.getLogger('ema_live_stats')
 SEP='――――――――――――――――'
@@ -121,6 +122,7 @@ class LiveStats:
     def __init__(self, ledger, exchange=None):
         self.ledger=ledger;self.exchange=exchange;self.task=None;self.last_try=0;self.report={};self.entry_cursor=0
         self.report=ledger.data.get(KEY,{})
+        self.exit_audit_try={}
     def update(self,snap):
         if not self.report:
             state=self.ledger.data;owned=list(state.get('closed',[]))+list(state.get('positions',{}).values())
@@ -132,7 +134,7 @@ class LiveStats:
         closed=self.ledger.data.get('closed',[])
         owned=list(self.ledger.data.get('positions',{}).values())+list(closed)
         pending_entry=any((r.get('entry_fill_metadata') or {}).get('entry_source')=='ORDER_DETAIL_PENDING_HISTORY' for r in owned)
-        if self.exchange is not None and (pending_entry or any(r.get('exit_orders') and partial_for(r,self.report) is None for r in state_active(self.ledger.data)) or any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in closed)):
+        if self.exchange is not None and (pending_entry or any(r.get('exit_orders') and partial_for(r,self.report) is None for r in state_active(self.ledger.data)) or any(own_key(r) and own_key(r) not in self.report.get('matches',{}) for r in closed) or self.native_pending()):
             if (self.task is None or self.task.done()) and (not self.last_try or time.monotonic()-self.last_try>=60):
                 self.last_try=time.monotonic();self.task=asyncio.create_task(self.refresh())
     def persist(self):
@@ -186,6 +188,32 @@ class LiveStats:
                     LOG.warning('[EMA PARTIAL HISTORY] %s unavailable %s',row['market'],type(exc).__name__)
                 return
 
+    def native_pending(self):
+        now=time.time()
+        return [r for r in self.ledger.data.get('closed',[]) if r.get('reason')=='EXCHANGE_FLAT'
+                and own_key(r) in self.report.get('matches',{}) and own_key(r) not in self.report.get('exit_evidence',{})
+                and 0<=now-stamp(r.get('closed_at'))<=89*86400
+                and now-self.exit_audit_try.get(own_key(r),0)>=600]
+
+    async def refresh_native_reason(self):
+        pending=self.native_pending()
+        if not pending:return
+        row=pending[0];key=own_key(row);self.exit_audit_try[key]=time.time()
+        match=self.report['matches'][key]
+        close_ms=int(float(match['closed_at'])*1000)
+        try:
+            async with asyncio.timeout(8):
+                part=await _section(self.exchange,'history_orders',close_ms-60000,min(int(time.time()*1000),close_ms+60000))
+            if part['status']!='ok':return
+            evidence=exchange_close_evidence(row,match,part['rows'])
+            if not evidence:return
+            records=self.report.setdefault('exit_evidence',{})
+            if any(x.get('order_id')==evidence['order_id'] for x in records.values()):return
+            records[key]=evidence;self.persist()
+            LOG.info('[EMA JOURNAL EXIT] %s %s verified via Bitget order history',row['market'],evidence['reason'])
+        except Exception as exc:
+            LOG.warning('[EMA JOURNAL EXIT] history unavailable %s',type(exc).__name__)
+
     async def refresh(self):
         try:
             await self.refresh_entry_fills()
@@ -193,7 +221,9 @@ class LiveStats:
             rows=[r for r in self.ledger.data.get('closed',[]) if own_key(r)]
             matches=self.report.setdefault('matches',{})
             missing=[r for r in rows if own_key(r) not in matches]
-            if not missing:return
+            if not missing:
+                await self.refresh_native_reason()
+                return
             now=int(time.time()*1000)
             start=max(now-89*86400000,min(stamp(r.get('opened_at'))*1000 for r in missing)-120000)
             async with asyncio.timeout(15):part=await _section(self.exchange,'closed',start,now)
@@ -224,6 +254,7 @@ class LiveStats:
                          m['n'],m['w'],m['l'],m['be'],m['pending'],m['wr'],usd(m['gross'],signed=True),
                          usd(m['fees'],4),usd(m['funding'],4,True),usd(m['net'],signed=True))
             LOG.info('[EMA LIVE STATS] history GET OK | reconciled=%d pending=%d',len(matches),len(missing)-len(found))
+            await self.refresh_native_reason()
         except asyncio.CancelledError:raise
         except Exception as exc:LOG.warning('[EMA LIVE STATS] history unavailable: %s',type(exc).__name__)
 
@@ -268,6 +299,82 @@ def tp1_hit(row):
     # Set by the live manager after a confirmed partial fill, before SL adjustment.
     return bool(row.get('trimmed')) and not row.get('single_tp')
 
+def exit_label(row, report):
+    evidence=report.get('exit_evidence',{}).get(own_key(row),{})
+    return evidence.get('reason') or row.get('reason') or 'UNKNOWN'
+
+def vote_lines(context, legacy=None):
+    context=context or {}
+    votes=context.get('votes') or legacy or {}
+    if not votes:return ['  Votes: N/A · not recorded']
+    counts=list(votes.values()).count
+    out=[f"  LONG {counts(1)}/5 · SHORT {counts(-1)}/5 · NEUTRAL {counts(0)}/5"]
+    if context:
+        out.append(f"  {utc(context.get('asof'))} · {context.get('tf','?')} · {context.get('action','?')} / {context.get('reason','?')}")
+    else:out.append('  Legacy votes only · indicator snapshot unavailable')
+    for key in ENGINES:
+        if key not in votes:continue
+        info=context.get('engine_lines',{}).get(key) or LABELS[key]
+        selected=' ★ ENTRY' if context.get('selected')==key else ''
+        out.append(f"  {DIR.get(votes[key],'N/A')}{selected} · {info}")
+    return out
+
+def journal_number(value, places=3):
+    v=num(value)
+    return 'N/A' if v is None else format(v,f'.{places}f')
+
+def entry_details(row):
+    ctx=row.get('entry_context') or {}
+    e=ctx.get('execution') or {}
+    initial_sl=row.get('initial_sl')
+    levels_label='Initial plan' if initial_sl is not None else 'Stored plan (legacy)'
+    if initial_sl is None and not row.get('trimmed'):initial_sl=row.get('sl')
+    lines=[f"  Origin: {LABELS.get(row.get('engine'),row.get('engine','UNKNOWN'))} · {row.get('strategy_version','N/A')}",
+           f"  {levels_label} · SL {nfmt(initial_sl)} · TP1 {nfmt(row.get('initial_tp1',row.get('tp1')))} · TP2 {nfmt(row.get('initial_tp2',row.get('tp2')))}",
+           f"  Opened: {utc(row.get('opened_at'))}",
+           f"  Initial qty {nfmt(row.get('initial_qty'))} · Fill risk {usd(row.get('fill_risk_usdt'))} · NetRR {journal_number(e.get('net_rr'))} · CostR {journal_number(e.get('cost_r'))}"]
+    lines.extend(vote_lines(ctx,row.get('entry_votes')))
+    selected=ctx.get('selected')
+    diag=ctx.get('diagnostics',{}).get(selected,{})
+    if diag:
+        parts=[]
+        for k,v in diag.items():
+            if v is None:continue
+            parts.append(f"{k}={journal_number(v) if isinstance(v,(int,float)) and not isinstance(v,bool) else v}")
+        if parts:lines.append('  Entry indicators: '+', '.join(parts))
+    bars=ctx.get('closed_bars',{})
+    if bars:
+        lines.append('  Closed candle prices: '+ ' · '.join(f"{tf} {nfmt(b.get('close'))}" for tf,b in bars.items()))
+    if ctx and ctx.get('quote'):
+        q=ctx['quote'];lines.append(f"  Signal quote {nfmt(q.get('last'))} · bid/ask {nfmt(q.get('bid'))}/{nfmt(q.get('ask'))}")
+    return lines
+
+def close_details(row,report):
+    ctx=row.get('exit_context') or {}
+    proof=report.get('exit_evidence',{}).get(own_key(row),{})
+    reason=exit_label(row,report)
+    lines=[f"  Exit reason: {reason} · {proof.get('source') or ctx.get('source') or 'LEGACY LEDGER'}"]
+    if proof:
+        lines.append(f"  Bitget source: {proof.get('order_source')} · qty {nfmt(proof.get('qty'))} @ {nfmt(proof.get('price'))}")
+    if reason=='EXCHANGE_FLAT':
+        lines.append('  Exchange confirms flat only; exact cause not verified.')
+    if ctx.get('target') is not None:
+        lines.append(f"  Trigger level {nfmt(ctx['target'])} · observed {utc(ctx.get('observed_at'))}")
+    if ctx.get('quote'):
+        lines.append(f"  Exit observed quote: {' / '.join(nfmt(v) for v in ctx['quote'])} (last/bid/ask)")
+    for leg in row.get('exit_orders') or []:
+        lines.append(f"  Fill {leg.get('reason','LEGACY REDUCTION')} · {nfmt(leg.get('qty'))} @ {nfmt(leg.get('price'))}")
+    if reason=='HEALTH_EXIT':
+        decision=ctx.get('decision')
+        if not decision:lines.append('  Exit decision snapshot unavailable; last recorded health votes below.')
+        lines.extend(vote_lines(decision,row.get('health_votes')))
+        shock=(decision or {}).get('shock')
+        if shock:lines.append(f"  Reversal {shock.get('state')} · range {nfmt(shock.get('range_atr'))} ATR · volume {nfmt(shock.get('volume_ratio'))}x")
+    elif row.get('latest_health_context'):
+        health=row['latest_health_context']
+        lines.append(f"  Last health: {health.get('action')} / {health.get('reason')} · {utc(health.get('asof'))} (not exit cause)")
+    return lines
+
 def render(snap,state,report,mode,age,detail=False):
     rows=list(state.get('closed',[]));rows.sort(key=lambda r:stamp(r.get('closed_at')))
     matches=report.get('matches',{});b=snap.get('balance',{});now=datetime.now(timezone.utc)
@@ -304,6 +411,11 @@ def render(snap,state,report,mode,age,detail=False):
             if meta.get('entry_source')=='BITGET_FILL_HISTORY':
                 lines.append(f"Initial filled qty: {nfmt(meta.get('fill_qty'))}"+(f" | First fill: {utc(stamp(meta['first_fill_ms'])/1000)}" if meta.get('first_fill_ms') else ''))
             lines.append(f"SL: {nfmt(o.get('sl'))} | "+(f"TP: {nfmt(o.get('tp2'))}" if o.get('single_tp') else f"TP1: {nfmt(o.get('tp1'))} | TP2: {nfmt(o.get('tp2'))}"))
+            if detail:
+                lines.extend(entry_details(o))
+                if o.get('latest_health_context'):
+                    lines.append('  Latest health vote:')
+                    lines.extend(vote_lines(o['latest_health_context']))
     if not pos:lines.append('None')
     live_label='DEMO' if 'DEMO' in mode else 'LIVE'
     u=b.get('unrealized') if b.get('unrealized') is not None else (ZERO if not pos else None)
@@ -315,7 +427,7 @@ def render(snap,state,report,mode,age,detail=False):
     tp1=sum(tp1_hit(r) for r in rows+active)
     tp2=sum(r.get('reason')=='TP2' for r in rows)
     single=sum(r.get('reason')=='TP_SINGLE' for r in rows);sl=sum(r.get('reason')=='SL' for r in rows);locked=sum(r.get('reason') in ('TP1_LOCK','LOCK') for r in rows)
-    unknown=sum(r.get('reason')=='EXCHANGE_FLAT' for r in rows)
+    unknown=sum(exit_label(r,report)=='EXCHANGE_FLAT' for r in rows)
     lines+=['',f'💰 ACCOUNT BALANCE — {live_label}',SEP,
             f"Starting Balance: {usd(report.get('starting_wallet'))}",f"Wallet (equity − uPnL): {usd(wallet(snap))}",
             f"Current Equity: {usd(b.get('equity'))}",f"Available Balance (cross): {usd(b.get('cross_available'))}",f"Used Margin: {usd(b.get('margin_used'))}",
@@ -326,6 +438,7 @@ def render(snap,state,report,mode,age,detail=False):
             f"Win rate: {m['wr']}",f"TP1 HIT: {tp1} | TP2: {tp2} | SL: {sl} | Locked: {locked}",
             f"Emergency exits: {sum(str(r.get('reason')).endswith('EMERGENCY_EXIT') for r in rows)} | Vote exits: {sum(r.get('reason')=='HEALTH_EXIT' for r in rows)}",
             f"Single TP: {single} | Exchange-flat (reason unknown): {unknown}",
+            f"Exchange verified exits: SL {sum(exit_label(r,report)=='EXCHANGE_SL' for r in rows)} | TP {sum(exit_label(r,report)=='EXCHANGE_TP' for r in rows)} | Manual {sum(exit_label(r,report)=='MANUAL_CLOSE' for r in rows)}",
             f"Gross PnL: {usd(m['gross'],signed=True)} | Net: {usd(m['net'],signed=True)}",
             f"Fees: {usd(m['fees'],4)} | Funding cost: {usd(m['funding'],4,True)}",
             f"Profit Factor: {m['pf']} | Avg R: {m['avg_r']}",f"Max realized DD: {usd(m['dd'])} | Avg hold: {m['hold']}m",
@@ -340,17 +453,22 @@ def render(snap,state,report,mode,age,detail=False):
     if not rows:vg=[('DUAL_SELECTIVE_LIVE' if os.getenv('EMA_DUAL_POLICY','FIRST_VALID').strip().upper()=='SELECTIVE' else 'DUAL_FIRST_VALID_LIVE')+' (active): 0 closes | WR N/A | Net $0.00','XAU V1.1: 0 closes | WR N/A | Net $0.00']
     lines+=vg+['','🌐 BY SYMBOL',SEP]+group_rows(rows,lambda r:str(r.get('market','UNKNOWN')),matches)
     lines+=['','🧩 BY ENGINE',SEP]+group_rows(rows,lambda r:str(r.get('engine','UNKNOWN')),matches)
+    if detail:
+        lines+=['','🎯 BY EXIT REASON',SEP]+group_rows(rows,lambda r:exit_label(r,report),matches)
     lines+=['','📝 LAST '+('20' if detail else '5')+' CLOSES',SEP]
     for row in list(reversed(rows))[:20 if detail else 5]:
         h=matches.get(own_key(row)) or {}
-        lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {row.get('reason','?')} | Net {usd(h.get('net'),signed=True)}")
+        lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {row.get('engine','UNKNOWN')} | {exit_label(row,report)} | Net {usd(h.get('net'),signed=True)}")
         if tp1_hit(row):lines[-1]+=' · ✅ TP1 HIT'
         if detail:
+            lines.extend(entry_details(row))
             entry,source=entry_display(row)
-            lines.append(f"  Entry {entry} ({source}) → Exit {nfmt(h.get('exit'))} | fee {usd(h.get('fees'),4)} | funding {usd(h.get('funding'),4,True)}")
+            lines.append(f"  Entry {entry} ({source}) → Exit avg {nfmt(h.get('exit'))} | fee {usd(h.get('fees'),4)} | funding {usd(h.get('funding'),4,True)}")
+            lines.extend(close_details(row,report))
+            lines.append('')
     if not rows:lines.append('None')
     lines+=['',f"Reconciled closes: {m['n']-m['pending']}/{m['n']}. Bot-owned LIVE ledger only; manual/PAPER trades excluded.",
-            'N/A = not verified; exchange-flat exit reason is not inferred.',
+            'N/A = not recorded or not verified; exchange-flat reason requires order history.',
             f"🕒 Updated: {utc(time.time()-max(0,age))} | age {age}s"+(' STALE' if age>150 else ''),
             'Details: /statsdetail' if not detail else 'Summary: /stats']
     return '\n'.join(lines)

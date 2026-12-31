@@ -242,7 +242,8 @@ class Runner:
             row=actual.pop(k,None)
             if row is None:
                 # Flat is authoritative; exact realized fees/PnL require history.
-                self.data['closed'].append(dict(p,closed_at=int(time.time()),reason='EXCHANGE_FLAT',net_pnl=None))
+                self.data['closed'].append(dict(p,closed_at=int(time.time()),reason='EXCHANGE_FLAT',net_pnl=None,
+                                                exit_context={'reason':'EXCHANGE_FLAT','source':'EXCHANGE_POSITION_SNAPSHOT','active_sl':p.get('sl')}))
                 del self.data['positions'][s]
                 self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
                 self.t.ledger.save()
@@ -414,6 +415,9 @@ class Runner:
             if not cal.known(check) or cal.blackout(check):return block("NEWS_OR_CALENDAR")
         if time.time()-asof>120:return block('SIGNAL_EXPIRED')
         self.scan_stage='ENTRY_ORDER'
+        from trade_journal import entry_snapshot
+        entry_context=entry_snapshot(d,ballots,plans,asof,q,data,rr=rr,quality=quality,
+                                     live_quote=quote,qty=qty,sl=sl,planned_risk=planned_risk,fee=FEE)
         filled,fill,oid=await self.t.order(market,side,'open',qty,new_client_oid(),str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
         actual_risk=(fill-sl) if side=='long' else (sl-fill)
@@ -430,6 +434,8 @@ class Runner:
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=int(time.time()),fixed_targets=True,exit_orders=[])
+        p.update(initial_sl=str(sl),initial_tp1=tp1,initial_tp2=tp2)
+        if entry_context:p['entry_context']=entry_context
         try:
             self._chart_frames=getattr(self,'_chart_frames',{})
             self._chart_frames[s]=(data[0].tail(250).copy(),'15m')
@@ -585,6 +591,7 @@ class Runner:
         hit1=not stop_hit and not hit2 and not p['trimmed'] and p['tp1']>0 and d*(px-p['tp1'])>=0
         reason='SL' if stop_hit else ('TP1' if hit1 else 'TP2')
         shock=None
+        exit_context=None
         if not stop_hit and not hit1 and not hit2:
             now=int(time.time())
             self.review_entry_plan(s,p,now)
@@ -624,6 +631,10 @@ class Runner:
                 return
             p['health_votes']=votes
             p['health_action']=decision.action
+            from trade_journal import snapshot as journal_snapshot
+            exit_context=journal_snapshot(decision,votes,plans,ts,q,data,
+                                          tf='15M' if regular else '5M',shock=shock)
+            if exit_context:p['latest_health_context']=exit_context
             self.t.ledger.save()
             self.log_vote('HEALTH VOTE' if regular else 'SHOCK VOTE',s,ts,q,decision,votes,plans)
             if decision.action!='EXIT' or five_vote.decide(votes,{},held=d).action!='EXIT' or time.time()-ts>120:return
@@ -649,15 +660,19 @@ class Runner:
                     LOG.info('[EMA SHOCK 5M] %s · recovery/stale quote · fast exit cancelled',s)
                     p['health_action']='HOLD';self.t.ledger.save()
                     return
+        from trade_journal import close_evidence
+        evidence=close_evidence(reason,p,current if reason=='HEALTH_EXIT' and shock is not None else q,time.time(),exit_context)
         actual,fill,oid=await self.t.order(p['market'],p['side'],'close',trim,new_client_oid(),reason=reason)
         if actual!=trim:raise ValueError('close fill mismatch')
         p['exit_orders'].append(dict(id=oid,qty=str(actual),price=str(fill),
                                      **self.t.confirmed_fill_metadata()))
+        if evidence:p['exit_orders'][-1]['context']=evidence
+        p['exit_orders'][-1]['reason']=reason
         remaining=qty-actual
         after=await self.t.snapshot();row=self.positions(after).get((p['market'],p['side']))
         if remaining==0:
             if row is not None:raise ValueError('close reconciliation failed')
-            self.data['closed'].append(dict(p,closed_at=int(time.time()),reason=reason,net_pnl=None))
+            self.data['closed'].append(dict(p,closed_at=int(time.time()),reason=reason,net_pnl=None,exit_context=evidence))
             del self.data['positions'][s];self.data['states'].setdefault(s,{})['last_exit']=int(time.time())
             self.t.commit();self.alert(f'EMA HYBRID — {reason} closed\n{s} | Qty {actual} | Fill {fill}\nNet PnL pending reconciliation');return
         if row is None or positive(row['total'])!=remaining:raise ValueError('partial reconciliation failed')
