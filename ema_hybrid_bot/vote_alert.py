@@ -39,6 +39,7 @@ def report(votes,plans,pair,d,ts):
                 vote_label=' / '.join(f'{LABELS[k]} {DIR[votes[k]]}' for k in plans))
 
 def caption(symbol,p,event,tf,entry,source,fmt):
+    target=(f"TP {fmt(p.get('tp2'))}" if p.get('single_tp') else f"TP1 {fmt(p.get('tp1'))} · TP2 {fmt(p.get('tp2'))}")
     if event=='CANDIDATE VOTE':
         head=['📡 EMA HYBRID · CANDIDATE / WATCH',f"{symbol} · {p['vote_time']}",
               'ยังไม่ได้เปิด Position · NO ORDER PLACED',p['vote_label'],p['vote_result'],
@@ -48,7 +49,7 @@ def caption(symbol,p,event,tf,entry,source,fmt):
         head=[f"⚠️ ENTRY FILL · {symbol} · {p['side'].upper()}",
               f"{p['entry_warning']} · {status}",
               f"Fill {fmt(entry)} · {source} · Qty {p['qty']}",
-              f"SL {fmt(p['sl'])} · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}"]
+              f"SL {fmt(p['sl'])} · {target}"]
     elif p.get('emergency_exit'):
         head=[f"⚠️ ENTRY FILL · {symbol} · {p['side'].upper()}",
               f"{p['emergency_reason']} · กำลังปิดฉุกเฉิน",
@@ -56,9 +57,11 @@ def caption(symbol,p,event,tf,entry,source,fmt):
     else:
         head=[f"✅ EMA HYBRID · ENTRY FILL · {p['side'].upper()}",f"{symbol} · รอบโหวต {p['vote_time']}",
               f"{p.get('engine_version') or LABELS.get(p['engine'],p['engine'])} · Qty {p['qty']}",
-              f"Fill {fmt(entry)} · {source}",f"SL {fmt(p['sl'])} ✓ · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}",
+              f"Fill {fmt(entry)} · {source}",f"SL {fmt(p['sl'])} ✓ · {target}",
               f"ความเสี่ยงประมาณ {fmt(p.get('fill_risk_usdt'))} USDT"]
-    if event=='ENTRY FILL' and not p.get('emergency_exit') and p.get('tp1_share')=='0.60':
+    if event=='ENTRY FILL' and not p.get('emergency_exit') and p.get('single_tp'):
+        head.append(f"เป้า TP {float(p.get('tp2_r',0)):.2f}R × 100% · SL structure +0.20 ATR")
+    elif event=='ENTRY FILL' and not p.get('emergency_exit') and p.get('tp1_share')=='0.60':
         head.append('เป้า TP1 1.22R × 60% · TP2 2R × 40% · BE +0.15R')
     footer=('Closed '+tf+' · EMA10/50/200 · RSI14 · Volume' if event=='ENTRY FILL'
             else 'เฉพาะมุมมองจากแท่งปิด '+tf+' · ไม่ใช่ราคา Fill')

@@ -84,7 +84,7 @@ def snapshot(decision, votes, plans, ts, quote, data, *, tf='15M', shock=None, e
         return None
 
 
-def entry_snapshot(decision,votes,plans,ts,quote,data,*,rr,quality,live_quote,qty,sl,planned_risk,fee):
+def entry_snapshot(decision,votes,plans,ts,quote,data,*,rr,quality,live_quote,qty,sl,planned_risk,fee,tp_r=None,sl_plan=None):
     try:
         from adaptive_v22 import LIVE_COST_CAP, LIVE_MIN_NET_RR
         _,bid,ask=map(float,live_quote)
@@ -94,7 +94,10 @@ def entry_snapshot(decision,votes,plans,ts,quote,data,*,rr,quality,live_quote,qt
         return snapshot(decision,votes,plans,ts,quote,data,execution=dict(
             net_rr=rr,quality=quality,cost_cap=LIVE_COST_CAP,min_net_rr=LIVE_MIN_NET_RR,
             requote_entry=entry,requote_bid=bid,requote_ask=ask,planned_risk_usdt=planned_risk,
-            planned_qty=qty,planned_sl=sl,cost_r=cost_r))
+            planned_qty=qty,planned_sl=sl,cost_r=cost_r,target_r=tp_r,
+            sl_anchor=(sl_plan or {}).get('anchor'),sl_atr=(sl_plan or {}).get('atr'),
+            sl_buffer_atr=(sl_plan or {}).get('buffer_atr'),opposing_room=(sl_plan or {}).get('room'),
+            sl_tf=(sl_plan or {}).get('tf'),tp_profile='ADAPTIVE_SINGLE' if tp_r is not None else None))
     except Exception as exc:
         LOG.warning('[EMA JOURNAL] entry details unavailable %s',type(exc).__name__)
         return None
@@ -103,7 +106,7 @@ def entry_snapshot(decision,votes,plans,ts,quote,data,*,rr,quality,live_quote,qt
 def close_evidence(reason, p, q, observed_at, decision=None):
     """Capture trigger/threshold as observed; actual fill is stored separately."""
     try:
-        target = p.get({'SL':'sl','TP1':'tp1','TP2':'tp2'}.get(reason,''))
+        target = p.get({'SL':'sl','TP1':'tp1','TP2':'tp2','TP_SINGLE':'tp2'}.get(reason,''))
         return dict(reason=reason, source='BOT_CONFIRMED_FILL', observed_at=int(observed_at),
                     target=scalar(target), active_sl=scalar(p.get('sl')),
                     quote=[scalar(v) for v in q] if q else None,

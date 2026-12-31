@@ -37,7 +37,7 @@ def caption(symbol, pos, event, tf, exit_price=None):
     fields=[f"EMA HYBRID | {event} | {symbol} {str(pos.get('side','?')).upper()}",
             f"Engine: {pos.get('engine','N/A')} | Qty: {fmt(pos.get('initial_qty',pos.get('qty')))}",
             f"Entry: {fmt(entry)} ({source}) | SL (planned): {fmt(pos.get('sl'))}",
-            f"TP1 (planned): {fmt(pos.get('tp1') if not pos.get('single_tp') else None)} | TP2 (planned): {fmt(pos.get('tp2'))}",
+            (f"TP (planned): {fmt(pos.get('tp2'))} · 100%" if pos.get('single_tp') else f"TP1 (planned): {fmt(pos.get('tp1'))} | TP2 (planned): {fmt(pos.get('tp2'))}"),
             f"Risk estimated: {fmt(pos.get('planned_risk_usdt'))} → {fmt(pos.get('fill_risk_usdt'))} USDT",
             f"Closed {tf} candles • EMA 10/50/200 • RSI14 • volume"]
     if exit_price is not None:fields.append(f"Exit fill: {fmt(exit_price)} | Net PnL: pending history")
@@ -115,7 +115,7 @@ def render(frame,symbol,pos,event,tf,exit_price=None):
     for n,c in ((10,'#f1c75b'),(50,'#64b5ff'),(200,'#c68afa')):
         if df[f'ema{n}'].notna().any():ax.plot(range(len(df)),df[f'ema{n}'],color=c,lw=1.2,label=f'EMA {n}')
     entry,source,verified=entry_evidence(pos)
-    for key,label,c in ([] if candidate else [('entry','FILL HISTORY' if verified else 'ORDER DETAIL','#5fe8ff'),('sl','SL planned',red),('tp1','TP1 planned',green),('tp2','TP2 planned','#8de1a4')]):
+    for key,label,c in ([] if candidate else [('entry','FILL HISTORY' if verified else 'ORDER DETAIL','#5fe8ff'),('sl','SL planned',red),('tp1','TP1 planned',green),('tp2','TP planned' if pos.get('single_tp') else 'TP2 planned','#8de1a4')]):
         if key=='tp1' and pos.get('single_tp'):continue
         v=number(entry if key=='entry' else pos.get(key))
         if v is not None and v>0:ax.axhline(v,color=c,ls='--',lw=1.15,label=f'{label} {fmt(v)}')

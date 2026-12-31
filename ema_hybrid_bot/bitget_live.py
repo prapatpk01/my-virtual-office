@@ -270,8 +270,12 @@ class Transport:
             if not p or not p.get('entry_order') or p.get('market')!=market:
                 raise RuntimeError('pilot requires owned position')
             if kind=='close':
-                if intent.get('reason') not in ('SL','TP1','TP2','HEALTH_EXIT'):
+                if intent.get('reason') not in ('SL','TP1','TP2','TP_SINGLE','HEALTH_EXIT'):
                     raise RuntimeError('unauthorized close reason')
+                if intent.get('reason')=='TP_SINGLE' and (not p.get('single_tp') or positive(args['size'])!=positive(p['qty'])):
+                    raise RuntimeError('single target requires full owned leg')
+                if p.get('single_tp') and intent.get('reason') in ('TP1','TP2'):
+                    raise RuntimeError('single target cannot use partial target protocol')
                 if (method!='privateMixPostV2MixOrderPlaceOrder' or args.get('tradeSide')!='close'
                     or args.get('side')!=('buy' if p['side']=='long' else 'sell')
                     or positive(args['size'])>positive(p['qty'])):

@@ -1,6 +1,8 @@
 """One directional ballot per engine. No exchange mutations."""
 from adaptive_v22 import execution_quality
 import asyncio
+import os
+import live_single_tp as single
 import live_log
 import engine_v52
 import trade_journal
@@ -150,44 +152,76 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0, *, hunter_frames=None):
     votes={}
     plans=live_log.Plans()
     filters={}
-    def add(name,bias,side=0,stop=None):
+    plans.single_plans={}
+    latest=engine_v52.feature_frame(m).iloc[-1]
+    preferred=single.preferred(float(latest.adx),float(latest.chop))
+    def add(name,bias,side=0,anchor=None,atr=None,*,tf='15M',floor_atr=0.,max_atr=5.,hatr_floor=0.,max_pct=None,room=None):
         votes[name]=bias
-        if side in (-1,1) and stop and isfinite(stop) and stop>0:
+        if held or side not in (-1,1) or anchor is None or atr is None:return
+        try:
             price=ask if side==1 else bid
-            risk=side*(price-stop)
-            rr,reason=execution_quality(dict(bid=bid,ask=ask),price,float(stop),'long' if side==1 else 'short',.0006,.60,2.)
-            filters[name]=(reason,round(rr,4) if rr is not None else None)
-            if risk>0 and reason=='PASS':
+            direction='long' if side==1 else 'short'
+            stop,meta=single.make_stop(price,direction,float(anchor),float(atr),engine=name,tf=tf,
+                floor_atr=floor_atr,max_atr=max_atr,hatr_floor=hatr_floor,max_pct=max_pct)
+            local_room=single.opposing_room(m,price,direction)
+            levels=[float(x) for x in (local_room,room) if x is not None and isfinite(float(x))]
+            meta.update(preferred_r=preferred,room=min(levels,key=lambda x:side*(x-price)) if levels else None)
+            tp_r,rr,why=single.choose_target(((bid+ask)/2,bid,ask),price,stop,direction,meta)
+            filters[name]=(why,round(rr,4) if rr is not None else None)
+            if why=='PASS':
                 votes[name]=side
-                plans[name]=float(stop)
+                plans[name]=stop
+                plans.single_plans[name]=dict(meta,tp_r=tp_r,net_rr=rr)
+        except (ValueError,TypeError,ArithmeticError,KeyError) as exc:
+            filters[name]=(str(exc) if isinstance(exc,ValueError) else 'INVALID_STRUCTURAL_PLAN',None)
     nv,hv=pair.votes
     n,hunter=pair.native_signal,pair.hunter_signal
     ns=pair.native_status or {}
     valid=n and ns.get('event') and ns.get('score',0)>=75
-    add(NAMES[0],nv.bias if nv.ready else 0,nv.candidate if nv.ready and valid else 0,n.stop_loss if valid else None)
+    sg=nv.candidate if nv.ready and valid else 0
+    a=float(n.atr15) if sg else None
+    anchor=float(n.stop_loss)+sg*a*float(os.getenv("MA_CROSS_SL_ATR_BUFFER","0.25")) if sg else None
+    add(NAMES[0],nv.bias if nv.ready else 0,sg,anchor,a,max_atr=2.,max_pct=.01)
     valid=hunter and hunter.levels and hunter.action=='ENTER' and hunter.diagnostics.get('quality_score',0)>=80
-    stop=None
-    if valid and hv.candidate:
-        stop=(ask if hv.candidate==1 else bid)-hv.candidate*abs(hunter.levels.entry_reference-hunter.levels.stop)
-    add(NAMES[1],hv.bias if hv.ready else 0,hv.candidate if hv.ready else 0,stop)
+    sg=hv.candidate if hv.ready and valid else 0
+    a=hunter.diagnostics.get('atr') if sg else None
+    hm=hunter_frames[0] if hunter_frames is not None else m
+    anchor=float(hm.low.tail(5).min() if sg==1 else hm.high.tail(5).max()) if sg else None
+    add(NAMES[1],hv.bias if hv.ready else 0,sg,anchor,a,tf='30M' if hunter_frames is not None else '15M',
+        floor_atr=1.8,max_atr=3.)
     rp,rwhy=regime.plan(symbol,rc,ask if rc['side']==1 else bid) if rc else (None,rd['reason'])
-    add('REGIME',rd.get('bias',0),rc['side'] if rp else 0,rp and rp['sl'])
+    sg=rc['side'] if rp else 0
+    add('REGIME',rd.get('bias',0),sg,rc['sl']+sg*.5*rc['atr'] if sg else None,rc['atr'] if sg else None,
+        floor_atr=.4,max_atr=5.,room=rc['room'] if sg and rc['mode']=='RANGE' else None)
     fp,fwhy=fib.entry_at_open(fc,ask if fc['sign']==1 else bid,shared=True) if fc else (None,fd['reason'])
-    add('FIB',SIGN.get(fd.get('regime'),0),fc['sign'] if fp else 0,fp and fp['sl'])
+    sg=fc['sign'] if fp else 0
+    add('FIB',SIGN.get(fd.get('regime'),0),sg,fc['structural_stop']+sg*.15*fc['atr'] if sg else None,
+        fc['atr'] if sg else None,floor_atr=1.5,hatr_floor=.75*fc['hatr'] if sg else 0.,
+        max_atr=max(5.,.025*(ask if sg==1 else bid)/fc['atr']) if sg else 5.,max_pct=.025)
     sp=None; swhy='NO_CONFIRMED_SETUP'
     if setups and setups[-1]['asof']==ts:
         setup=setups[-1]
         price=ask if setup['side']=='LONG' else bid
         swhy,sp=smc.price_plan_sentinel(setup,entry=price,cost_price=.0012*price+max(ask-bid,.0002*price))
-    add('SMC',SIGN.get(smc._bias(bars[1]),0),SIGN[setup['side']] if sp else 0,sp and sp['sl'])
-    # Upgrade the five engines' ballots and quality confirmation, without
-    # replacing original structural stops or allowing bias-only orders.
+    add('SMC',SIGN.get(smc._bias(bars[1]),0),SIGN[setup['side']] if sp else 0,
+        setup['extreme'] if sp else None,setup['atr'] if sp else None,tf='5M',floor_atr=3.,max_atr=5.)
+    if held and sp:
+        # Preserve the previous SMC directional input for position health.
+        # New entry-only SL/TP filters must not change the 3/5 exit vote.
+        side=SIGN[setup['side']]
+        price=ask if side==1 else bid
+        _,reason=execution_quality(dict(bid=bid,ask=ask),price,sp['sl'],
+                                   'long' if side==1 else 'short',.0006,.60,2.)
+        if reason=='PASS':votes['SMC']=side
+    # Upgrade the five engines' ballots and quality confirmation, retaining
+    # mandatory candidate setups and independent evidence.
     evidence,new_shock=engine_v52.evaluate(m5,m,h,h4,hunter_frames=hunter_frames,
                    regime_diag=rd,fib_diag=fd,
                    smc_setup=setups[-1] if setups and setups[-1]['asof']==ts else None,
                    legacy_votes=votes)
     old_plans=dict(plans)
     votes=engine_v52.apply(votes,plans,evidence,held)
+    plans.single_plans={k:v for k,v in plans.single_plans.items() if k in plans}
     for name in old_plans:
         if name not in plans and not held:
             filters[name]=(evidence[name].reason,None)
@@ -209,11 +243,14 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0, *, hunter_frames=None):
         plans.details=([(k,engine_v52.VERSIONS[k]+' · '+evidence[k].reason+' | '+line)
                         for k,line in lines],gaps,filters)
         plans.engine_versions=dict(engine_v52.VERSIONS)
+        plans.details=([(k,line+(f' · TP {plans.single_plans[k]["tp_r"]:.2f}R · SL {_price(symbol,plans[k])}' if k in plans.single_plans else '')) for k,line in plans.details[0]],gaps,filters)
         plans.journal_diagnostics=trade_journal.diagnostic(pair,rd,fd,trace,reasons)
         for k,e in evidence.items():
             plans.journal_diagnostics[k].update(engine_version=engine_v52.VERSIONS[k],
                 upgraded_bias=e.bias,quality_confirmed=e.allow_candidate,quality_reason=e.reason,
                 **e.indicators)
+        for k,meta in plans.single_plans.items():
+            plans.journal_diagnostics[k].update(sl_anchor=meta['anchor'],sl_atr=meta['atr'],sl_buffer_atr=meta['buffer_atr'],target_r=meta['tp_r'],opposing_room=meta['room'])
         if rc:
             plans.journal_diagnostics['REGIME'].update(trade_journal.pick(rc,'mode signal atr sl room tp2r'))
         if fc:

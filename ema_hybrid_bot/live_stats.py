@@ -333,9 +333,12 @@ def entry_details(row):
     levels_label='Initial plan' if initial_sl is not None else 'Stored plan (legacy)'
     if initial_sl is None and not row.get('trimmed'):initial_sl=row.get('sl')
     lines=[f"  Origin: {row.get('engine_version') or LABELS.get(row.get('engine'),row.get('engine','UNKNOWN'))} · {row.get('strategy_version','N/A')}",
-           f"  {levels_label} · SL {nfmt(initial_sl)} · TP1 {nfmt(row.get('initial_tp1',row.get('tp1')))} · TP2 {nfmt(row.get('initial_tp2',row.get('tp2')))}",
+           f"  {levels_label} · SL {nfmt(initial_sl)} · "+(f"TP {nfmt(row.get('initial_tp2',row.get('tp2')))} · 100%" if row.get('single_tp') else f"TP1 {nfmt(row.get('initial_tp1',row.get('tp1')))} · TP2 {nfmt(row.get('initial_tp2',row.get('tp2')))}"),
            f"  Opened: {utc(row.get('opened_at'))}",
            f"  Initial qty {nfmt(row.get('initial_qty'))} · Fill risk {usd(row.get('fill_risk_usdt'))} · NetRR {journal_number(e.get('net_rr'))} · CostR {journal_number(e.get('cost_r'))}"]
+    if row.get('tp_profile')=='ADAPTIVE_SINGLE_1.15_1.35':
+        sp=row.get('sl_plan') or {}
+        lines.append(f"  Single TP {journal_number(row.get('tp2_r'))}R · SL anchor {nfmt(sp.get('anchor'))} · ATR {nfmt(sp.get('atr'))} ({sp.get('tf','?')}) +0.20 ATR")
     if ctx.get('entry_policy'):
         lines.append(f"  Council {ctx['entry_policy']} · support {ctx.get('actual_support','?')}/5 · required {ctx.get('required_votes','?')}/5")
     lines.extend(vote_lines(ctx,row.get('entry_votes')))

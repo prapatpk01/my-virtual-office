@@ -22,6 +22,7 @@ import live_xau
 import five_vote
 import live_log
 import live_risk as lr
+import live_single_tp as single
 from live_entry_fills import entry_display, small_drift, apply_late_history
 from live_rejected_entry import reconcile_rejected
 from bitget_real_history import parse_response
@@ -93,15 +94,15 @@ def validate_risk_config(env, pilot):
         if (slots not in (1,2,3,4) if pilot else slots!=4):raise StartupBlock('MAX_POSITIONS_INVALID')
     except ArithmeticError as exc:raise StartupBlock('RISK_CONFIG_NOT_NUMERIC') from exc
 
-def resize_entry(bot,s,qty,sl,side,quote):
+def resize_entry(bot,s,qty,sl,side,quote,*,single_tp=False):
     # Never exceed the original size or change the stop to accommodate a fresh quote.
     _,bid,ask=quote
     px=ask if side=='long' else bid
     ceiling=lr.desired_qty(px,sl,side,bid,ask)
     if qty>ceiling:
         qty=bot.amount(s,ceiling)
-    trim=bot.amount(s,qty*TP1_SHARE)
-    if not 0<trim<qty or bot.amount(s,qty-trim)!=qty-trim:
+    trim=qty if single_tp else bot.amount(s,qty*TP1_SHARE)
+    if not single_tp and (not 0<trim<qty or bot.amount(s,qty-trim)!=qty-trim):
         raise EntryConstraint('TP_SPLIT_AFTER_REQUOTE')
     if lr.estimate(qty,px,sl,side,bid,ask)>lr.TARGET:
         raise EntryConstraint('RISK_AFTER_RESIZE')
@@ -280,9 +281,9 @@ class Runner:
                 except (ValueError,TypeError,ArithmeticError):score,label,buffer=None,'UNKNOWN',None
                 fmt=self._display_number
                 entry_report,entry_source=entry_display(p,row.get('openPriceAvg'))
-                LOG.info('[EMA HEALTH 5M] %s · %s %s · %s  │  Mark %s · Entry %s (%s) · Qty %s · uPnL %s USDT  │  SL %s %s · TP1 %s · TP2 %s  │  Risk proximity %s/100 %s · SL buffer %sR · snapshot only',
+                LOG.info('[EMA HEALTH 5M] %s · %s %s · %s  │  Mark %s · Entry %s (%s) · Qty %s · uPnL %s USDT  │  SL %s %s · %s  │  Risk proximity %s/100 %s · SL buffer %sR · snapshot only',
                          live_log.position_health_badge(label,sl_state),s,p['side'].upper(),p.get('engine','N/A'),fmt(mark),entry_report,entry_source,fmt(row.get('total')),fmt(pnl),fmt(p.get('sl')),sl_state,
-                         'N/A' if p.get('single_tp') else fmt(p.get('tp1')),fmt(p.get('tp2')),fmt(score),label,fmt(buffer))
+                         (f"TP {fmt(p.get('tp2'))} · 100%" if p.get('single_tp') else f"TP1 {fmt(p.get('tp1'))} · TP2 {fmt(p.get('tp2'))}"),fmt(score),label,fmt(buffer))
             except Exception as exc:LOG.warning('[EMA LIVE | HEALTH 5M] %s unavailable %s',s,type(exc).__name__)
 
     def log_vote(self,kind,s,ts,q,decision,votes,plans):
@@ -346,30 +347,28 @@ class Runner:
         if d.selected=='TH_V22':
             h=result.hunter_signal
             if not h or not h.levels or h.action!='ENTER' or h.side.lower()!=side or not result.votes[1].ready or h.diagnostics.get('quality_score',0)<80:return block("TH_SIGNAL_INVALID")
-            risk=abs(h.levels.entry_reference-h.levels.stop);sl,_,_=pr.plan(entry,risk,side);atr=None
+            atr=None
         elif d.selected=='EMA_V31B':
             n=result.native_signal;ns=result.native_status or {}
             if not n or not result.votes[0].ready or ns.get('score',0)<75 or not ns.get('event') or n.side.value.lower()!=side:return block("EMA_SIGNAL_INVALID")
             if pr.is_selective(self) and (result.votes[1].bias!=d.side or not result.votes[1].strong):return block("SELECTIVE_CONTEXT")
-            sl=float(n.stop_loss);atr=float(n.atr15)
-            if not risk_ok(entry,sl,atr,side):return block("EMA_STOP_RANGE")
-            risk=abs(entry-sl)
+            atr=float(n.atr15)
         elif d.selected in ('FIB','REGIME','SMC'):
-            sl=d.stop
-            risk=abs(entry-sl)
             atr=None
         else:return block("UNKNOWN_ENGINE")
+        meta=getattr(plans,'single_plans',{}).get(d.selected)
+        if not meta:return block('SINGLE_PLAN_MISSING')
+        sl=d.stop
+        risk=abs(entry-sl)
         self.scan_stage='ENTRY_PRECISION'
         try:
             sl=self.price(s,sl)
-            qty=self.amount(s,lr.desired_qty(entry,sl,side,q[1],q[2])); trim=self.amount(s,qty*TP1_SHARE)
+            qty=self.amount(s,lr.desired_qty(entry,sl,side,q[1],q[2]))
             if lr.estimate(qty,entry,sl,side,q[1],q[2])>lr.TARGET:
                 return block('RISK_TARGET')
-            if self.amount(s,qty-trim)!=qty-trim or trim>=qty:
-                return block('TP_SPLIT_PRECISION')
         except EntryConstraint as exc:
             return block(str(exc))
-        rr,quality=execution_quality(ticker,entry,float(sl),side,FEE,float(trim/qty),TP2_R)
+        tp_r,rr,quality=single.choose_target(q,entry,float(sl),side,meta)
         if quality!='PASS':
             return block(f'{quality} netRR={live_log.num(rr,3)}')
         self.scan_stage='ENTRY_ACCOUNT_PREFLIGHT'
@@ -394,22 +393,23 @@ class Runner:
         if atr is not None and not risk_ok(live_entry,float(sl),atr,side):
             return block('EMA_STOP_AFTER_REQUOTE')
         try:
-            new_qty,new_trim=resize_entry(self,s,qty,sl,side,quote)
+            new_qty,_=resize_entry(self,s,qty,sl,side,quote,single_tp=True)
         except (ValueError,ArithmeticError) as exc:
             return block(str(exc) if isinstance(exc,EntryConstraint) else 'INVALID_REQUOTE_GEOMETRY')
         if new_qty<qty:
             LOG.info('[LIVE RESIZE] %s qty %s -> %s | target $%s | unchanged SL %s',s,qty,new_qty,lr.TARGET,sl)
-            qty,trim=new_qty,new_trim
+            qty=new_qty
             if gold and not await live_xau.market_allowed(self,qty,live_entry,sl):
                 return block('RESIZED_CONTRACT_BLOCK')
         if not lr.entry_ok(qty,live_entry,sl,side,quote[1],quote[2],available,limit=lr.TARGET):
             return block('RISK_OR_MARGIN_AFTER_REQUOTE')
         # Recheck the existing execution-quality gate against the fresh quote.
-        rr,quality=execution_quality(dict(bid=quote[1],ask=quote[2],last=quote[0]),live_entry,float(sl),side,FEE,float(trim/qty),TP2_R)
+        rr,quality=single.check_target(quote,live_entry,float(sl),side,meta,tp_r)
         if quality!='PASS':
             return block(f'{quality} netRR={live_log.num(rr,3)}')
+        meta=dict(meta,tp_r=tp_r,net_rr=rr)
         planned_risk=lr.estimate(qty,live_entry,sl,side,quote[1],quote[2])
-        LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty)
+        LOG.info('[LIVE RISK] %s | planned=%s target=%s cap=%s qty=%s | single TP %.2fR | net RR %.3f | SL anchor %s + 0.20 ATR (%s)',s,planned_risk,lr.TARGET,lr.HARD_CAP,qty,tp_r,rr,live_log.num(meta['anchor'],4),meta['tf'])
         if gold:
             check=pd.Timestamp.now(tz='UTC')
             if not cal.known(check) or cal.blackout(check):return block("NEWS_OR_CALENDAR")
@@ -417,11 +417,11 @@ class Runner:
         self.scan_stage='ENTRY_ORDER'
         from trade_journal import entry_snapshot
         entry_context=entry_snapshot(d,ballots,plans,asof,q,data,rr=rr,quality=quality,
-                                     live_quote=quote,qty=qty,sl=sl,planned_risk=planned_risk,fee=FEE)
+                                     live_quote=quote,qty=qty,sl=sl,planned_risk=planned_risk,fee=FEE,tp_r=tp_r,sl_plan=meta)
         filled,fill,oid=await self.t.order(market,side,'open',qty,new_client_oid(),str(sl))
         # Preserve actual exchange preset stop, never widen a live stop after fill.
         actual_risk=(fill-sl) if side=='long' else (sl-fill)
-        geometry_ok=actual_risk>0 and (atr is None or risk_ok(float(fill),float(sl),atr,side))
+        geometry_ok=actual_risk>0 and single.validate_stop(fill,sl,side,meta)
         if (not geometry_ok and actual_risk>0 and atr is not None
                 and self.t.confirmed_fill_metadata().get('entry_source')=='BITGET_FILL_HISTORY'
                 and risk_ok(float(live_entry),float(sl),atr,side) and small_drift(live_entry,fill,sl)):
@@ -429,11 +429,11 @@ class Runner:
             LOG.info('[EMA FILL] %s small verified price drift accepted',s)
         fill_risk=lr.estimate(filled,fill,sl,side,quote[1],quote[2]) if actual_risk>0 else None
         cap_breach=fill_risk is None or fill_risk>lr.HARD_CAP
-        try:_,tp1,tp2=pr.plan(float(fill),float(actual_risk),side,TP2_R)
+        try:tp1,tp2=0.,single.fill_target(fill,sl,side,tp_r)
         except ValueError:geometry_ok=False;tp1=tp2=0
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
-        p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=int(time.time()),fixed_targets=True,exit_orders=[])
+        p=dict(single_tp=True,tp_profile='ADAPTIVE_SINGLE_1.15_1.35',sl_plan=meta,tp1_share='0',tp2_r=tp_r,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=int(time.time()),fixed_targets=True,exit_orders=[])
         from council_policy import VERSION as council_version
         from engine_v52 import VERSIONS as engine_versions
         p.update(initial_sl=str(sl),initial_tp1=tp1,initial_tp2=tp2,entry_policy=council_version,
@@ -572,7 +572,7 @@ class Runner:
             fmt=self._display_number
             self.alert(f"EMA HYBRID · {s} · {age//60}m · {status}\n"
                        f"SL {p['sl']} ({'verified' if protected else 'unverified'}) · "
-                       f"TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}")
+                       +(f"TP {fmt(p['tp2'])} ({p.get('tp2_r')}R) · 100%" if p.get('single_tp') else f"TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}"))
 
     async def manage(self,s,p,snap):
         if p.get('strategy_version')!='FIVE_V1':return
@@ -591,8 +591,8 @@ class Runner:
         if not q and not stop_hit:return
         px=None if stop_hit else (q[1] if d==1 else q[2])
         hit2=not stop_hit and p['tp2']>0 and d*(px-p['tp2'])>=0
-        hit1=not stop_hit and not hit2 and not p['trimmed'] and p['tp1']>0 and d*(px-p['tp1'])>=0
-        reason='SL' if stop_hit else ('TP1' if hit1 else 'TP2')
+        hit1=not p.get('single_tp') and not stop_hit and not hit2 and not p['trimmed'] and p['tp1']>0 and d*(px-p['tp1'])>=0
+        reason='SL' if stop_hit else ('TP1' if hit1 else ('TP_SINGLE' if p.get('single_tp') else 'TP2'))
         shock=None
         exit_context=None
         if not stop_hit and not hit1 and not hit2:
@@ -649,6 +649,11 @@ class Runner:
         fresh=await self.t.snapshot();self.reconcile(fresh)
         if self.data['positions'].get(s) is not p or positive(p['qty'])!=qty:return
         if reason=='SL' and not p.get('sl_unverified'):return
+        if reason=='TP_SINGLE':
+            try:current=pr.quote(await self.t.ex.fetch_ticker(s))
+            except Exception:return
+            if not current or d*((current[1] if d==1 else current[2])-p['tp2'])<0:return
+            q=current
         if reason=='HEALTH_EXIT':
             if time.time()-ts>120:return
             if shock is not None:
@@ -726,11 +731,11 @@ async def run(core):
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
                 LOG.info('[EMA SYSTEM] V5.2 · CONFIG PASS · %s  │  '
                          'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s  │  '
-                         'Cost ≤ %sR · net RR ≥ %s · TP1 1.22R (60%%) · TP2 %sR (40%%) · BE +0.15R  │  '
+                         'Cost ≤ %sR · net RR ≥ %s · NEW Single TP 1.15–1.35R (100%%) · Structural SL +0.20 ATR · legacy plans retained  │  '
                          'Scan & vote 15M · health snapshot 5M · confirmed shock M5 fast vote · system 30M or change  │  '
                          'TH 15M/1H (CL 30M/2H) · EMA/Regime/Fib 15M/1H · SMC 5M/15M/1H/4H',
                          ' '.join(pr.root(s) for s in candidate.symbols),lr.TARGET,lr.HARD_CAP,
-                         pilot_slots(t.env) if pilot else 4,LIVE_COST_CAP,LIVE_MIN_NET_RR,TP2_R)
+                         pilot_slots(t.env) if pilot else 4,LIVE_COST_CAP,LIVE_MIN_NET_RR)
                 if is_armed:
                     runner=candidate
                     runner.telegram=tg
@@ -742,7 +747,7 @@ async def run(core):
                     tg.error(runtime_config)
         LOG.info('[EMA PLAN] use original levels immediately | review at 5m, retry pending at 10m | preserve SL')
         LOG.info('[EMA ENTRY POLICY] V5.2 · Chief EMA Momentum V3.2 >=3/5 · Trend Hunter V2.3 / Regime V2.0 / Fibonacci V5.3 / SMC Reversal V1.3 >=4/5 · Chief priority · Veto and execution gates unchanged')
-        LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / opposite vote >=3 of 5 only (M15 or confirmed M5 shock + fresh quote)')
+        LOG.info('[EMA EXIT POLICY] SL / TP_SINGLE (legacy TP1 / TP2) / opposite vote >=3 of 5 only (M15 or confirmed M5 shock + fresh quote)')
         last_audit = 0.0
         readiness = {}
         while True:

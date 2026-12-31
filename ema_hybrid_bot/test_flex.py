@@ -13,17 +13,17 @@ class FlexTest(unittest.TestCase):
         frames=list(map(frame,[5,15,60,240]))
         nv=NS(bias=1,candidate=1,ready=True)
         hv=NS(bias=1,candidate=0,ready=True)
-        pair=NS(native_signal=NS(stop_loss=99),native_status=dict(event='x',score=76),hunter_signal=None,hunter_status={},votes=[nv,hv])
+        pair=NS(native_signal=NS(stop_loss=98.96,atr15=.8),native_status=dict(event='x',score=76),hunter_signal=None,hunter_status={},votes=[nv,hv])
         def run():return f.evaluate(pair,'BTCUSDT',frames,ts,99.99,100)[0].action
         evidence={k:f.engine_v52.Evidence(1 if k in ('EMA_V31B','TH_V22','REGIME') else 0,True,'TEST',{}) for k in f.NAMES}
-        with patch.object(f.engine_v52,'evaluate',return_value=(evidence,False)),patch.object(f.regime,'evaluate',return_value=({'bias':1,'reason':'WAIT'},None)),patch.object(f.fib,'evaluate',return_value=({'reason':'WAIT'},None)) as fib:
+        with patch.object(f.single,'opposing_room',return_value=None),patch.object(f.engine_v52,'evaluate',return_value=(evidence,False)),patch.object(f.regime,'evaluate',return_value=({'bias':1,'reason':'WAIT'},None)),patch.object(f.fib,'evaluate',return_value=({'reason':'WAIT'},None)) as fib:
             # Chief keeps its existing score floor 75; 3/5 suffices.
             self.assertEqual(run(),'ENTER')
             fib.return_value=({'regime':'LONG','reason':'WAIT'},None)
             self.assertEqual(run(),'ENTER')
             pair.native_signal.stop_loss=99.8
             self.assertEqual(run(),'WAIT')
-            pair.native_signal.stop_loss=99
+            pair.native_signal.stop_loss=98.96
             pair.native_status['score']=74
             self.assertEqual(run(),'WAIT')
             pair.native_status['score']=80
