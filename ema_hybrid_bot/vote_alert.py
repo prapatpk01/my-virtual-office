@@ -1,6 +1,7 @@
 """Reporting only. Never recalculate signals or send exchange orders."""
 from council_policy import entry_required
-LABELS={'TH_V22':'Trend Hunter','EMA_V31B':'EMA V3.1B','REGIME':'Hybrid Regime','FIB':'EMA Fibonacci','SMC':'SMC Reversal'}
+from engine_v52 import VERSIONS
+LABELS={k:VERSIONS[k] for k in ('EMA_V31B','TH_V22','REGIME','FIB','SMC')}
 DIR={1:'🟢 LONG',-1:'🔴 SHORT',0:'⚪ NEUTRAL'}
 
 def lines(votes,plans,pair):
@@ -20,6 +21,9 @@ def lines(votes,plans,pair):
             why=basis[key]+(' ไม่ชัด' if not side else ' ขึ้น' if side==1 else ' ลง')
             if key=='TH_V22':why+=' · '+str(h.get('reason') or '')[:32]
             if key=='EMA_V31B':why+=' · '+str(n.get('arbitration') or '')[:32]
+        e=(getattr(plans,'journal_diagnostics',{}) or {}).get(key,{})
+        if e.get('quality_reason'):
+            why=e['quality_reason']+(' · '+f'{counts(side)}/5 (need {entry_required(key)})' if key in plans else '')
         out.append(f'{DIR[side]}  {label} · {why}')
     return '\n'.join(out)
 
@@ -51,7 +55,7 @@ def caption(symbol,p,event,tf,entry,source,fmt):
               f"Fill {fmt(entry)} · {source} · Qty {p['qty']}",f"SL ตามแผน {fmt(p['sl'])}"]
     else:
         head=[f"✅ EMA HYBRID · ENTRY FILL · {p['side'].upper()}",f"{symbol} · รอบโหวต {p['vote_time']}",
-              f"{LABELS.get(p['engine'],p['engine'])} · Qty {p['qty']}",
+              f"{p.get('engine_version') or LABELS.get(p['engine'],p['engine'])} · Qty {p['qty']}",
               f"Fill {fmt(entry)} · {source}",f"SL {fmt(p['sl'])} ✓ · TP1 {fmt(p['tp1'])} · TP2 {fmt(p['tp2'])}",
               f"ความเสี่ยงประมาณ {fmt(p.get('fill_risk_usdt'))} USDT"]
     if event=='ENTRY FILL' and not p.get('emergency_exit') and p.get('tp1_share')=='0.60':

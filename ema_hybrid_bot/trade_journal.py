@@ -62,6 +62,7 @@ def snapshot(decision, votes, plans, ts, quote, data, *, tf='15M', shock=None, e
             'selected': decision.selected or None,
             'votes': {k: int(v) for k, v in votes.items()},
             'candidates': {k: scalar(v) for k, v in plans.items()},
+            'engine_versions': dict(getattr(plans,'engine_versions',{}) or {}),
             'diagnostics': diagnoses, 'closed_bars': getattr(plans,'journal_bars',{}) or {}, 'engine_lines': {k: str(v)[:360] for k, v in lines},
             'filters': {k: [scalar(x) for x in v] for k, v in filters.items()},
             'gaps_m15_h1': [int(x) for x in gaps],

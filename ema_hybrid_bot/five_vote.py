@@ -2,6 +2,7 @@
 from adaptive_v22 import execution_quality
 import asyncio
 import live_log
+import engine_v52
 import trade_journal
 from council_policy import CHIEF, EXIT_MIN, entry_required
 import logging
@@ -133,7 +134,7 @@ def reversal_watch(frame, ts, opened_at, held):
     return ShockWatch('NONE')
 
 
-def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
+def evaluate(pair, symbol, frames, ts, bid, ask, held=0, *, hunter_frames=None):
     m5,m,h,h4=[closed(x,n,ts,k,symbol in ("CLUSDT","XAUUSDT")) for x,n,k in zip(frames,(5,15,60,240),(80,202,203,40))]
     if not 0<bid<=ask or not isfinite(ask) or ts%(300 if held else 900):
         raise ValueError('invalid quote or time')
@@ -179,9 +180,22 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
         price=ask if setup['side']=='LONG' else bid
         swhy,sp=smc.price_plan_sentinel(setup,entry=price,cost_price=.0012*price+max(ask-bid,.0002*price))
     add('SMC',SIGN.get(smc._bias(bars[1]),0),SIGN[setup['side']] if sp else 0,sp and sp['sl'])
+    # Upgrade the five engines' ballots and quality confirmation, without
+    # replacing original structural stops or allowing bias-only orders.
+    evidence,new_shock=engine_v52.evaluate(m5,m,h,h4,hunter_frames=hunter_frames,
+                   regime_diag=rd,fib_diag=fd,
+                   smc_setup=setups[-1] if setups and setups[-1]['asof']==ts else None,
+                   legacy_votes=votes)
+    old_plans=dict(plans)
+    votes=engine_v52.apply(votes,plans,evidence,held)
+    for name in old_plans:
+        if name not in plans and not held:
+            filters[name]=(evidence[name].reason,None)
     veto=''
     if not nv.ready or not hv.ready or fd['reason']=='VOLATILITY_OR_DATA' or ('bias' not in rd and rd['reason']!='WAIT_GAP'):
         veto='DATA_OR_SHOCK'
+    if new_shock and not held:
+        veto='SHOCK_VETO'
     votes={name:int(side) for name,side in votes.items()}
     # Keep valid candidate plans visible even when the council threshold
     # is not met. The decision function enforces the origin-specific quorum.
@@ -191,7 +205,15 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
                      REGIME=rwhy,FIB=fwhy,SMC=swhy)
         gaps=(regime.missing_bars(m.index[-202:],15,symbol),regime.missing_bars(h.index[-203:],60,symbol))
         plans.details=live_log.details(symbol,pair,rd,fd,trace,reasons,filters,plans,gaps)
+        lines,_,_=plans.details
+        plans.details=([(k,engine_v52.VERSIONS[k]+' · '+evidence[k].reason+' | '+line)
+                        for k,line in lines],gaps,filters)
+        plans.engine_versions=dict(engine_v52.VERSIONS)
         plans.journal_diagnostics=trade_journal.diagnostic(pair,rd,fd,trace,reasons)
+        for k,e in evidence.items():
+            plans.journal_diagnostics[k].update(engine_version=engine_v52.VERSIONS[k],
+                upgraded_bias=e.bias,quality_confirmed=e.allow_candidate,quality_reason=e.reason,
+                **e.indicators)
         if rc:
             plans.journal_diagnostics['REGIME'].update(trade_journal.pick(rc,'mode signal atr sl room tp2r'))
         if fc:
@@ -217,5 +239,9 @@ async def poll(bot,s,data,pair,ts,q,held=0,*,m5=None):
         m5,h4=await asyncio.gather(bot._frame(s,'5m',5),bot._frame(s,'4h',240))
     else:
         h4=await bot._frame(s,'4h',240)
-    return await asyncio.to_thread(evaluate,pair,s.split('/')[0].removesuffix('USDT')+'USDT',
-                                   (m5,data[0],data[1],h4),ts,q[1],q[2],held)
+    symbol=s.split('/')[0].removesuffix('USDT')+'USDT'
+    hunter_frames=None
+    if symbol=='CLUSDT':
+        hunter_frames=(closed(data[2],data[4],ts,150,True),closed(data[3],data[5],ts,165,True))
+    return await asyncio.to_thread(evaluate,pair,symbol,
+                                   (m5,data[0],data[1],h4),ts,q[1],q[2],held,hunter_frames=hunter_frames)

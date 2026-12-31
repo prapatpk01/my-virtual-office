@@ -1,5 +1,5 @@
-"""Production V5.2 council policy. Existing engine and exit logic unchanged."""
-VERSION = 'V5.2_CHIEF'
+"""Production V5.2 council policy. Versioned engines; historical internal IDs retained."""
+VERSION = 'V5.2_ENGINES'
 CHIEF = 'EMA_V31B'
 CHIEF_MIN = 3
 OTHER_MIN = 4

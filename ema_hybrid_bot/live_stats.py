@@ -323,13 +323,16 @@ def journal_number(value, places=3):
     v=num(value)
     return 'N/A' if v is None else format(v,f'.{places}f')
 
+def engine_label(row):
+    return row.get('engine_version') or str(row.get('engine','UNKNOWN'))
+
 def entry_details(row):
     ctx=row.get('entry_context') or {}
     e=ctx.get('execution') or {}
     initial_sl=row.get('initial_sl')
     levels_label='Initial plan' if initial_sl is not None else 'Stored plan (legacy)'
     if initial_sl is None and not row.get('trimmed'):initial_sl=row.get('sl')
-    lines=[f"  Origin: {LABELS.get(row.get('engine'),row.get('engine','UNKNOWN'))} · {row.get('strategy_version','N/A')}",
+    lines=[f"  Origin: {row.get('engine_version') or LABELS.get(row.get('engine'),row.get('engine','UNKNOWN'))} · {row.get('strategy_version','N/A')}",
            f"  {levels_label} · SL {nfmt(initial_sl)} · TP1 {nfmt(row.get('initial_tp1',row.get('tp1')))} · TP2 {nfmt(row.get('initial_tp2',row.get('tp2')))}",
            f"  Opened: {utc(row.get('opened_at'))}",
            f"  Initial qty {nfmt(row.get('initial_qty'))} · Fill risk {usd(row.get('fill_risk_usdt'))} · NetRR {journal_number(e.get('net_rr'))} · CostR {journal_number(e.get('cost_r'))}"]
@@ -387,7 +390,7 @@ def render(snap,state,report,mode,age,detail=False):
     for p in pos:
         market=str(p.get('symbol','?'));side=str(p.get('holdSide','?'));o=next((x for x in owned.values() if x.get('market')==market and x.get('side')==side),None)
         entry,source=entry_display(o,p.get('openPriceAvg'))
-        lines.extend([f"{market} {side.upper()} | x{p.get('leverage','?')} | {o.get('engine','?') if o else 'UNTRACKED'}",
+        lines.extend([f"{market} {side.upper()} | x{p.get('leverage','?')} | {engine_label(o) if o else 'UNTRACKED'}",
                       f"Entry: {entry} | Mark: {nfmt(p.get('markPrice'))}",f"Entry source: {source}",
                       f"Qty: {nfmt(p.get('total'))} | Margin: {usd(p.get('marginSize'))} | uPnL: {usd(p.get('unrealizedPL'),signed=True)}"])
         if o:
@@ -454,13 +457,13 @@ def render(snap,state,report,mode,age,detail=False):
     vg=group_rows(rows,version,matches)
     if not rows:vg=[('DUAL_SELECTIVE_LIVE' if os.getenv('EMA_DUAL_POLICY','FIRST_VALID').strip().upper()=='SELECTIVE' else 'DUAL_FIRST_VALID_LIVE')+' (active): 0 closes | WR N/A | Net $0.00','XAU V1.1: 0 closes | WR N/A | Net $0.00']
     lines+=vg+['','🌐 BY SYMBOL',SEP]+group_rows(rows,lambda r:str(r.get('market','UNKNOWN')),matches)
-    lines+=['','🧩 BY ENGINE',SEP]+group_rows(rows,lambda r:str(r.get('engine','UNKNOWN')),matches)
+    lines+=['','🧩 BY ENGINE',SEP]+group_rows(rows,engine_label,matches)
     if detail:
         lines+=['','🎯 BY EXIT REASON',SEP]+group_rows(rows,lambda r:exit_label(r,report),matches)
     lines+=['','📝 LAST '+('20' if detail else '5')+' CLOSES',SEP]
     for row in list(reversed(rows))[:20 if detail else 5]:
         h=matches.get(own_key(row)) or {}
-        lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {row.get('engine','UNKNOWN')} | {exit_label(row,report)} | Net {usd(h.get('net'),signed=True)}")
+        lines.append(f"{utc(h.get('closed_at',row.get('closed_at')),'%m-%d %H:%MZ')} {row.get('market','?')} {str(row.get('side','?')).upper()} | {engine_label(row)} | {exit_label(row,report)} | Net {usd(h.get('net'),signed=True)}")
         if tp1_hit(row):lines[-1]+=' · ✅ TP1 HIT'
         if detail:
             lines.extend(entry_details(row))

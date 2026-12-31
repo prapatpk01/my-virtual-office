@@ -435,7 +435,9 @@ class Runner:
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=int(time.time()),fixed_targets=True,exit_orders=[])
         from council_policy import VERSION as council_version
-        p.update(initial_sl=str(sl),initial_tp1=tp1,initial_tp2=tp2,entry_policy=council_version)
+        from engine_v52 import VERSIONS as engine_versions
+        p.update(initial_sl=str(sl),initial_tp1=tp1,initial_tp2=tp2,entry_policy=council_version,
+                 engine_version=engine_versions[d.selected])
         if entry_context:p['entry_context']=entry_context
         try:
             self._chart_frames=getattr(self,'_chart_frames',{})
@@ -739,7 +741,7 @@ async def run(core):
                     tg.mode='LIVE STARTUP BLOCKED'
                     tg.error(runtime_config)
         LOG.info('[EMA PLAN] use original levels immediately | review at 5m, retry pending at 10m | preserve SL')
-        LOG.info('[EMA ENTRY POLICY] V5.2 · Chief EMA V3.1B valid candidate >=3/5 · TH/REGIME/FIB/SMC >=4/5 · Chief priority · Veto and execution gates unchanged')
+        LOG.info('[EMA ENTRY POLICY] V5.2 · Chief EMA Momentum V3.2 >=3/5 · Trend Hunter V2.3 / Regime V2.0 / Fibonacci V5.3 / SMC Reversal V1.3 >=4/5 · Chief priority · Veto and execution gates unchanged')
         LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / opposite vote >=3 of 5 only (M15 or confirmed M5 shock + fresh quote)')
         last_audit = 0.0
         readiness = {}

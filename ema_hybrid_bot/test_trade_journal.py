@@ -33,7 +33,7 @@ class Journal(unittest.TestCase):
         self.assertEqual(encoded['diagnostics']['EMA_V31B']['score'],80)
         self.assertIsNone(encoded['diagnostics']['EMA_V31B']['adx'])
         self.assertEqual(encoded['execution']['net_rr'],1.1)
-        self.assertEqual((encoded['entry_policy'],encoded['required_votes'],encoded['actual_support']),('V5.2_CHIEF',4,4))
+        self.assertEqual((encoded['entry_policy'],encoded['required_votes'],encoded['actual_support']),('V5.2_ENGINES',4,4))
         votes['FIB']=0
         self.assertEqual(ctx['votes']['FIB'],-1)
 

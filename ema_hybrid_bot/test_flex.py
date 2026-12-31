@@ -15,7 +15,8 @@ class FlexTest(unittest.TestCase):
         hv=NS(bias=1,candidate=0,ready=True)
         pair=NS(native_signal=NS(stop_loss=99),native_status=dict(event='x',score=76),hunter_signal=None,hunter_status={},votes=[nv,hv])
         def run():return f.evaluate(pair,'BTCUSDT',frames,ts,99.99,100)[0].action
-        with patch.object(f.regime,'evaluate',return_value=({'bias':1,'reason':'WAIT'},None)),patch.object(f.fib,'evaluate',return_value=({'reason':'WAIT'},None)) as fib:
+        evidence={k:f.engine_v52.Evidence(1 if k in ('EMA_V31B','TH_V22','REGIME') else 0,True,'TEST',{}) for k in f.NAMES}
+        with patch.object(f.engine_v52,'evaluate',return_value=(evidence,False)),patch.object(f.regime,'evaluate',return_value=({'bias':1,'reason':'WAIT'},None)),patch.object(f.fib,'evaluate',return_value=({'reason':'WAIT'},None)) as fib:
             # Chief keeps its existing score floor 75; 3/5 suffices.
             self.assertEqual(run(),'ENTER')
             fib.return_value=({'regime':'LONG','reason':'WAIT'},None)
