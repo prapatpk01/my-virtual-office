@@ -87,9 +87,13 @@ class CouncilLiveBot(CouncilPaperBot):
     def reconcile_exchange_closed(self,price,reason="EXCHANGE_CLOSED",confirmed=None):
         if not confirmed:
             raise RuntimeError("Live close history required")
+        p=self.position
         origin=self.position.council_origin
         single_tp=self.position.single_tp
         event=super().reconcile_exchange_closed(price,reason,confirmed)
+        distance=abs(p.entry-p.initial_sl)
+        if distance>0:
+            event.update(mfe_r=p.mfe_price/distance,mae_r=p.mae_price/distance,initial_sl=p.initial_sl)
         event["council_origin"]=origin
         event["single_tp"]=single_tp
         return event

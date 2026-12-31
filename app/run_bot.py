@@ -46,7 +46,7 @@ from trading.adaptive_council_shadow import Shadow as CouncilShadow
 from trading.adaptive_council_bot import CouncilPaperBot
 from trading.adaptive_council_live import CouncilLiveBot
 from trading.live_account_epoch import prepare_live_epoch
-from trading import adaptive_risk_guard, adaptive_v10_shadow
+from trading import adaptive_risk_guard, adaptive_v10_shadow, trade_journal
 from trading.live_execution_rules import OrderNotSent
 from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
     LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
@@ -1745,6 +1745,14 @@ async def main() -> None:
                 if str((message.get("chat") or {}).get("id", "")) != str(chat_id):
                     continue
                 command = str(message.get("text", "")).strip().lower().split()[0].split("@",1)[0] if str(message.get("text", "")).strip() else ""
+                if command in {"/engines","/trades","/trade"}:
+                    try:
+                        answer=trade_journal.detail(report_trades,command,message["text"].split()[1:]) if not paper else "LIVE journal only"
+                    except Exception:
+                        logger.exception("[JOURNAL] report failed")
+                        answer="อ่านประวัติไม่ได้ในขณะนี้"
+                    queue.put_nowait({"kind":"text","text":answer})
+                    continue
                 if command in {"/stats93","/stats93s","/statssk","/stats93hsk","/councilstats"}:
                     queue.put_nowait({"kind":"text","text":council_stats_report(report_trades)})
                     continue
@@ -1761,7 +1769,10 @@ async def main() -> None:
                         "/liveorders — Order history จริง 7 วัน",
                         "/stats — ภาพรวมบอท: โหมด, สถานะ Position, PnL, Win rate, TP/SL และรายการปิดล่าสุด",
                         "/logic — กลยุทธ์ 3 Engines, Council, AEGIS, Entry/SL/TP และ Risk (read-only)",
-                        "/councilstats /statssk — สถิติแยก Council origin PAPER",
+                        "/councilstats /statssk — Council stats",
+                        "/engines — ผลแยก Engine · LIVE",
+                        "/trades — 10 ไม้ล่าสุด · LIVE",
+                        "/trade 1 — ข้อมูลเข้าและเหตุผลออก · LIVE",
                         "/perf — ผลงานรวมแบบ Round trip: Avg Win/Loss, Profit Factor, Expectancy (R), MAE/MFE และ Entry Health",
                         "Gross R:R — ตรวจโครงสร้าง SL/TP ก่อนหัก Fee; Net R:R — ผลจริงหลังหัก Entry/Exit Fee จาก Exchange เมื่อข้อมูล Fill ครบ",
                         "/symbolstats — แยกผลการเทรดตาม Symbol เช่น BTC, XAU, SOL และ CL",
@@ -1929,7 +1940,13 @@ async def main() -> None:
                 logger.info("[V10 VERIFIED AUDIT] %s",json.dumps(item))
         except Exception:
             logger.warning("[V10] history unavailable")
-    if not paper:report_v10()
+    if not paper:
+        report_v10()
+        try:
+            logger.info("[TRADE JOURNAL] ready | %d positions | /engines /trades /trade",len(trade_journal.groups(trades)))
+            trade_journal.summary(trades)
+            trade_journal.detail(trades,"/trade",[])
+        except Exception:logger.exception("[TRADE JOURNAL] render failed")
 
     async def sync_closed_history():
         nonlocal last_history_sync
@@ -2548,7 +2565,7 @@ async def main() -> None:
                                     if emergency.elevated:
                                         adverse=bool(adverse and aegis_v21.confirmed_adverse(preview,bot.position,live_price)) if preview and checks else False
                                         aegis_counts["emergency_review"]+=1
-                                    review,ev=bot.apply_council_review(health_ops,int(base_close),live_price,adverse)
+                                    review,ev=bot.apply_council_review(health_ops,int(base_close),live_price,adverse,audit_inputs=None if paper else (shock,emergency,inds,all5))
                                     if emergency.elevated and review and review.action in ("REDUCE","EXIT") and ev:
                                         aegis_counts["emergency_"+review.action.lower()]+=1
                                 else:
@@ -2580,6 +2597,8 @@ async def main() -> None:
                             plan=plans.get(vote.origin) if vote.origin else None
                             if not paper:
                                 vote=v10_gate.check(symbol,int(base_close),ops,emergency,all5,plan,vote)
+                                if plan and vote.action=="PASS":
+                                    plan=dict(plan,decision_context=trade_journal.snapshot(base_close,ops,vote,shock,emergency,inds,all5,live_guard_risk))
                             event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh,live_risk_cap=None if paper else live_guard_risk) if plan else None
                             if event:
                                 council_seen[symbol]=base_close

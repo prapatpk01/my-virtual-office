@@ -143,6 +143,7 @@ class CouncilPaperBot(HybridSKBot):
         self.position=Position(direction=side,entry=e,sl=sl,initial_sl=sl,tp=t2,tp1=t1,tp2=t2,size=qty,initial_size=qty,strategy=payload["strategy"],trigger=payload["trigger"],opened_at=now,style=style,tss_bias=side,amd_cycle_id=cycle,quality_score=q,entry_fee_usdt=ef,entry_fee_remaining_usdt=ef,fees_paid_usdt=ef,fee_data_complete=fee_known,actual_entry_price=actual,initial_risk_usdt=netrisk,accounting_version=accounting,sl_algo_id=sl_id,paper_fee_rate=fee,paper_slippage=slip,paper_funding_rate=self.simple_funding_rate,funding_cursor=now,entry_build=BUILD,v92_profile=profile,council_origin=origin,single_tp=bool(plan.get("single_tp")),signal_entry=float(payload.get("signal_entry",0)),exchange_order_id=str(payload.get("exchange_order_id","")),entry_fill_verified=bool(payload.get("entry_fill_verified")))
         self.simple_pending=None;self.simple_last=int(bar)-300;self.simple_event_ts=None
         self.council_entry_bar=int(bar);self.counts["entries"]+=1;self.save_state()
+        if plan.get("decision_context"):payload["decision_context"]=plan["decision_context"]
         return dict(payload,event="OPEN",position_id=self._position_id(),opened_at=now,actual_entry_price=actual,entry_fee_usdt=ef,fee_data_complete=fee_known,accounting_version=accounting)
     def accrue_funding(self,mark,now):
         p=self.position
@@ -210,18 +211,23 @@ class CouncilPaperBot(HybridSKBot):
         try:return TradingBot.on_bar(self,indicators,price=price)
         finally:self._observed_price=None
     @journaled
-    def apply_council_review(self,opinions,bar,price,adverse_critical=False):
+    def apply_council_review(self,opinions,bar,price,adverse_critical=False,audit_inputs=None):
         p=self.position
         if not p or not p.council_origin or not math.isfinite(price) or price<=0:return None,None
         state=council.ReviewState(self._position_id(p),p.council_last_review,p.council_opp_streak,p.council_reduced)
         dec=council.review(opinions,p.direction,state,bar,aegis_adverse_critical=adverse_critical)
         p.council_last_review=state.last_bar;p.council_opp_streak=state.opposing_streak
+        def attach(ev):
+            if audit_inputs:
+                from .trade_journal import snapshot
+                ev["decision_context"]=snapshot(bar,opinions,dec,*audit_inputs,adverse=bool(adverse_critical))
+            return dec,ev
         if dec.action=="EXIT":
-            ev=self._close(price,"COUNCIL_EXIT");ev["council_reason"]=dec.reason;return dec,ev
+            ev=self._close(price,"COUNCIL_EXIT");ev["council_reason"]=dec.reason;return attach(ev)
         if dec.action=="REDUCE" and not p.council_reduced:
             ev=self._partial(price,p.size*.5,"COUNCIL_REDUCE",0.)
             p.size-=float(ev["size"]);p.council_reduced=True
             council.mark_filled(state,"REDUCE");p.council_opp_streak=state.opposing_streak
             ev.update(council_origin=p.council_origin,council_reason=dec.reason)
-            self.save_state();return dec,ev
+            self.save_state();return attach(ev)
         self.save_state();return dec,None
