@@ -46,7 +46,7 @@ from trading.adaptive_council_shadow import Shadow as CouncilShadow
 from trading.adaptive_council_bot import CouncilPaperBot
 from trading.adaptive_council_live import CouncilLiveBot
 from trading.live_account_epoch import prepare_live_epoch
-from trading import adaptive_v11, adaptive_risk_guard, adaptive_v10_shadow, trade_journal
+from trading import engine_guard, regime_live, adaptive_v11, adaptive_risk_guard, adaptive_v10_shadow, trade_journal
 from trading.live_execution_rules import OrderNotSent
 from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
     LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
@@ -188,7 +188,7 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
                f"Entry {entry:.6g} | SL {payload['sl']:.6g}",
                f"TP {payload['tp']:.6g} (100%)" if style==SIMPLE_STYLE or payload.get("single_tp") else f"TP1 {payload['tp1']:.6g} (50%) | TP2 {payload['tp2']:.6g}",
                f"Estimated SL risk USDT {payload['risk_usdt']:.2f}"]
-        if payload.get("single_tp"):lines.append(f"TP planned 1.12R gross | Net RR {payload.get('net_rr',0):.2f} (pre-fill estimate)")
+        if payload.get("single_tp"):lines.append(f"TP planned {payload.get('tp1_r',0):.2f}R gross | Net RR {payload.get('net_rr',0):.2f} (pre-fill estimate)")
         if paper:lines.append("PAPER simulation; no exchange order.")
         else:
             lines.extend([f"Filled size {payload['size']:.8g} | Position value ${entry*payload['size']:.2f}",
@@ -426,19 +426,6 @@ def _trade_analytics(trades):
     return rows
 
 
-def live_loss_guard(symbol, trades, now, equity, peak, account_reason=None):
-    """Use persisted full-close timestamps, including across UTC midnight and restarts."""
-    if account_reason is not None:
-        if account_reason != "PASS":return account_reason
-    elif not (equity > 0 and equity > .85 * peak):
-        return "ACCOUNT_DRAWDOWN_GUARD"
-    rows = _trade_analytics([t for t in trades if t.get("symbol")==symbol and t.get("mode")=="LIVE"])
-    until = max((float(r["close"]["timestamp"]) + 7200 for r in rows if r["pnl"] < 0), default=0)
-    if until > now:
-        return f"SYMBOL_LOSS_COOLDOWN_{int(until-now+0.999)}s"
-    return "PASS"
-
-
 def _performance_metrics(rows):
     pnls = [float(row.get("gross_pnl", row.get("pnl", 0)) or 0) for row in rows]
     wins = [v for v in pnls if v > 0]; losses = [v for v in pnls if v < 0]
@@ -502,7 +489,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"Profile: {profile.name} · {'cost-aware PAPER' if paper else 'exchange verified LIVE'}",
         f"M5: sweep/MSS + zone rejection; fresh={profile.fresh_trigger} | AMD veto={profile.amd_guard}",
         f"Net RR ≥{profile.min_net_rr if paper else .70:g} | No-Chase {profile.chase_atr or 'not gated'} ATR",
-        (f"Risk: TP1 {profile.tp1_r:g}R 50% → cost-aware lock · TP2 {profile.tp2_r:g}R" if paper else "New LIVE positions: TP 1.12R gross · close 100%"),
+        (f"Risk: TP1 {profile.tp1_r:g}R 50% → cost-aware lock · TP2 {profile.tp2_r:g}R" if paper else "New LIVE positions: TP 1.15–1.35R gross · close 100%"),
         ("Early runner exit: M15 CHOCH or opposite M5 distribution after TP1" if paper else "Legacy positions retain their targets; Council/AEGIS defense remains."),
         f"Stats since: {started}", "",
         f"OPEN POSITIONS ({sum(int(bot.position_open) for bot in bots.values())})",
@@ -510,9 +497,9 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
     ]
 
     if not paper:
-        lines=["📊 Adaptive V11 · Council LIVE · AEGIS",
-               "Closed M5 · 3/5 independent families · SOL V8.4 needs strong confirmation",
-               "TP 1.12R gross · 100% | Net RR ≥0.70 | Risk cap $1–2",
+        lines=["📊 Adaptive V11.1 · Bitget · Council LIVE · AEGIS",
+               "Closed M5 · 3/5 independent · E3 reversal · 2 losses/engine → 4h vote only",
+               "TP 1.15–1.35R gross · 100% | Net RR ≥0.70 | Risk cap $1–2",
                f"Stats since: {started}", "", *lines[-2:]]
     count = 0
     floating = 0.0
@@ -582,12 +569,13 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         lines+=["VERIFIED RESULTS · BY ENTRY VERSION"]
         def policy(row):
             opened=opens.get(row["position_id"],{})
-            if (opened.get("decision_context") or {}).get("policy")=="V11":return "V11"
+            version=(opened.get("decision_context") or {}).get("policy")
+            if version in ("V11","V11.1"):return version
             if (opened.get("decision_context") or {}).get("policy")=="V10.1":return "V10.1"
             ts=float(row["close"].get("opened_at") or opened.get("timestamp") or 0)
             # First V10 LIVE activation, 2026-12-31 01:47:03 UTC.
             return "V10" if ts>=1798681623 else "Pre-V10" if ts else "Unknown"
-        for label in ("Pre-V10","V10","V10.1","V11","Unknown"):
+        for label in ("Pre-V10","V10","V10.1","V11","V11.1","Unknown"):
             cohort=[r for r in eligible if policy(r)==label]
             if label=="Unknown" and not cohort:continue
             lines.append(f"{label} · {len(cohort)} closed · net ${sum(r['pnl'] for r in cohort):+.2f}")
@@ -1239,26 +1227,26 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "1️⃣ COUNCIL · candidate / vote / veto",
         "V9.3H-SK → V9.3S → V8.4 → E4 → E5 (LIVE priority)" if not paper else "V9.3H-SK → V9.3S → V8.4 (origin priority among candidates).",
         "LIVE M5: 3/5 votes with a fresh candidate. Strong opposing signals veto." if not paper else "Closed M5 review; entries require a fresh setup from at least one version and a matching 2/3 direction vote. Opposing candidates or clear strong conflict veto.",
-        ("Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation." if paper else "V11 LIVE: E4 Donchian squeeze + E5 rolling M5 volume profile/PA. SOL V8.4 needs strong independent confirmation, 3 independent families, 2 strong, reject extended M5 or prior level before TP, elevated requires next M5 retest and fresh setup."),
-        ("Candidate owns original SL/TP, not a blended stop." if paper else "Candidate owns original SL; every new LIVE position targets 1.12R gross, closes 100%, min net RR 0.70."),
+        ("Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation." if paper else "V11.1 Bitget: E1 trend, E2 continuation, E3 sweep/MSS/OB, E4 Donchian squeeze + E5 rolling M5 volume profile/PA. SOL V8.4 needs strong independent confirmation, 3 independent families, 2 strong, reject extended M5 or prior level before TP, elevated requires next M5 retest and fresh setup."),
+        ("Candidate owns original SL/TP, not a blended stop." if paper else "Candidate owns original SL; every new LIVE position targets 1.15–1.35R gross, closes 100%, min net RR 0.70."),
         "" if council_active else "Council is advisory only in current mode; flat entries follow V9.3H-SK routing.",
         "2️⃣ ENGINE ROUTES · H-SK / 9.3S / 8.4",
         *[f"{simple_asset(symbol)}: {routes.get(simple_asset(symbol), 'Unsupported / no configured hybrid route')}" for symbol in symbols],
         "",
         "Simple (BTC): H4 EMA20/50 + close alignment; M15 EMA9/21 pullback and previous-bar BOS, RVOL ≥1.10, displacement/no-chase; M5 shock check.",
-        f"SL max({BTC_PROFILE['sl_atr_1h']:g} H1 ATR, 0.25% price), skip >3%; NetRR ≥{1.10 if paper else .70:.2f}; TP {BTC_PROFILE['tp_r'] if paper else 1.12:g}R single. Context/time exits: 48h or 12h without 0.5R follow-through.",
+        f"SL max({BTC_PROFILE['sl_atr_1h']:g} H1 ATR, 0.25% price), skip >3%; NetRR ≥{1.10 if paper else .70:.2f}; TP {BTC_PROFILE['tp_r'] if paper else '1.15–1.35'}R single. Context/time exits: 48h or 12h without 0.5R follow-through.",
         "",
         "H1 Special K (SOL/XAU): H4 EMA20/50 + price alignment; SK/signal direction and fresh EMA8/13 momentum or pullback/reclaim. H1 ADX>18, CHOP<55 base quality.",
         f"SOL ADX≥{sol['adx']:g} CHOP≤{sol['chop']:g}, Cost≤{sol['cost_r']:.2f}R; XAU RVOL≥{xau['rvol']:.2f}, Cost≤{xau['cost_r']:.2f}R.",
-        (f"SL 1.5 H1 ATR; TP1 {sk_tp1:g}R 50% then BE; TP2 {sk_tp2:g}R." if paper else "SL 1.5 H1 ATR; TP 1.12R gross (100%)."),
+        (f"SL 1.5 H1 ATR; TP1 {sk_tp1:g}R 50% then BE; TP2 {sk_tp2:g}R." if paper else "SL 1.5 H1 ATR; TP 1.15–1.35R gross (100%)."),
         "",
         "Strict SMC92 (9.3S SOL/XAU/CL; H-SK CL): H1 WMA10/20 + RSI/SMA, M15 structure, M5 AMD and sweep/MSS + IFVG zone and micro BOS/retest.",
         f"Profile {profile.name}: Q≥{profile.quality_min:g} (SOL≥{strict_rules['SOL']['quality']:g}, also streak filter), zone≤12 bars, chase≤{profile.chase_atr:g} M5 ATR, NetRR≥{profile.min_net_rr if paper else .70:.2f}. CL Cost≤{cl_cost:.2f}R (H-SK) / {strict_rules['CL']['cost_r']:.2f}R (9.3S).",
-        (f"SL structure 0.25–3% of price; TP1 {profile.tp1_r:g}R 50% → cost-aware BE lock; TP2 {profile.tp2_r:g}R. Closed-bar structure invalidation can exit." if paper else "SL structure 0.25–3% of price; TP 1.12R gross (100%). Closed-bar invalidation may exit early."),
+        (f"SL structure 0.25–3% of price; TP1 {profile.tp1_r:g}R 50% → cost-aware BE lock; TP2 {profile.tp2_r:g}R. Closed-bar structure invalidation can exit." if paper else "SL structure 0.25–3% of price; TP 1.15–1.35R gross (100%). Closed-bar invalidation may exit early."),
         "",
-        "V8.4 SMC84: H1 WMA10/20 + RSI/SMA; M15 structure + EMA20/ADX; M5 liquidity sweep/MSS, IFVG, BOS and retest/rejection. RSI, MACD, ADX, Bollinger score; KDJ veto.",
-        (f"SL structure 0.25–3% of price, Cost≤0.15R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R." if paper else "SL structure 0.25–3% of price, Cost≤0.20R; TP 1.12R gross (100%)."),
-        f"SMC quality base {BASE_QUALITY:g}; 2 losses in last 3 → {LOSS_QUALITY:g}; 3 losses → pause {LOSS_PAUSE_MIN}m. Current Q by symbol: " + (", ".join(f"{simple_asset(symbol)} {q[symbol]:g}" for symbol in symbols if symbol in q) or "N/A"),
+        ("V8.4 SMC84: H1 WMA10/20 + RSI/SMA; M15 structure + EMA20/ADX; M5 liquidity sweep/MSS, IFVG, BOS and retest/rejection. RSI, MACD, ADX, Bollinger score; KDJ veto." if paper else "E3 V8.4 · sweep → displacement/MSS → fresh order block retest · premium/discount"),
+        (f"SL structure 0.25–3% of price, Cost≤0.15R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R." if paper else "SL structure 0.25–3% of price, Cost≤0.20R; TP 1.15–1.35R gross (100%)."),
+        (f"SMC quality base {BASE_QUALITY:g}; 2 losses in last 3 → {LOSS_QUALITY:g}; " + (f"3 losses → pause {LOSS_PAUSE_MIN}m. " if paper else "2 consecutive verified engine losses → vote only 4h. ") + "Current Q by symbol: ") + (", ".join(f"{simple_asset(symbol)} {q[symbol]:g}" for symbol in symbols if symbol in q) or "N/A"),
         "",
         "3️⃣ AEGIS V2.2 · separate guard, NOT a voter",
         "Hard veto: stale M5, scheduled event -10/+30m, critical cooldown, shock≥80, opposite shock≥60, news + shock≥40.",
@@ -1266,10 +1254,10 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "LIVE: SL/TP first, 3 independent opposing votes on 2 consecutive bars exit, 4/5 with adverse structure break, unanimous or confirmed critical majority exits immediately." if not paper else "Position health: hard SL/TP first; two consecutive independent 2/3 opposing reviews → reduce 50% once. Unanimous / confirmed adverse critical with independent majority / repeated opposition after reduction → EXIT.",
         "AEGIS alone does not close Council positions; legacy positions retain their own exits. /aegis shows live guard/feed status.",
         "",
-        "4️⃣ PORTFOLIO · PAPER only",
+        "4️⃣ PORTFOLIO",
         f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
         (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · {os.getenv('COUNCIL_LIVE_SIZING','fixed').upper()} sizing · margin cap ${margin:.2f} · notional cap ${margin*leverage:.2f} · estimated SL risk cap ${adaptive_risk_guard.effective_live_cap(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}; strategy SL/TP unchanged."),
-        ("LIVE: net losing close pauses its symbol 2h, other closes 30m. Account tiers: <5% $2/2 slots, 5–10% $1.5/1, 10–15% $1/1, ≥15% PROTECT 6h minimum; recheck and renew if still breached; 6h defensive recovery. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
+        ("LIVE: 2 consecutive verified net losses across symbols pause only that engine as origin for 4h. Voting stays active. Post-close 30m. Account tiers: <5% $2/2 slots, 5–10% $1.5/1, 10–15% $1/1, 15% pause 6h then Defensive $1/1 slot, ≥20% PROTECT. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
         "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m."),
         "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
         "",
@@ -1540,7 +1528,8 @@ async def main() -> None:
 
     # Public market-data connector. It remains read-only; authenticated orders use
     # the exchange-specific adapter only when PAPER_TRADING=false.
-    exchange_id = os.getenv("EXCHANGE", "bitget").strip().lower()
+    exchange_id = "bitget"
+    logger.info("[V11.1 LIVE DATA] Bitget USDT futures only | M5 M15 H1 H4 | engine guard 2L/4h vote-only")
     connector = BinanceConnector(
         api_key="", api_secret="", paper=True,
         exchange_id=exchange_id, passphrase="", leverage=leverage,
@@ -1585,6 +1574,10 @@ async def main() -> None:
                 else order_type
             )
             if adapter_type.startswith("OPEN_"):
+                owner=payload.get("council_origin")
+                guards=engine_guard.status(trades,time.time())
+                if owner not in guards or guards[owner][1]:
+                    raise OrderNotSent("Engine not eligible to originate LIVE orders")
                 if not adaptive_risk_guard.order_risk_allowed(
                     payload.get("risk_usdt"), live_guard_risk,
                     os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")):
@@ -1639,7 +1632,7 @@ async def main() -> None:
             free,equity=live.fetch_account_snapshot()
             report=report.replace("Exchange equity: N/A (not queried by /stats)",f"Exchange equity: ${equity:.2f}").replace("Exchange available balance: N/A",f"Exchange available balance: ${free:.2f}")
         except Exception:pass
-        return mode_text+"\n"+report
+        return mode_text+"\n"+report+"\n"+engine_guard.describe(engine_guard.status(trades,time.time()))
 
     def record_event(event: dict | None) -> None:
         if not event:return
@@ -1788,6 +1781,8 @@ async def main() -> None:
                 if command in {"/engines","/trades","/trade"}:
                     try:
                         answer=trade_journal.detail(report_trades,command,message["text"].split()[1:]) if not paper else "LIVE journal only"
+                        if not paper and command=="/engines":
+                            answer+="\nEngine Guard · "+engine_guard.describe(engine_guard.status(trades,time.time()))
                     except Exception:
                         logger.exception("[JOURNAL] report failed")
                         answer="อ่านประวัติไม่ได้ในขณะนี้"
@@ -2146,7 +2141,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created and paper:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP {'1.8R' if paper else '1.12R 100%'}\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · {'TP1 1.5R (50%) / TP2 2.5R' if paper else 'TP 1.12R 100%'} (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · {'TP1 1.35R / TP2 2.10R' if paper else 'TP 1.12R 100% | Min Net RR 0.70 all engines'} · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(adaptive_risk_guard.effective_live_cap(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5'))))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP {'1.8R' if paper else '1.15–1.35R 100%'}\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · {'TP1 1.5R (50%) / TP2 2.5R' if paper else 'TP 1.15–1.35R 100%'} (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · {'TP1 1.35R / TP2 2.10R' if paper else 'TP 1.15–1.35R 100% | Min Net RR 0.70 all engines'} · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(adaptive_risk_guard.effective_live_cap(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5'))))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -2193,7 +2188,7 @@ async def main() -> None:
     from trading.adaptive_v10_live import Gate
     v10_gate=Gate()
     if not paper:logger.info("[LIVE RISK TIERS] NORMAL=$2.00 CAUTION=$1.50 DEFENSIVE=$1.00 ONE_ENTRY=$1.00 PROTECT=BLOCK | existing positions unchanged")
-    if not paper:logger.info("[V11 LIVE] 3/5 independent, 2 strong | E4 Breakout + E5 Auction | SOL V8.4 strong confirmation")
+    if not paper:logger.info("[V11.1 LIVE] 3/5 independent, 2 strong | E4 Breakout + E5 Auction | SOL V8.4 strong confirmation")
     if not paper:logger.info("[V10 LIVE] independent families >=2 | extension and prior level veto | elevated M5 retest")
     live_guard_risk = 0.
     live_entry_manual = False
@@ -2209,7 +2204,8 @@ async def main() -> None:
             save_json(paper_account_path,updated)
             paper_account.update(updated)
         live_guard_risk=decision.risk
-        if old!=decision.state:
+        if old!=decision.state or not getattr(evaluate_account_guard,"reported",False):
+            evaluate_account_guard.reported=True
             message=(f"ADAPTIVE RISK GUARD V2 | {decision.mode} | equity=${equity:.2f} peak=${peak:.2f} "
                      f"DD={decision.drawdown:.2%} | risk=${decision.risk:.2f} | max positions={decision.max_positions} "
                      f"| {decision.reason}")
@@ -2269,7 +2265,7 @@ async def main() -> None:
         if paper:
             loss_reason="PASS" if daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak else "LOSS_GUARD"
         else:
-            loss_reason=live_loss_guard(symbol,trades,time.time(),equity,equity,decision.reason)
+            loss_reason=decision.reason
         base=simple_asset(symbol)
         correlated=base in {"BTC","SOL"} and side and any(bb.position and simple_asset(ss) in {"BTC","SOL"} and ss!=symbol and bb.position.direction==side for ss,bb in bots.items())
         fx_ok=base not in {"XAU","XAG","CL","WTI","BRENT"} or fx_open(now_utc)
@@ -2413,8 +2409,8 @@ async def main() -> None:
         except asyncio.CancelledError:raise
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
-    if not paper:logger.info("[LOSS GUARD LIVE] per-symbol net losing close 7200s | V2 account tiers 5/10/15% | PROTECT 21600s minimum; renewal if still breached; defensive recovery 21600s")
-    if not paper:logger.info("[COST LIVE] new entries single TP=1.12R gross close=100% | V8.4=0.20R SK/CL=0.25R all NetRR>=0.70")
+    if not paper:logger.info("[LOSS GUARD LIVE] 2 verified losses per engine / 4h origin pause | DD15 pause 6h then Defensive; DD20 protect")
+    if not paper:logger.info("[COST LIVE] new entries single TP=1.15–1.35R gross close=100% | V8.4=0.20R SK/CL=0.25R all NetRR>=0.70")
     logger.info("[COUNCIL MODE] %s | %d entry sources | AEGIS separate (not a vote) | legacy positions unchanged", "ACTIVE "+mode_text if council_active else "SHADOW ONLY",3 if paper else 5)
     logger.info("[COUNCIL SHADOW] %s | legacy positions only when active | closed M5", "ENABLED" if council_enabled else "DISABLED")
     sk_task=asyncio.create_task(sk_history_worker())
@@ -2459,7 +2455,7 @@ async def main() -> None:
                     flush_council_events()
                     # M5 is the only execution/entry timeframe. No 1M candles are fetched.
                     try:
-                        raw_5m = await connector.fetch_ohlcv(symbol, "5m", 421)
+                        raw_5m = await connector.fetch_ohlcv(symbol, "5m", 421 if paper else 578)
                     except (ccxt.NetworkError, ccxt.BadRequest, asyncio.TimeoutError):
                         raw_5m = await connector.fetch_ohlcv(symbol, "5m", 180)
                     if len(raw_5m) < 80:
@@ -2472,7 +2468,7 @@ async def main() -> None:
                         continue
                     latest_candles[symbol] = closed_5m
                     bar_ts = timestamp(closed_5m[-1])
-                    live_price = field(raw_5m[-1], "close", 4) or field(closed_5m[-1], "close", 4)
+                    live_price = field(raw_5m[-1], "close", 4) or 0.
                     prices[symbol] = live_price
                     bot = bots[symbol]
                     quote_current=0<=time.time()-aegis.epoch(timestamp(raw_5m[-1]))<300 and math.isfinite(live_price) and live_price>0
@@ -2579,12 +2575,20 @@ async def main() -> None:
                             plans=council_shadow.plans.get(symbol,{})
                             use_v11=not paper and (not bot.position_open or any(
                                 x.get("event")=="OPEN" and x.get("position_id")==bot._position_id()
-                                and (x.get("decision_context") or {}).get("policy")=="V11" for x in reversed(trades)))
+                                and (x.get("decision_context") or {}).get("policy") in ("V11","V11.1") for x in reversed(trades)))
                             if use_v11:
                                 ops=adaptive_v11.extend(symbol,ops,plans,inds,all5,int(base_close),live_price,
                                     float(os.getenv("PAPER_FEE_RATE","0.0006")),float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001")))
                                 if len(ops)!=5:raise ValueError("V11 requires five opinions")
-                            if not bot.position_open:ops=bot.eligible_opinions(ops,plans,inds)
+                            regime="LEGACY"
+                            if use_v11 and not bot.position_open:
+                                ops,regime=regime_live.prepare(symbol,ops,plans,inds,all5,int(base_close),live_price,
+                                    float(os.getenv("PAPER_FEE_RATE","0.0006")),float(os.getenv("PAPER_SLIPPAGE_RATE","0.0001")))
+                            if not bot.position_open:
+                                ops=bot.eligible_opinions(ops,plans,inds)
+                                if use_v11:
+                                    guard_state=engine_guard.status(trades,time.time())
+                                    ops=regime_live.prioritize(engine_guard.apply(ops,plans,guard_state),regime)
                             emergency=aegis_v22.detect(all5,time.time(),preview=aegis_shadow.get(symbol))
                             emergency_states[symbol]=emergency
                             checks=aegis_v22.evidence(all5,int(base_close)) if emergency.elevated else {}
@@ -2593,6 +2597,8 @@ async def main() -> None:
                                     for family in ("BREAKOUT","AUCTION","TREND"):
                                         extra[family]=bool(extra.get("SMC84") and extra.get("SIMPLE"))
                             opinions=" | ".join(f"{o.version}={o.side if o.fresh else 'STALE'}{'*' if o.candidate else '~' if not o.strong and o.side in ('LONG','SHORT') else ''}" for o in ops)
+                            if use_v11 and not bot.position_open:
+                                opinions+=" | "+regime+" | "+engine_guard.describe(guard_state)
                             if emergency.elevated:
                                 opinions+=" | Extra="+",".join(f"{o.version}:{'PASS' if o.fresh and checks.get(o.side,{}).get(o.family,False) else 'WAIT'}" for o in ops)
                             if bot.position_open:
@@ -2652,7 +2658,7 @@ async def main() -> None:
                             if not paper:
                                 vote=v10_gate.check(symbol,int(base_close),ops,emergency,all5,plan,vote)
                                 if plan and vote.action=="PASS":
-                                    plan=dict(plan,decision_context=dict(trade_journal.snapshot(base_close,ops,vote,shock,emergency,inds,all5,live_guard_risk),policy="V11"))
+                                    plan=dict(plan,decision_context=dict(trade_journal.snapshot(base_close,ops,vote,shock,emergency,inds,all5,live_guard_risk),policy="V11.1",regime=regime,source="BITGET",reward_r=plan["regime_rr"]))
                             event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh,live_risk_cap=None if paper else live_guard_risk) if plan else None
                             if event:
                                 council_seen[symbol]=base_close

@@ -46,7 +46,10 @@ def evaluate(equity, peak, now, state):
         raise ValueError("Invalid persisted deadlines")
     peak = max(peak, equity)
     dd = max(0., (peak-equity)/peak)
-    breached = equity <= .85 * peak
+    # A previously persisted V2 deadline counts as the initial 15% pause.
+    # Rearm only after recovery above 85% of peak. Never rebase the peak.
+    served = bool(until or state.get("served_15", False))
+    breached = equity <= .80 * peak or (equity <= .85 * peak and not served)
     if now < until or breached:
         # Renew only on expiration, not on every scan. Never reset the peak.
         if now >= until:
@@ -68,7 +71,8 @@ def evaluate(equity, peak, now, state):
             recovery = 0.
         reason = "PASS"
     return Decision(mode, risk, count, dd, reason,
-                    {"protect_until": until, "recovery_until": recovery, "mode": mode})
+                    {"protect_until": until, "recovery_until": recovery, "mode": mode,
+                     "served_15": bool(until or (served and equity <= .85 * peak))})
 
 # Operator-approved single-entry exception, limited to this exact window.
 # It never resets the peak, cooldown deadlines, or trade history.
@@ -81,7 +85,7 @@ def one_entry_available(account, now):
 
 def one_entry_decision(decision, account, now, open_positions, normal_cap):
     """Only the account entry lock is overridden, not the underlying state."""
-    if (decision.mode != "PROTECT" or open_positions != 0
+    if (decision.drawdown >= .20 or decision.mode != "PROTECT" or open_positions != 0
             or not one_entry_available(account, now)
             or not math.isfinite(normal_cap) or normal_cap <= 0):
         return decision, False

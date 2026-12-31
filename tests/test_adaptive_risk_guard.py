@@ -21,6 +21,11 @@ class RiskGuard(unittest.TestCase):
             self.assertEqual(d.mode,"PROTECT")
             self.assertEqual(d.state["protect_until"],until)
         d=evaluate(85,100,until,d.state)
+        self.assertEqual((d.mode,d.risk,d.max_positions),("DEFENSIVE",1.,1))
+        d=evaluate(81,100,until+1,json.loads(json.dumps(d.state)))
+        self.assertEqual(d.mode,"DEFENSIVE")
+        d=evaluate(80,100,until+2,d.state)
+        until+=2
         self.assertEqual(d.mode,"PROTECT")
         self.assertEqual(d.state["protect_until"],until+COOLDOWN)
         d=evaluate(99,100,until+COOLDOWN,d.state)

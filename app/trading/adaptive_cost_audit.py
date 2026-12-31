@@ -25,9 +25,12 @@ def single_tp_plan(plan):
     risk=sg*(entry-sl)
     if not sg or not math.isfinite(risk) or risk<=0 or min(entry,sl)<=0:
         raise ValueError("Invalid single-TP geometry")
-    target=entry+sg*LIVE_SINGLE_TP_R*risk
+    reward=float(plan.get("regime_rr",LIVE_SINGLE_TP_R))
+    if "regime_rr" in plan and not 1.15<=reward<=1.35:
+        raise ValueError("Invalid regime reward")
+    target=entry+sg*reward*risk
     if not math.isfinite(target) or target<=0:raise ValueError("Invalid target")
-    return dict(plan,tp=target,tp1=target,tp2=target,tp1_r=LIVE_SINGLE_TP_R,tp2_r=LIVE_SINGLE_TP_R,single_tp=True)
+    return dict(plan,tp=target,tp1=target,tp2=target,tp1_r=reward,tp2_r=reward,single_tp=True)
 
 
 def compare(version, asset, plan, old_reason, fee=.0006, slip=.0001):

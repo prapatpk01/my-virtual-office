@@ -69,6 +69,10 @@ class CouncilLiveBot(CouncilPaperBot):
         known=result.get("_entry_fee_ccy")=="USDT" and math.isfinite(ef)
         return q,px,ef if known else 0.,known,stop,target,oid
 
+    def _record_outcome(self,total_pnl):
+        # Keep the quality history. Only verified per-engine results trigger loss pauses.
+        self.recent_outcomes=(self.recent_outcomes+["W" if total_pnl>0 else "L"])[-3:]
+
     def accrue_funding(self,mark,now):
         # Funding is taken from confirmed exchange round-trip history, never estimated.
         return None

@@ -62,6 +62,18 @@ def summary(events):
             f"Net {sum(pnls):+.4f} · Fees {sum(g['v']['fees_usdt'] for g in done):.4f}",
             f"Open {opened} · Pending {len(rows)-n-opened}",
             " · ".join(f"{k} ×{v}" for k,v in reasons.items())])
+    buckets={}
+    for g in gs:
+        d=g.get("OPEN",{}).get("decision_context") or {}
+        pnl=g["v"].get("net_pnl")
+        if pnl is None or not d.get("regime"):continue
+        side=g["info"].get("direction")
+        supporters="+".join(v["engine"] for v in d.get("votes",[]) if v["fresh"] and v["side"]==side)
+        key=(g["info"]["symbol"].split("/")[0],g["engine"],d["regime"],supporters)
+        buckets.setdefault(key,[]).append(pnl)
+    if buckets:lines.append("Bitget · 10 กลุ่มล่าสุดตามสินทรัพย์ / เจ้าของ / ภาวะตลาด / เสียงสนับสนุน")
+    for key,pnls in list(buckets.items())[:10]:
+        lines.append(" ".join(key)+f" · {sum(x>0 for x in pnls)}/{len(pnls)}W · {sum(pnls):+.3f}")
     return "\n".join(lines+["/trades · /trade 1"])
 
 def detail(events,cmd,args):
@@ -92,6 +104,7 @@ def detail(events,cmd,args):
             " | ".join(x["engine"]+"/"+x["family"]+" "+(x["side"] if x["fresh"] else "STALE")+("*" if x["candidate"] else "") for x in d["votes"]),
             f"M5 O/H/L/C/V {' / '.join(map(fmt,d['m5'][1:]))}",
             f"Range {d['range_ratio']:.2f}x · Vol {d['volume_ratio']:.2f}x · Break {d['structure_break']}"]
+        if d.get("regime"):result.append(f"Bitget · {d['regime']} · TP {d['reward_r']:.2f}R")
         return result
     lines.extend(evidence(o))
     for leg in g["legs"]:
