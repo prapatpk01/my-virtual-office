@@ -39,15 +39,30 @@ class Multi(unittest.TestCase):
         bg.evaluate(self.s,self.rows)
         self.assertEqual(self.s["trigger"],"E2_PULLBACK_LONG")
 
-    @patch("trading.basket_grid_multi.detect",return_value=[("HAMMER","LONG")])
-    def test_range(self,_):
-        self.rows[-1][1:5]=[98,100,92,99.5]
-        self.s["atr"]=1
+    def test_range(self):
+        self.s.update(hour="RANGE",quarter="RANGE")
+        self.rows[-2][1:5]=[100,100,94,95]
+        self.rows[-1][1:5]=[95,100,94,99]
         bg.evaluate(self.s,self.rows)
-        self.assertIn("E4_VWAP_REJECT_LONG",self.s["patterns"])
-        self.s["hour"]="LONG"
+        self.assertIn("E4_VWAP_RECLAIM_LONG",self.s["patterns"])
+        self.s["quarter"]="SHORT"
         bg.evaluate(self.s,self.rows)
-        self.assertNotIn("E4_VWAP_REJECT_LONG",self.s["patterns"])
+        self.assertNotIn("E4_VWAP_RECLAIM_LONG",self.s["patterns"])
+        self.s.update(hour="LONG",quarter="RANGE")
+        self.assertFalse(bg.vwap_reclaim(self.rows,self.s,1))
+
+    def test_reclaim_short_and_rejections(self):
+        self.s.update(hour="RANGE",quarter="RANGE")
+        self.rows[-2][1:5]=[100,106,100,105]
+        self.rows[-1][1:5]=[105,106,100,101]
+        self.assertTrue(bg.vwap_reclaim(self.rows,self.s,-1))
+        self.rows[-1][4]=106
+        self.assertFalse(bg.vwap_reclaim(self.rows,self.s,-1))
+        self.rows[-1][4]=101
+        self.rows[-1][0]=86400000
+        self.assertFalse(bg.vwap_reclaim(self.rows,self.s,-1))
+        self.rows[-1][0]=59*300000
+        self.assertFalse(bg.vwap_reclaim(self.rows[1:],self.s,-1))
 
     def test_retest(self):
         self.rows[-2][1:]=[100,104,100,103,11]

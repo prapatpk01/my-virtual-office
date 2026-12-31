@@ -4,7 +4,7 @@ from . import basket_grid_wt as wt
 from .grid_patterns import detect
 
 NAMES={"E1":"WT reversal","E2":"EMA H1+M15","E3":"SMC sweep",
-       "E4":"Range VWAP 2σ","E5":"BOS retest"}
+       "E4":"VWAP 2σ reclaim H1+M15 RANGE","E5":"BOS retest"}
 RULE=("V3.2 MULTI PAPER | M5 closed | "+ " · ".join(k+" "+v for k,v in NAMES.items())+
       " | one signal opens, conflict waits | 1 basket × 5 equal legs | 0.3% risk | "
       "1-2 net >0.45R or profitable VWAP return, 3-5 net >0 | /engines")
@@ -17,6 +17,24 @@ def deviation(rows,vwap):
     if len(day)<12 or volume<=0:
         return 0.
     return sqrt(sum(x[5]*((x[2]+x[3]+x[4])/3-vwap)**2 for x in day)/volume)
+
+
+def vwap_reclaim(rows,s,d):
+    """Use the band as of the previous close; no moving threshold on the signal bar."""
+    if s["hour"]!="RANGE" or s["quarter"]!="RANGE" or len(rows)<13:
+        return False
+    previous,last=rows[-2:]
+    if previous[0]//86400000!=last[0]//86400000:
+        return False
+    vwap=wt.session_vwap(rows[:-1])
+    if vwap is None:
+        return False
+    sigma=deviation(rows[:-1],vwap)
+    if sigma<=0:
+        return False
+    band=d*vwap-2*sigma
+    return (d*previous[4]<=band<d*last[4]<d*vwap
+            and d*(last[4]-last[1])>0 and d*(last[4]-previous[4])>0)
 
 
 def sweep_shift(rows,d,atr):
@@ -63,8 +81,6 @@ def evaluate(s,rows):
         return
     hits=["E1_"+x for x in s["patterns"]]
     fast,mid,slow=s["ema"]
-    vwap=s["vwap"]
-    sigma=deviation(rows,vwap) if vwap is not None else 0.
     patterns=detect(rows,s)
     o,h,l,c=rows[-1][1:5]
     for d,side in ((1,"LONG"),(-1,"SHORT")):
@@ -78,9 +94,8 @@ def evaluate(s,rows):
                     break
         if d*(c-o)>0 and sweep_shift(rows,d,s["atr"]):
             hits.append("E3_SWEEP_SHIFT_"+side)
-        if s["hour"]=="RANGE" and sigma and d*((l if d==1 else h)-vwap)<=-2*sigma<d*(c-vwap)<0:
-            if names & {"DOUBLE_TOP","DOUBLE_BOTTOM","HAMMER","SHOOTING_STAR"}:
-                hits.append("E4_VWAP_REJECT_"+side)
+        if vwap_reclaim(rows,s,d):
+            hits.append("E4_VWAP_RECLAIM_"+side)
         if bos_retest(rows,d,s["atr"]):
             hits.append("E5_BOS_RETEST_"+side)
     choose(s,hits)
