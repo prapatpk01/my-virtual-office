@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 import os
 import asyncio
-from bitget_live import positive, PRODUCT, xau_pilot_enabled, pilot_requested, pilot_slots, pilot_used, PILOT_MARKETS
+from bitget_live import positive, PRODUCT, xau_pilot_enabled, pilot_requested, pilot_slots, PILOT_MARKETS
 from live_protection import stop_for, plan_side, STOP_TYPES
 
 SYMBOLS=('BTC/USDT:USDT','SOL/USDT:USDT','CL/USDT:USDT')
@@ -26,15 +26,17 @@ def mode_summary(row):
 
 def owned_protected(transport,snap,env):
     # Verify an already-open bot leg without treating foreign exposure as safe.
+    # Repeat-entry pilot uses current owned positions, not historical attempt/
+    # halted flags. Match pilot_can_open while retaining the exact SL checks.
     if not pilot_requested(env) or pilot_slots(env)<2 or not transport.ledger:return False
     try:
         state=transport.ledger.data;owned=state['positions']
-        if not owned or state.get('pending') is not None or state.get('pilot_halted') or len(owned)>pilot_slots(env):return False
+        if not owned or state.get('pending') is not None or len(owned)>pilot_slots(env):return False
         if any(snap[k] for k in ('orders','trigger','trailing')):return False
         legs={(r['symbol'],r['holdSide']):r for r in snap['positions']}
         if len(legs)!=len(snap['positions']) or len(legs)!=len(owned):return False
         for key,p in owned.items():
-            if (PILOT_MARKETS.get(p['market'])!=key or p['market'] not in pilot_used(state)
+            if (PILOT_MARKETS.get(p['market'])!=key or not p.get('entry_order')
                     or p.get('emergency_exit') or p.get('needs_lock')):return False
             r=legs.pop((p['market'],p['side']))
             if (str(r['marginCoin']).upper()!='USDT' or r['marginMode']!='crossed' or r['posMode']!='hedge_mode'
@@ -123,3 +125,4 @@ async def audit_xau(t,logger):
                 result.get('margin','UNKNOWN'),result.get('position','UNKNOWN'),result.get('leverage','UNKNOWN'),
                 result.get('contract_active','UNKNOWN'),result['ready'],result.get('max_leverage','UNKNOWN'),result.get('api_allowed','UNKNOWN'),result.get('error','GET_OK'))
     return result
+
