@@ -35,7 +35,7 @@ def retest(rows,d,atr):
     return False
 
 
-def evaluate(s,rows):
+def evaluate_entries(s,rows):
     closes=[x[4] for x in rows]
     prev,current=list(macd(closes))[-2:]
     line,signal,hist=current
@@ -64,6 +64,10 @@ def evaluate(s,rows):
         s["patterns"]=[name+"_"+side for name,side in hits]
         if hits:
             s["trigger"]="CONFLICT" if len({side for _,side in hits})>1 else s["patterns"][0]
+
+
+def evaluate(s,rows):
+    evaluate_entries(s,rows)
     prior.guard(s,rows)
 
 
