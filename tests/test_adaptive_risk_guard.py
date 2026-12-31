@@ -7,7 +7,7 @@ from test_adaptive_council_bot import plan, vote
 
 class RiskGuard(unittest.TestCase):
     def test_boundaries(self):
-        for equity,mode,risk,count in [(100,"NORMAL",3,2),(95.01,"NORMAL",3,2),(95,"CAUTION",2.5,1),(90.01,"CAUTION",2.5,1),(90,"DEFENSIVE",1.5,1),(85.01,"DEFENSIVE",1.5,1),(85,"PROTECT",0,0)]:
+        for equity,mode,risk,count in [(100,"NORMAL",2,2),(95.01,"NORMAL",2,2),(95,"CAUTION",1.5,1),(90.01,"CAUTION",1.5,1),(90,"DEFENSIVE",1.,1),(85.01,"DEFENSIVE",1.,1),(85,"PROTECT",0,0)]:
             d=evaluate(equity,100,1000,{})
             self.assertEqual((d.mode,d.risk,d.max_positions),(mode,risk,count))
     def test_persisted_minimum_and_renewal(self):
@@ -24,7 +24,7 @@ class RiskGuard(unittest.TestCase):
         self.assertEqual(d.mode,"PROTECT")
         self.assertEqual(d.state["protect_until"],until+COOLDOWN)
         d=evaluate(99,100,until+COOLDOWN,d.state)
-        self.assertEqual((d.mode,d.risk,d.max_positions),("DEFENSIVE",1.5,1))
+        self.assertEqual((d.mode,d.risk,d.max_positions),("DEFENSIVE",1.,1))
         self.assertEqual(d.state["recovery_until"],until+2*COOLDOWN)
         self.assertEqual(evaluate(99,100,until+2*COOLDOWN,d.state).mode,"NORMAL")
     def test_new_breach_during_recovery(self):
@@ -36,8 +36,20 @@ class RiskGuard(unittest.TestCase):
     def test_invalid(self):
         for eq,peak,state in [(math.nan,100,{}),(0,100,{}),(100,math.inf,{}),(100,100,{"protect_until":-1})]:
             with self.assertRaises(ValueError):evaluate(eq,peak,1000,state)
+    def test_hard_execution_ceiling(self):
+        from trading.adaptive_risk_guard import effective_live_cap, order_risk_allowed
+        self.assertEqual(effective_live_cap(3),2)
+        self.assertEqual(effective_live_cap(.75),.75)
+        for cap in (2.,1.5,1.):
+            self.assertTrue(order_risk_allowed(cap,cap,3))
+            self.assertFalse(order_risk_allowed(cap+.01,cap,3))
+        for invalid in (0,-1,float("nan"),float("inf"),None):
+            self.assertFalse(order_risk_allowed(invalid,2,3))
+        self.assertFalse(order_risk_allowed(1,0,3))
+        self.assertFalse(order_risk_allowed(2.01,3,3))
+        self.assertFalse(order_risk_allowed(1,2,.75))
     def test_live_order_estimated_cap(self):
-        for cap in (3.,2.5,1.5,0.):
+        for cap in (2.,1.5,1.,0.):
             with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,COUNCIL_LIVE_SIZING="adaptive",COUNCIL_LIVE_MAX_LOSS_USDT="3"):
                 calls=[]
                 def callback(kind,p):
@@ -61,7 +73,7 @@ class OneEntryAuthorization(unittest.TestCase):
         self.assertTrue(one_entry_available({},now))
         d,manual=one_entry_decision(guard,{},now,0,3.)
         self.assertTrue(manual)
-        self.assertEqual((d.mode,d.risk,d.max_positions,d.reason),("ONE_ENTRY_OVERRIDE",3.,1,"PASS"))
+        self.assertEqual((d.mode,d.risk,d.max_positions,d.reason),("ONE_ENTRY_OVERRIDE",1.,1,"PASS"))
         self.assertEqual(d.state,guard.state)
         # Reservation happens before an actual exchange submission and survives restart.
         account=json.loads(json.dumps(reserve_one_entry({},now,"SOL")))
@@ -74,7 +86,7 @@ class OneEntryAuthorization(unittest.TestCase):
         now=ONE_ENTRY_EXPIRES-10
         guard=evaluate(43.06,52.59,now,{})
         self.assertEqual(one_entry_decision(guard,{},now,1,3.),(guard,False))
-        self.assertEqual(one_entry_decision(guard,{},now,0,2.)[0].risk,2.)
+        self.assertEqual(one_entry_decision(guard,{},now,0,2.)[0].risk,1.)
         self.assertEqual(one_entry_decision(guard,{},now,0,0.),(guard,False))
         self.assertEqual(one_entry_decision(guard,{},ONE_ENTRY_EXPIRES,0,3.),(guard,False))
         normal=evaluate(52,52.59,now,{})

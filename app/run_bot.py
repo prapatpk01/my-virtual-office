@@ -1232,8 +1232,8 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "",
         "4️⃣ PORTFOLIO · PAPER only",
         f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
-        (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · {os.getenv('COUNCIL_LIVE_SIZING','fixed').upper()} sizing · margin cap ${margin:.2f} · notional cap ${margin*leverage:.2f} · estimated SL risk cap ${float(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}; strategy SL/TP unchanged."),
-        ("LIVE: net losing close pauses its symbol 2h, other closes 30m. Account tiers: <5% $3/2 slots, 5–10% $2.5/1, 10–15% $1.5/1, ≥15% PROTECT 6h minimum; recheck and renew if still breached; 6h defensive recovery. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
+        (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · {os.getenv('COUNCIL_LIVE_SIZING','fixed').upper()} sizing · margin cap ${margin:.2f} · notional cap ${margin*leverage:.2f} · estimated SL risk cap ${adaptive_risk_guard.effective_live_cap(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}; strategy SL/TP unchanged."),
+        ("LIVE: net losing close pauses its symbol 2h, other closes 30m. Account tiers: <5% $2/2 slots, 5–10% $1.5/1, 10–15% $1/1, ≥15% PROTECT 6h minimum; recheck and renew if still breached; 6h defensive recovery. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
         "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m."),
         "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
         "",
@@ -1389,7 +1389,7 @@ async def main() -> None:
         live=BitgetAdapter(paper=False,leverage=leverage,margin_mode=os.getenv("BITGET_MARGIN_MODE","crossed"),demo=False)
         available,equity=await asyncio.to_thread(live.fetch_account_snapshot)
         logger.info("[BITGET LIVE PREFLIGHT] authenticated USDT-M available=%.2f equity=%.2f | Council execution=%s",available,equity,live_enabled)
-        logger.info("[LIVE SIZING] mode=%s | max estimated SL risk=$%.2f | max margin=$%.2f | notional cap=$%.2f | strategy SL/TP unchanged",os.getenv("COUNCIL_LIVE_SIZING","fixed"),float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")),margin,margin*leverage)
+        logger.info("[LIVE SIZING] mode=%s | max estimated SL risk=$%.2f | max margin=$%.2f | notional cap=$%.2f | strategy SL/TP unchanged",os.getenv("COUNCIL_LIVE_SIZING","fixed"),adaptive_risk_guard.effective_live_cap(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")),margin,margin*leverage)
         live_root=os.getenv("COUNCIL_LIVE_STATE_DIR","/data/adaptive-council-live")
         if live_enabled and not os.path.ismount("/data"):
             raise RuntimeError("LIVE execution requires Railway persistent volume at /data")
@@ -1549,6 +1549,10 @@ async def main() -> None:
                 else order_type
             )
             if adapter_type.startswith("OPEN_"):
+                if not adaptive_risk_guard.order_risk_allowed(
+                    payload.get("risk_usdt"), live_guard_risk,
+                    os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")):
+                    raise OrderNotSent("Estimated risk exceeds current LIVE risk ceiling")
                 # Consume the one-shot authorization before calling the adapter.
                 # An uncertain or rejected attempt may NOT silently rearm it.
                 now=time.time()
@@ -2106,7 +2110,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created and paper:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP {'1.8R' if paper else '1.12R 100%'}\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · {'TP1 1.5R (50%) / TP2 2.5R' if paper else 'TP 1.12R 100%'} (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · {'TP1 1.35R / TP2 2.10R' if paper else 'TP 1.12R 100% | Min Net RR 0.70 all engines'} · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP {'1.8R' if paper else '1.12R 100%'}\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · {'TP1 1.5R (50%) / TP2 2.5R' if paper else 'TP 1.12R 100%'} (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · {'TP1 1.35R / TP2 2.10R' if paper else 'TP 1.12R 100% | Min Net RR 0.70 all engines'} · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(adaptive_risk_guard.effective_live_cap(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5'))))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -2152,6 +2156,7 @@ async def main() -> None:
 
     from trading.adaptive_v10_live import Gate
     v10_gate=Gate()
+    if not paper:logger.info("[LIVE RISK TIERS] NORMAL=$2.00 CAUTION=$1.50 DEFENSIVE=$1.00 ONE_ENTRY=$1.00 PROTECT=BLOCK | existing positions unchanged")
     if not paper:logger.info("[V10 LIVE] independent families >=2 | extension and prior level veto | elevated M5 retest")
     live_guard_risk = 0.
     live_entry_manual = False
@@ -2176,7 +2181,7 @@ async def main() -> None:
         if not manual_status_logged and adaptive_risk_guard.one_entry_available(paper_account,now):
             manual_status_logged=True
             message=("ADAPTIVE RISK GUARD | ONE ENTRY AUTHORIZED | next eligible setup only | "
-                     "max one attempt, risk <= $3 | expires 2026-12-31 15:32 KST | base guard unchanged")
+                     "max one attempt, risk <= $1 | expires 2026-12-31 15:32 KST | base guard unchanged")
             logger.info("[%s]",message)
             if telegram_enabled:queue.put_nowait({"kind":"text","text":message})
         return decision
@@ -2215,7 +2220,7 @@ async def main() -> None:
                 decision=evaluate_account_guard(equity)
                 decision,live_entry_manual=adaptive_risk_guard.one_entry_decision(
                     decision,paper_account,time.time(),sum(int(b.position_open) for b in bots.values()),
-                    float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")))
+                    adaptive_risk_guard.effective_live_cap(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")))
                 live_guard_risk=decision.risk
                 slot_limit=min(max_positions,decision.max_positions)
             except Exception:

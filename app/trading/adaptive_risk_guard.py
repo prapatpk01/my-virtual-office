@@ -3,6 +3,28 @@ import math
 from dataclasses import dataclass
 
 COOLDOWN = 6 * 3600
+NORMAL_RISK = 2.0
+CAUTION_RISK = 1.5
+DEFENSIVE_RISK = 1.0
+ONE_ENTRY_RISK = DEFENSIVE_RISK
+
+def effective_live_cap(configured):
+    """The operator-configured ceiling may be lower, never above the LIVE policy."""
+    configured=float(configured)
+    if not math.isfinite(configured) or configured<=0:
+        raise ValueError("Invalid LIVE risk ceiling")
+    return min(configured,NORMAL_RISK)
+
+def order_risk_allowed(estimated, tier_cap, configured):
+    """Independent pre-submission check, in USDT, including estimated costs."""
+    try:
+        estimated=float(estimated)
+        tier_cap=float(tier_cap)
+        cap=min(effective_live_cap(configured),tier_cap)
+        return (math.isfinite(estimated) and math.isfinite(tier_cap)
+                and cap>0 and 0<estimated<=cap+1e-8)
+    except (TypeError,ValueError,OverflowError):
+        return False
 
 @dataclass(frozen=True)
 class Decision:
@@ -37,11 +59,11 @@ def evaluate(equity, peak, now, state):
             # Resume conservatively for one six-hour observation window.
             recovery, until = now + COOLDOWN, 0.
         if now < recovery or equity <= .90 * peak:
-            mode, risk, count = "DEFENSIVE", 1.5, 1
+            mode, risk, count = "DEFENSIVE", DEFENSIVE_RISK, 1
         elif equity <= .95 * peak:
-            mode, risk, count = "CAUTION", 2.5, 1
+            mode, risk, count = "CAUTION", CAUTION_RISK, 1
         else:
-            mode, risk, count = "NORMAL", 3., 2
+            mode, risk, count = "NORMAL", NORMAL_RISK, 2
         if now >= recovery:
             recovery = 0.
         reason = "PASS"
@@ -63,7 +85,7 @@ def one_entry_decision(decision, account, now, open_positions, normal_cap):
             or not one_entry_available(account, now)
             or not math.isfinite(normal_cap) or normal_cap <= 0):
         return decision, False
-    return Decision("ONE_ENTRY_OVERRIDE", min(3., normal_cap), 1,
+    return Decision("ONE_ENTRY_OVERRIDE", min(ONE_ENTRY_RISK, normal_cap), 1,
                     decision.drawdown, "PASS", decision.state), True
 
 def reserve_one_entry(account, now, symbol):
