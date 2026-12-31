@@ -78,7 +78,7 @@ class CouncilPaperBot(HybridSKBot):
         return result
 
     @journaled
-    def council_open(self,origin,plan,decision,price,bar,cash,equity,used,risk_cap,margin_cap,allowed):
+    def council_open(self,origin,plan,decision,price,bar,cash,equity,used,risk_cap,margin_cap,allowed,live_risk_cap=None):
         if self.position or self.simple_gap or not allowed or decision.action!="PASS" or decision.origin!=origin or time.time()<self.symbol_pause_until or int(bar)<=self.council_entry_bar:return None
         if not self.paper:
             from .adaptive_cost_audit import single_tp_plan
@@ -116,7 +116,11 @@ class CouncilPaperBot(HybridSKBot):
         else:
             from .live_execution_rules import live_size
             mode=os.getenv("COUNCIL_LIVE_SIZING","fixed").strip().lower()
-            qty,why=live_size(e,unit,cash,equity,min(20,self.leverage),margin_cap,float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")),mode)
+            configured_cap=float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5"))
+            if live_risk_cap is not None:
+                if not math.isfinite(live_risk_cap) or live_risk_cap<=0:return None
+                configured_cap=min(configured_cap,live_risk_cap)
+            qty,why=live_size(e,unit,cash,equity,min(20,self.leverage),margin_cap,configured_cap,mode)
             if not qty:
                 self.last_signal=why
                 return None

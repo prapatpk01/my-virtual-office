@@ -46,6 +46,7 @@ from trading.adaptive_council_shadow import Shadow as CouncilShadow
 from trading.adaptive_council_bot import CouncilPaperBot
 from trading.adaptive_council_live import CouncilLiveBot
 from trading.live_account_epoch import prepare_live_epoch
+from trading import adaptive_risk_guard
 from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
     LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
 from trading import adaptive_council as council_policy
@@ -424,9 +425,11 @@ def _trade_analytics(trades):
     return rows
 
 
-def live_loss_guard(symbol, trades, now, equity, peak):
+def live_loss_guard(symbol, trades, now, equity, peak, account_reason=None):
     """Use persisted full-close timestamps, including across UTC midnight and restarts."""
-    if not (equity > 0 and equity > .85 * peak):
+    if account_reason is not None:
+        if account_reason != "PASS":return account_reason
+    elif not (equity > 0 and equity > .85 * peak):
         return "ACCOUNT_DRAWDOWN_GUARD"
     rows = _trade_analytics([t for t in trades if t.get("symbol")==symbol and t.get("mode")=="LIVE"])
     until = max((float(r["close"]["timestamp"]) + 7200 for r in rows if r["pnl"] < 0), default=0)
@@ -1229,7 +1232,7 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "4️⃣ PORTFOLIO · PAPER only",
         f"Starting balance {starting_balance:.2f} USDT; max {max_positions} positions | one per symbol | x{leverage} | margin caps {margin:.2f} USDT Simple/V8.4, {margin*.5:.2f} USDT SK/Strict SMC.",
         (f"Size risk ≤min({risk_usdt:.2f} USDT, 0.5% of cash/equity) × 1.0 or 0.5 by engine; also margin/available equity capped." if paper else f"Cross {leverage}x · {os.getenv('COUNCIL_LIVE_SIZING','fixed').upper()} sizing · margin cap ${margin:.2f} · notional cap ${margin*leverage:.2f} · estimated SL risk cap ${float(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')):.2f}; strategy SL/TP unchanged."),
-        ("LIVE: net losing close pauses its symbol 2h, other closes 30m. Account peak drawdown guard 15%. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
+        ("LIVE: net losing close pauses its symbol 2h, other closes 30m. Account tiers: <5% $3/2 slots, 5–10% $2.5/1, 10–15% $1.5/1, ≥15% PROTECT 6h minimum; recheck and renew if still breached; 6h defensive recovery. BTC/SOL correlation, stale quote and external exposure checks remain." if not paper else
         "No same-side correlated BTC/SOL; daily realized/equity loss guard 2%, peak equity guard 15%; block stale quotes/external exposure. Full-close cooldown 30m."),
         "Crypto 24/7; commodities gate Sun 14:00 NY → Fri 17:00 NY. Existing positions keep their own SL/TP.",
         "",
@@ -2103,6 +2106,26 @@ async def main() -> None:
             tf_bucket[key] = bucket
         return closed
 
+    live_guard_risk = 0.
+    def evaluate_account_guard(equity):
+        nonlocal live_guard_risk
+        now=time.time()
+        peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
+        old=paper_account.get("adaptive_risk_guard_v2",{})
+        decision=adaptive_risk_guard.evaluate(equity,peak,now,old)
+        if old!=decision.state or peak!=paper_account.get("v92_peak_equity"):
+            updated=dict(paper_account,v92_peak_equity=peak,adaptive_risk_guard_v2=decision.state)
+            save_json(paper_account_path,updated)
+            paper_account.update(updated)
+        live_guard_risk=decision.risk
+        if old!=decision.state:
+            message=(f"ADAPTIVE RISK GUARD V2 | {decision.mode} | equity=${equity:.2f} peak=${peak:.2f} "
+                     f"DD={decision.drawdown:.2%} | risk=${decision.risk:.2f} | max positions={decision.max_positions} "
+                     f"| {decision.reason}")
+            logger.info("[%s]",message)
+            if telegram_enabled:queue.put_nowait({"kind":"text","text":message})
+        return decision
+
     def portfolio_snapshot(symbol, side, aegis_block, now_utc, fresh):
         cash=float(paper_account.get("starting_balance",1000.))+float(paper_account.get("realized_pnl",0.))
         equity=cash;used=0.
@@ -2125,20 +2148,29 @@ async def main() -> None:
             except Exception:
                 logger.exception("[LIVE] account snapshot failed; entry blocked")
                 return 0.,0.,0.,"LIVE_BALANCE_UNAVAILABLE"
-        peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
-        if peak>float(paper_account.get("v92_peak_equity",0.)):
-            paper_account["v92_peak_equity"]=peak;save_json(paper_account_path,paper_account)
+        slot_limit=max_positions
+        if paper:
+            peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
+            if peak>float(paper_account.get("v92_peak_equity",0.)):
+                paper_account["v92_peak_equity"]=peak;save_json(paper_account_path,paper_account)
+        else:
+            try:
+                decision=evaluate_account_guard(equity)
+                slot_limit=min(max_positions,decision.max_positions)
+            except Exception:
+                logger.exception("[LIVE] risk guard state unavailable; entry blocked")
+                return 0.,0.,0.,"LIVE_RISK_GUARD_UNAVAILABLE"
         day=int(time.time()//86400)*86400
         daily=sum(float(r.get("pnl",0)) for r in trades if r.get("event") in {"PARTIAL","CLOSE"} and float(r.get("timestamp",0))>=day)
         daybase=(cash if paper else equity)-daily
         if paper:
             loss_reason="PASS" if daybase>0 and daily>-.02*daybase and equity>.98*daybase and equity>.85*peak else "LOSS_GUARD"
         else:
-            loss_reason=live_loss_guard(symbol,trades,time.time(),equity,peak)
+            loss_reason=live_loss_guard(symbol,trades,time.time(),equity,equity,decision.reason)
         base=simple_asset(symbol)
         correlated=base in {"BTC","SOL"} and side and any(bb.position and simple_asset(ss) in {"BTC","SOL"} and ss!=symbol and bb.position.direction==side for ss,bb in bots.items())
         fx_ok=base not in {"XAU","XAG","CL","WTI","BRENT"} or fx_open(now_utc)
-        checks=[(fresh,"STALE"),(fx_ok,"MARKET_CLOSED"),(loss_reason=="PASS",loss_reason),(bots[symbol].position_open or time.time()>=bots[symbol].symbol_pause_until,"POST_EXIT_COOLDOWN"),(not aegis_block,"AEGIS"),(symbol not in blocked_external,"EXTERNAL_POSITION"),(not correlated,"CORRELATED_CRYPTO"),(sum(int(bb.position_open) for bb in bots.values())<max_positions,"MAX_POSITIONS")]
+        checks=[(fresh,"STALE"),(fx_ok,"MARKET_CLOSED"),(loss_reason=="PASS",loss_reason),(bots[symbol].position_open or time.time()>=bots[symbol].symbol_pause_until,"POST_EXIT_COOLDOWN"),(not aegis_block,"AEGIS"),(symbol not in blocked_external,"EXTERNAL_POSITION"),(not correlated,"CORRELATED_CRYPTO"),(sum(int(bb.position_open) for bb in bots.values())<slot_limit,"MAX_POSITIONS")]
         why=next((name for ok,name in checks if not ok),"PASS")
         return cash,equity,used,why
 
@@ -2278,7 +2310,7 @@ async def main() -> None:
         except asyncio.CancelledError:raise
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
-    if not paper:logger.info("[LOSS GUARD LIVE] per-symbol net losing close 7200s | account peak drawdown 15%")
+    if not paper:logger.info("[LOSS GUARD LIVE] per-symbol net losing close 7200s | V2 account tiers 5/10/15% | PROTECT 21600s minimum; renewal if still breached; defensive recovery 21600s")
     if not paper:logger.info("[COST LIVE] new entries single TP=1.12R gross close=100% | V8.4=0.20R SK/CL=0.25R all NetRR>=0.70")
     logger.info("[COUNCIL MODE] %s | 3 entry sources | AEGIS separate (not a vote) | legacy positions unchanged", "ACTIVE "+mode_text if council_active else "SHADOW ONLY")
     logger.info("[COUNCIL SHADOW] %s | legacy positions only when active | closed M5", "ENABLED" if council_enabled else "DISABLED")
@@ -2289,6 +2321,7 @@ async def main() -> None:
     ))
 
     last_system_status_bucket = None
+    last_risk_guard_bucket = None
     try:
         while not stop.is_set():
             try:
@@ -2299,6 +2332,16 @@ async def main() -> None:
             await poll_commands()
             await sync_closed_history()
             now_utc = datetime.now(timezone.utc)
+            # Observe account DD even if every position slot is occupied; entries
+            # still require a fresh verified snapshot immediately before sizing.
+            risk_bucket=int(time.time())//300
+            if not paper and live_enabled and last_risk_guard_bucket!=risk_bucket:
+                last_risk_guard_bucket=risk_bucket
+                try:
+                    _,risk_equity=await asyncio.to_thread(live.fetch_account_snapshot)
+                    evaluate_account_guard(risk_equity)
+                except Exception:
+                    logger.exception("[LIVE] periodic risk guard observation unavailable")
             # Presentation only: existing closed-M5 scan and position monitor unchanged.
             bucket = int(time.time())//1800
             if last_system_status_bucket != bucket:
@@ -2491,7 +2534,7 @@ async def main() -> None:
                             retry=any(not o.fresh for o in ops) or not quote_fresh
                             if not retry:council_seen[symbol]=base_close
                             plan=plans.get(vote.origin) if vote.origin else None
-                            event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh) if plan else None
+                            event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh,live_risk_cap=None if paper else live_guard_risk) if plan else None
                             if event:
                                 council_seen[symbol]=base_close
                                 source="SIMPLE" if bot.is_simple else "SK" if bot.is_sk else "V8.4" if bot.position.council_origin=="V8.4" else "V9.2"
