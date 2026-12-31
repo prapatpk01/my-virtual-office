@@ -88,6 +88,8 @@ class CouncilLiveBot(CouncilPaperBot):
         if not confirmed:
             raise RuntimeError("Live close history required")
         origin=self.position.council_origin
+        single_tp=self.position.single_tp
         event=super().reconcile_exchange_closed(price,reason,confirmed)
         event["council_origin"]=origin
+        event["single_tp"]=single_tp
         return event

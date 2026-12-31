@@ -42,7 +42,7 @@ def position_levels(position, mark):
         "size": position.size,
         "origin": position.council_origin or position.style,
     }
-    if position.style == "SIMPLE_PULLBACK_V93":
+    if position.style == "SIMPLE_PULLBACK_V93" or getattr(position,"single_tp",False):
         levels["tp"] = position.tp
     else:
         levels.update(tp1=position.tp1, tp2=position.tp2, tp1_hit=position.tp1_hit)

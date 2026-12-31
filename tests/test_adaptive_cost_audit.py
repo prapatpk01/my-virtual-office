@@ -41,7 +41,7 @@ class TestCostAudit(unittest.TestCase):
         from test_adaptive_council_live import CouncilLiveTest
         from test_adaptive_council_bot import plan as fixture_plan, vote
         import time
-        for cost,ok in ((.16,True),(.19,False),(.21,False)):
+        for cost,ok in ((.16,True),(.19,True),(.21,False)):
             case=CouncilLiveTest();case.setUp()
             try:
                 b=case.make()

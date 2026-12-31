@@ -1,7 +1,9 @@
 """PAPER shadow Council: exact strategy signal analysis, review advice only.
 No order methods or account mutations. Runtime can discard this result safely."""
 import math, logging
-from .adaptive_cost_audit import compare
+from .adaptive_cost_audit import compare,single_tp_plan
+from dataclasses import replace
+from . import adaptive_v92 as economics
 from .adaptive_hybrid_v93s import RULES as STRICT_RULES
 import numpy as np
 from . import aegis, adaptive_council as c, adaptive_v84_indicator as i84, indicator_engine as i92
@@ -53,6 +55,8 @@ class Shadow:
         self.plans[symbol]={};self.indicators[symbol]={'V8.4':old,'V9.2':strict,'SIMPLE':{},'SK':{}}
         a84,st84=context(old);a92,st92=context(strict)
         def approved(version,plan,reason):
+            try:plan.update(single_tp_plan(plan))
+            except (KeyError, ValueError, TypeError, OverflowError):return False
             result=compare(version,base,plan,reason,fee,slip)
             if not result:return False
             logging.getLogger(__name__).info(
@@ -77,20 +81,25 @@ class Shadow:
             b=d.get('bias_4h',0);e9=d.get('ema9');e21=d.get('ema21')
             side='LONG' if b==1 and e9 is not None and e21 is not None and e9>=e21 else 'SHORT' if b==-1 and e9 is not None and e21 is not None and e9<=e21 else 'NEUTRAL'
             strong=side in c.SIDES and e9!=e21
-            plan,reason=simple.build_plan(d,price,1000,1000,fee=fee,slip=slip) if ref==bar else (None,'NOT_FRESH_TRIGGER')
+            plan,reason=simple.build_plan(d,price,1000,1000,fee=fee,slip=slip,min_net_rr=0. if live_entry else 1.10) if ref==bar else (None,'NOT_FRESH_TRIGGER')
             if live_entry and reason=='NET_RR':logging.getLogger(__name__).info('[COST LIVE] BTC SIMPLE NET_RR blocked')
             self.indicators[symbol]['SIMPLE']=d
             candidate=plan['side'] if plan else None
             if plan:
                 p=dict(plan,tp1=plan['tp'],tp2=plan['tp'],style='SIMPLE_PULLBACK_V93',trigger='4H EMA20/50 | M15 EMA9/21 pullback+BOS',quality=0,cycle=str(ref),rvol=d.get('rvol',0),atr_1h=d.get('atr_1h',0))
-                self.plans[symbol].update({'V9.3H-SK':p,'V9.3S':p})
+                if not live_entry or approved('V9.3H-SK',p,'PASS'):
+                    self.plans[symbol].update({'V9.3H-SK':p,'V9.3S':p})
+                else:candidate=None
             return [view('V9.3H-SK','SIMPLE',side,strong,candidate,ready),view('V9.3S','SIMPLE',side,strong,candidate,ready),o84]
         p,_,_=pre93(symbol,strict,price,fee,slip) if valid else (None,'STALE',None)
-        if live_entry and base=='CL' and valid:
-            raw,reason,cost=pre93(symbol,strict,price,fee,slip,rules={**STRICT_RULES,'CL':dict(STRICT_RULES['CL'],cost_r=None)})
+        raw=None;cost=None
+        if live_entry and valid and base in ('SOL','XAU','CL'):
+            # Evaluate economic gates on the new target, while preserving technical filters.
+            rules={**STRICT_RULES,base:dict(STRICT_RULES[base],cost_r=None)}
+            raw,reason,cost=pre93(symbol,strict,price,fee,slip,rules=rules,profile=replace(economics.active_profile(),min_net_rr=0.))
             if raw:
-                p=dict(raw) if approved('V9.3S',raw,'PASS' if cost<=.15 else 'COST_R_GATE') else None
-            elif reason=='NET_RR':logging.getLogger(__name__).info('[COST LIVE] CL NET_RR blocked')
+                p=dict(raw) if approved('V9.3S',raw,'COST_R_GATE' if base=='CL' and cost>.15 else 'PASS') else None
+            else:p=None
         def smc_plan(p):
             side=p['direction'];suffix='long' if side=='LONG' else 'short'
             return dict(p,side=side,style='SMC_MTF_V2',quality=p['quality_score'],cycle=str(strict.get('v92_event_'+suffix,'')),trigger=str(strict.get('trigger','V9.2 STRICT')))
@@ -98,8 +107,8 @@ class Shadow:
         o93=view('V9.3S','SMC92',a92,st92,p['direction'] if p else None,valid)
         if base=='CL':
             p,_,_=preh(symbol,strict,price,fee,slip) if valid else (None,'STALE',None)
-            if live_entry and valid and raw:
-                p=dict(raw) if approved('V9.3H-SK',raw,'PASS' if cost<=.18 else 'COST_R_GATE') else None
+            if live_entry:
+                p=dict(raw) if raw and approved('V9.3H-SK',raw,'PASS' if cost<=.18 else 'COST_R_GATE') else None
             if p:self.plans[symbol]['V9.3H-SK']=smc_plan(p)
             oh=view('V9.3H-SK','SMC92',a92,st92,p['direction'] if p else None,valid)
         elif base in ('SOL','XAU'):

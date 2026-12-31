@@ -92,7 +92,7 @@ def diagnose(symbol,bars5,bars15,bars1h,bars4h,now,*,paper_xau_research=True):
         if not paper_xau_research:return dict(diag,status='WATCH',reason='XAU_NOT_QUALIFIED',side='LONG' if bias==1 else 'SHORT')
     return dict(diag,status='CANDIDATE',reason='PULLBACK_BOS',side='LONG' if bias==1 else 'SHORT')
 
-def build_plan(diag,price,equity,cash,margin=20.,leverage=20.,fee=FEE,slip=SLIP,*,paper=True):
+def build_plan(diag,price,equity,cash,margin=20.,leverage=20.,fee=FEE,slip=SLIP,*,paper=True,min_net_rr=1.10):
     """Pure economic plan, only paper research; no execution or API keys."""
     if not paper:return None,'PAPER_ONLY'
     if diag.get('status')!='CANDIDATE':return None,'WAIT_CANDIDATE'
@@ -105,7 +105,7 @@ def build_plan(diag,price,equity,cash,margin=20.,leverage=20.,fee=FEE,slip=SLIP,
     sl=price-sg*risk;tp=price+sg*p['tp_r']*risk
     e=price*(1+sg*slip);s=sl*(1-sg*slip);target=tp*(1-sg*slip)
     netrisk=sg*(e-s)+fee*(e+s);reward=sg*(target-e)-fee*(e+target)
-    if netrisk<=0 or reward/netrisk<1.10:return None,'NET_RR'
+    if netrisk<=0 or reward/netrisk<min_net_rr:return None,'NET_RR'
     qty=min(min(5.,.005*min(equity,cash))/netrisk,min(20.,margin,.95*min(equity,cash))*min(leverage,20.)/price)
     if qty<=0:return None,'SIZE'
     return dict(side=diag['side'],entry=price,sl=sl,tp=tp,size=qty,net_rr=reward/netrisk,estimated_max_risk=qty*netrisk,profile=p['name'],bar_id=diag['bar_id'],cooldown_seconds=1800),'PASS'

@@ -184,8 +184,9 @@ def trade_text(order_type: str, payload: dict, paper: bool) -> str:
         lines=[f"{'🟢' if direction=='LONG' else '🔴'} ADAPTIVE COUNCIL — {mode} | {symbol} {direction}",
                f"Origin: {payload['council_origin']} | Vote: {payload.get('council_votes',0)}/3 | AEGIS: PASS (separate)",
                f"Entry {entry:.6g} | SL {payload['sl']:.6g}",
-               f"TP {payload['tp']:.6g} (100%)" if style==SIMPLE_STYLE else f"TP1 {payload['tp1']:.6g} (50%) | TP2 {payload['tp2']:.6g}",
+               f"TP {payload['tp']:.6g} (100%)" if style==SIMPLE_STYLE or payload.get("single_tp") else f"TP1 {payload['tp1']:.6g} (50%) | TP2 {payload['tp2']:.6g}",
                f"Estimated SL risk USDT {payload['risk_usdt']:.2f}"]
+        if payload.get("single_tp"):lines.append(f"TP planned 1.12R gross | Net RR {payload.get('net_rr',0):.2f} (pre-fill estimate)")
         if paper:lines.append("PAPER simulation; no exchange order.")
         else:
             lines.extend([f"Filled size {payload['size']:.8g} | Position value ${entry*payload['size']:.2f}",
@@ -329,7 +330,7 @@ def position_monitor_text(symbol: str, position, mark_price: float, indicators: 
     unrealized = (mark-entry)*position.size if long_side else (entry-mark)*position.size
     if snap.get("unrealized") is not None:unrealized=snap["unrealized"]
     total_open_pnl = float(position.realized_pnl) + unrealized
-    if position.style==SIMPLE_STYLE:
+    if position.style==SIMPLE_STYLE or getattr(position,"single_tp",False):
         health=position_health(position,indicators)
         return f"{position_health_badge(health)} [{symbol}] {'V9.3H-SK' if position.entry_build==BUILD_ID else 'LEGACY V9.3'} {position.direction} | Entry={position.entry:.6g} Mark={mark:.6g} SL={position.sl:.6g} TP={position.tp:.6g} | Gross floating ${unrealized:+.2f} | Held={duration(time.time()-position.opened_at)} | {', '.join(health['reasons'])}"
     tp1_state = "HIT · 50% BANKED" if position.tp1_hit else "WAITING"
@@ -496,9 +497,9 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         "M15: HH/HL · LH/LL · BOS/CHOCH",
         f"Profile: {profile.name} · {'cost-aware PAPER' if paper else 'exchange verified LIVE'}",
         f"M5: sweep/MSS + zone rejection; fresh={profile.fresh_trigger} | AMD veto={profile.amd_guard}",
-        f"Net RR ≥{profile.min_net_rr:g} | No-Chase {profile.chase_atr or 'not gated'} ATR",
-        f"Risk: TP1 {profile.tp1_r:g}R 50% → cost-aware lock · TP2 {profile.tp2_r:g}R",
-        "Early runner exit: M15 CHOCH or opposite M5 distribution after TP1",
+        f"Net RR ≥{profile.min_net_rr if paper else .70:g} | No-Chase {profile.chase_atr or 'not gated'} ATR",
+        (f"Risk: TP1 {profile.tp1_r:g}R 50% → cost-aware lock · TP2 {profile.tp2_r:g}R" if paper else "New LIVE positions: TP 1.12R gross · close 100%"),
+        ("Early runner exit: M15 CHOCH or opposite M5 distribution after TP1" if paper else "Legacy positions retain their targets; Council/AEGIS defense remains."),
         f"Stats since: {started}", "",
         f"OPEN POSITIONS ({sum(int(bot.position_open) for bot in bots.values())})",
         "――――――――――――――――",
@@ -531,8 +532,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
                 f"Exchange fee: {snap.get('fees') if snap.get('fees') is not None else 'N/A'} | Funding: {snap.get('funding') if snap.get('funding') is not None else 'N/A'} USDT",
                 f"Fill history: {'VERIFIED' if p.entry_fill_verified else 'PENDING'}"] if not paper else [])),
             f"SL    : {p.sl:,.4f}{' (LOCK)' if p.be_moved else ''}",
-            f"TP1   : {p.tp1:,.4f} {'✅' if p.tp1_hit else ''}",
-            f"TP2   : {p.tp2:,.4f} {'✅' if p.tp2_hit else ''}",
+            *([f"TP    : {p.tp:,.4f} (100%)"] if getattr(p,"single_tp",False) or p.style==SIMPLE_STYLE else [f"TP1   : {p.tp1:,.4f} {'✅' if p.tp1_hit else ''}",f"TP2   : {p.tp2:,.4f} {'✅' if p.tp2_hit else ''}"]),
             f"1H/M15/M5: {p.tss_bias or '-'} / {p.structure or '-'} / {p.amd_phase or '-'}",
             f"IFVG  : {p.ifvg_low:,.4f} – {p.ifvg_high:,.4f}",
             f"Held  : {duration(time.time() - p.opened_at)}", "",
@@ -583,6 +583,7 @@ def stats_text(trades, bots, prices, paper: bool, margin: float, stats_started_a
         f"Win rate : {wr:.0f}%",
         f"TP1 hit  : {sum(t.get('reason') == 'TP1' for t in partials) + sum(t.get('reason') == 'TP1_EXCHANGE_FULL' for t in closed)}",
         f"TP2 hit  : {sum(t.get('reason') == 'TP2' for t in closed)}",
+        f"Single TP exits: {sum(t.get('reason') == 'TP' for t in closed)}",
         f"SL hit   : {sum(t.get('reason') == 'SL' for t in closed)}",
         f"Locked SL: {sum(t.get('reason') == 'LOCKED_SL' for t in closed)}",
         f"M15 CHOCH runner exits: {sum(t.get('reason') in {'RUNNER_M15_CHOCH', 'RUNNER_STRUCTURE_EXIT'} for t in closed)}",
@@ -643,7 +644,7 @@ def simple_stats_text(trades,bots,prices,account,started_at=None):
         est=sg*(mark-(p.actual_entry_price or p.entry))*p.size-p.entry_fee_remaining_usdt-mark*p.size*(p.paper_fee_rate+p.paper_slippage)
         if bot.is_simple or p.entry_build in {BUILD_ID,PREVIOUS_BUILD}:est+=p.funding_total
         floating+=est;used+=p.entry*p.size/max(1,bot.leverage)
-        levels=f"TP {p.tp:.6g}" if bot.is_simple else f"TP1 {p.tp1:.6g} | TP2 {p.tp2:.6g}"
+        levels=f"TP {p.tp:.6g}" if bot.is_simple or getattr(p,"single_tp",False) else f"TP1 {p.tp1:.6g} | TP2 {p.tp2:.6g}"
         origin=getattr(p,"council_origin","") or ('V9.3H-SK' if p.entry_build==BUILD_ID else 'LEGACY')
         lines.extend([f"{'🟢' if sg==1 else '🔴'} {symbol} {p.direction} {origin} · {'SIMPLE' if bot.is_simple else 'SK' if bot.is_sk else 'SMC'}",
                       f"Entry {p.entry:.6g} | Now {mark:.6g} | Net est. ${est:+.2f}",f"SL {p.sl:.6g} | {levels} | Held {duration(time.time()-p.opened_at)}"])
@@ -724,7 +725,7 @@ def chart(candles, payload: dict, path: str) -> bool:
         ("ifvg_low", "ENTRY ZONE LOW"), ("ifvg_high", "ENTRY ZONE HIGH"),
         ("manipulation_low", "M5 MANIP LOW"), ("manipulation_high", "M5 MANIP HIGH"),
     )
-    if payload.get("style")==SIMPLE_STYLE:levels=(("entry","ENTRY REF"),("sl","SL"),("tp","TP"))
+    if payload.get("style")==SIMPLE_STYLE or payload.get("single_tp"):levels=(("entry","ENTRY REF"),("sl","SL"),("tp","TP"))
     for key, label in levels:
         value = float(payload.get(key, 0) or 0)
         if value:
@@ -1199,24 +1200,24 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "V9.3H-SK → V9.3S → V8.4 (origin priority among candidates).",
         "Closed M5 review; entries require a fresh setup from at least one version and a matching 2/3 direction vote. Opposing candidates or clear strong conflict veto.",
         "Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation.",
-        "Candidate owns original SL/TP, not a blended stop.",
+        ("Candidate owns original SL/TP, not a blended stop." if paper else "Candidate owns original SL; every new LIVE position targets 1.12R gross, closes 100%, min net RR 0.70."),
         "" if council_active else "Council is advisory only in current mode; flat entries follow V9.3H-SK routing.",
         "2️⃣ ENGINE ROUTES · H-SK / 9.3S / 8.4",
         *[f"{simple_asset(symbol)}: {routes.get(simple_asset(symbol), 'Unsupported / no configured hybrid route')}" for symbol in symbols],
         "",
         "Simple (BTC): H4 EMA20/50 + close alignment; M15 EMA9/21 pullback and previous-bar BOS, RVOL ≥1.10, displacement/no-chase; M5 shock check.",
-        f"SL max({BTC_PROFILE['sl_atr_1h']:g} H1 ATR, 0.25% price), skip >3%; NetRR ≥1.10; TP {BTC_PROFILE['tp_r']:g}R single. Context/time exits: 48h or 12h without 0.5R follow-through.",
+        f"SL max({BTC_PROFILE['sl_atr_1h']:g} H1 ATR, 0.25% price), skip >3%; NetRR ≥{1.10 if paper else .70:.2f}; TP {BTC_PROFILE['tp_r'] if paper else 1.12:g}R single. Context/time exits: 48h or 12h without 0.5R follow-through.",
         "",
         "H1 Special K (SOL/XAU): H4 EMA20/50 + price alignment; SK/signal direction and fresh EMA8/13 momentum or pullback/reclaim. H1 ADX>18, CHOP<55 base quality.",
         f"SOL ADX≥{sol['adx']:g} CHOP≤{sol['chop']:g}, Cost≤{sol['cost_r']:.2f}R; XAU RVOL≥{xau['rvol']:.2f}, Cost≤{xau['cost_r']:.2f}R.",
-        f"SL 1.5 H1 ATR; TP1 {sk_tp1:g}R 50% then BE; TP2 {sk_tp2:g}R.",
+        (f"SL 1.5 H1 ATR; TP1 {sk_tp1:g}R 50% then BE; TP2 {sk_tp2:g}R." if paper else "SL 1.5 H1 ATR; TP 1.12R gross (100%)."),
         "",
         "Strict SMC92 (9.3S SOL/XAU/CL; H-SK CL): H1 WMA10/20 + RSI/SMA, M15 structure, M5 AMD and sweep/MSS + IFVG zone and micro BOS/retest.",
-        f"Profile {profile.name}: Q≥{profile.quality_min:g} (SOL≥{strict_rules['SOL']['quality']:g}, also streak filter), zone≤12 bars, chase≤{profile.chase_atr:g} M5 ATR, NetRR≥{profile.min_net_rr:.2f}. CL Cost≤{cl_cost:.2f}R (H-SK) / {strict_rules['CL']['cost_r']:.2f}R (9.3S).",
-        f"SL structure 0.25–3% of price; TP1 {profile.tp1_r:g}R 50% → cost-aware BE lock; TP2 {profile.tp2_r:g}R. Closed-bar structure invalidation can exit.",
+        f"Profile {profile.name}: Q≥{profile.quality_min:g} (SOL≥{strict_rules['SOL']['quality']:g}, also streak filter), zone≤12 bars, chase≤{profile.chase_atr:g} M5 ATR, NetRR≥{profile.min_net_rr if paper else .70:.2f}. CL Cost≤{cl_cost:.2f}R (H-SK) / {strict_rules['CL']['cost_r']:.2f}R (9.3S).",
+        (f"SL structure 0.25–3% of price; TP1 {profile.tp1_r:g}R 50% → cost-aware BE lock; TP2 {profile.tp2_r:g}R. Closed-bar structure invalidation can exit." if paper else "SL structure 0.25–3% of price; TP 1.12R gross (100%). Closed-bar invalidation may exit early."),
         "",
         "V8.4 SMC84: H1 WMA10/20 + RSI/SMA; M15 structure + EMA20/ADX; M5 liquidity sweep/MSS, IFVG, BOS and retest/rejection. RSI, MACD, ADX, Bollinger score; KDJ veto.",
-        f"SL structure 0.25–3% of price, Cost≤{'.15' if paper else '.20'}R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R.",
+        (f"SL structure 0.25–3% of price, Cost≤0.15R; TP1 1.22R 50%, runner/BE or trail, TP2 1.68R." if paper else "SL structure 0.25–3% of price, Cost≤0.20R; TP 1.12R gross (100%)."),
         f"SMC quality base {BASE_QUALITY:g}; 2 losses in last 3 → {LOSS_QUALITY:g}; 3 losses → pause {LOSS_PAUSE_MIN}m. Current Q by symbol: " + (", ".join(f"{simple_asset(symbol)} {q[symbol]:g}" for symbol in symbols if symbol in q) or "N/A"),
         "",
         "3️⃣ AEGIS V2.2 · separate guard, NOT a voter",
@@ -2058,7 +2059,7 @@ async def main() -> None:
     if telegram_enabled:
         if epoch_created and paper:
             queue.put_nowait({"kind":"text","text":f"♻️ Adaptive Council — NEW PAPER ACCOUNT\nStarting balance: ${paper_account['starting_balance']:.2f} | Trades: 0 | Open positions: 0\nOld PAPER history and positions archived; no real order placed.\n/stats · /councilstats"})
-        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP 1.8R\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · TP1 1.5R (50%) / TP2 2.5R (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · TP1 1.35R / TP2 2.10R · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
+        queue.put_nowait({"kind":"text","text":f"🤖 Adaptive {'COUNCIL ACTIVE' if council_active else 'V9.3H-SK'} — {mode_text}\nSymbols: {', '.join(symbols)}\nBTC: V9.3 Simple 4H/M15 · TP {'1.8R' if paper else '1.12R 100%'}\nSOL/XAU: H1 Special K + 4H bias · SL 1.5 ATR · {'TP1 1.5R (50%) / TP2 2.5R' if paper else 'TP 1.12R 100%'} (new entries)\nSOL ADX≥22 CHOP≤50 · Cost≤{0.20 if paper else 0.25}R · XAU RVOL≥1.10 · Cost≤{0.22 if paper else 0.25}R\nCL: V9.2 Strict · {'TP1 1.35R / TP2 2.10R' if paper else 'TP 1.12R 100% | Min Net RR 0.70 all engines'} · Cost≤{0.18 if paper else 0.25}R\n{('Margin caps Simple/V8.4 '+str(margin)+'; SK/strict '+str(margin*.5)) if paper else ('Cross '+str(leverage)+'x | target ${}'.format(margin*leverage)+' | margin cap ${}'.format(margin)+' | SL risk cap ${}'.format(os.getenv('COUNCIL_LIVE_MAX_LOSS_USDT','5')))} · Max {max_positions} · existing active positions retain SL/TP\nAEGIS V2.2 Emergency Council · NORMAL / ELEVATED / CRITICAL · critical 15m + stable recovery · post-close 30m · AEGIS separate\n/stats · /councilstats · /logic · /help"})
 
     # First live reconciliation before any scanner is allowed to open a trade.
     if not paper:
@@ -2278,7 +2279,7 @@ async def main() -> None:
         except Exception as exc:
             logger.warning("[COUNCIL SHADOW | UNAVAILABLE] %s %s",symbol,type(exc).__name__)
     if not paper:logger.info("[LOSS GUARD LIVE] per-symbol net losing close 7200s | account peak drawdown 15%")
-    if not paper:logger.info("[COST LIVE] new entries V8.4=0.20R SK/CL=0.25R all NetRR>=1.10")
+    if not paper:logger.info("[COST LIVE] new entries single TP=1.12R gross close=100% | V8.4=0.20R SK/CL=0.25R all NetRR>=0.70")
     logger.info("[COUNCIL MODE] %s | 3 entry sources | AEGIS separate (not a vote) | legacy positions unchanged", "ACTIVE "+mode_text if council_active else "SHADOW ONLY")
     logger.info("[COUNCIL SHADOW] %s | legacy positions only when active | closed M5", "ENABLED" if council_enabled else "DISABLED")
     sk_task=asyncio.create_task(sk_history_worker())

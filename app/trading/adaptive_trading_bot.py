@@ -84,6 +84,7 @@ class Position:
     v92_m15_seen: str = ""
     v92_opposing_count: int = 0
     council_origin: str = ""
+    single_tp: bool = False
     council_reduced: bool = False
     council_last_review: int = -1
     council_opp_streak: int = 0
@@ -522,7 +523,8 @@ class TradingBot:
             event=self._manage_runner(i,live_price)
             if event:return event
             p=self.position
-            self.last_signal=f"MANAGE {p.style} {p.direction} | Q={p.quality_score:.0f} | SL={p.sl:.4f} | TP1={p.tp1:.4f} | TP2={p.tp2:.4f} | Runner={int(p.runner_active)}"
+            levels=f"TP={p.tp:.4f} (100%)" if p.single_tp else f"TP1={p.tp1:.4f} | TP2={p.tp2:.4f} | Runner={int(p.runner_active)}"
+            self.last_signal=f"MANAGE {p.style} {p.direction} | Q={p.quality_score:.0f} | SL={p.sl:.4f} | {levels}"
             return None
         self.counts["scans"]+=1
         if self.symbol_pause_until>time.time():

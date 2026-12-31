@@ -14,6 +14,21 @@ PROPOSED_LIMITS = {
     ("V9.3S", "CL"): .25,
 }
 MIN_NET_RR = 1.10
+LIVE_SINGLE_TP_R = 1.12
+LIVE_SINGLE_MIN_NET_RR = .70
+
+def single_tp_plan(plan):
+    """Reprice reward only. Keep entry and stop geometry unchanged."""
+    side=plan.get("side") or plan.get("direction")
+    entry=float(plan["entry"]); sl=float(plan["sl"])
+    sg=1 if side=="LONG" else -1 if side=="SHORT" else 0
+    risk=sg*(entry-sl)
+    if not sg or not math.isfinite(risk) or risk<=0 or min(entry,sl)<=0:
+        raise ValueError("Invalid single-TP geometry")
+    target=entry+sg*LIVE_SINGLE_TP_R*risk
+    if not math.isfinite(target) or target<=0:raise ValueError("Invalid target")
+    return dict(plan,tp=target,tp1=target,tp2=target,tp1_r=LIVE_SINGLE_TP_R,tp2_r=LIVE_SINGLE_TP_R,single_tp=True)
+
 
 def compare(version, asset, plan, old_reason, fee=.0006, slip=.0001):
     """Compare economics of unchanged geometry, not final trade eligibility."""
@@ -33,7 +48,7 @@ def compare(version, asset, plan, old_reason, fee=.0006, slip=.0001):
         band = ("EXCELLENT" if cost <= .15 else "GOOD" if cost <= .20 else
                 "ACCEPTABLE" if cost <= .25 else "ELEVATED" if cost <= .30 else "EXPENSIVE")
         proposed = ("COST_R_GATE" if cap is not None and cost > cap + 1e-12 else
-                    "NET_RR" if rr < MIN_NET_RR else "PASS")
+                    "NET_RR" if rr < (LIVE_SINGLE_MIN_NET_RR if plan.get("single_tp") else MIN_NET_RR) else "PASS")
         # Don't make a non-economic failure a hypothetical passing setup.
         if old_reason not in ("PASS", "COST_R_GATE", "NET_RR"):
             proposed = old_reason
