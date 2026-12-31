@@ -434,7 +434,8 @@ class Runner:
         if not geometry_ok and not getattr(self,'pilot',False):
             raise ValueError('unacceptable fill; exchange stop retained; manual review')
         p=dict(tp1_share=str(TP1_SHARE),tp2_r=TP2_R,entry_quote=str(live_entry),entry_bid=str(quote[1]),entry_ask=str(quote[2]),planned_risk_usdt=str(planned_risk),fill_risk_usdt=str(fill_risk) if fill_risk is not None else None,entry_fill_metadata=self.t.confirmed_fill_metadata(),market=market,side=side,qty=str(filled),initial_qty=str(filled),entry=str(fill),sl=str(sl),risk=str(actual_risk),tp1=tp1,tp2=tp2,trimmed=False,engine=d.selected,strategy_version='FIVE_V1',entry_votes=ballots,entry_order=oid,opened_at=int(time.time()),fixed_targets=True,exit_orders=[])
-        p.update(initial_sl=str(sl),initial_tp1=tp1,initial_tp2=tp2)
+        from council_policy import VERSION as council_version
+        p.update(initial_sl=str(sl),initial_tp1=tp1,initial_tp2=tp2,entry_policy=council_version)
         if entry_context:p['entry_context']=entry_context
         try:
             self._chart_frames=getattr(self,'_chart_frames',{})
@@ -704,7 +705,7 @@ async def run(core):
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
             ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | repeat entries enabled | max '+str(pilot_slots(t.env))+' open | Cross | Risk $3/$5' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
-        LOG.info('[EMA SYSTEM] V5.1 · Bitget · %s',mode)
+        LOG.info('[EMA SYSTEM] V5.2 · Bitget · %s',mode)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
         tg=LiveTelegram(ledger,mode,exchange=t.ex);tg.start()
@@ -721,7 +722,7 @@ async def run(core):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA SYSTEM] V5.1 · CONFIG PASS · %s  │  '
+                LOG.info('[EMA SYSTEM] V5.2 · CONFIG PASS · %s  │  '
                          'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s  │  '
                          'Cost ≤ %sR · net RR ≥ %s · TP1 1.22R (60%%) · TP2 %sR (40%%) · BE +0.15R  │  '
                          'Scan & vote 15M · health snapshot 5M · confirmed shock M5 fast vote · system 30M or change  │  '
@@ -738,6 +739,7 @@ async def run(core):
                     tg.mode='LIVE STARTUP BLOCKED'
                     tg.error(runtime_config)
         LOG.info('[EMA PLAN] use original levels immediately | review at 5m, retry pending at 10m | preserve SL')
+        LOG.info('[EMA ENTRY POLICY] V5.2 · Chief EMA V3.1B valid candidate >=3/5 · TH/REGIME/FIB/SMC >=4/5 · Chief priority · Veto and execution gates unchanged')
         LOG.info('[EMA EXIT POLICY] SL / TP1 / TP2 / opposite vote >=3 of 5 only (M15 or confirmed M5 shock + fresh quote)')
         last_audit = 0.0
         readiness = {}

@@ -333,6 +333,8 @@ def entry_details(row):
            f"  {levels_label} · SL {nfmt(initial_sl)} · TP1 {nfmt(row.get('initial_tp1',row.get('tp1')))} · TP2 {nfmt(row.get('initial_tp2',row.get('tp2')))}",
            f"  Opened: {utc(row.get('opened_at'))}",
            f"  Initial qty {nfmt(row.get('initial_qty'))} · Fill risk {usd(row.get('fill_risk_usdt'))} · NetRR {journal_number(e.get('net_rr'))} · CostR {journal_number(e.get('cost_r'))}"]
+    if ctx.get('entry_policy'):
+        lines.append(f"  Council {ctx['entry_policy']} · support {ctx.get('actual_support','?')}/5 · required {ctx.get('required_votes','?')}/5")
     lines.extend(vote_lines(ctx,row.get('entry_votes')))
     selected=ctx.get('selected')
     diag=ctx.get('diagnostics',{}).get(selected,{})
@@ -381,7 +383,7 @@ def render(snap,state,report,mode,age,detail=False):
     m=metrics(rows,matches)
     mtd=metrics([r for r in rows if utc(stamp(r.get('closed_at')),'%Y-%m')==now.strftime('%Y-%m')],matches)
     pos=snap.get('positions',[]);owned=state.get('positions',{})
-    lines=['📊 EMA HYBRID',f"Exchange: BITGET | Mode: {mode}",f"Stats since: {utc(report.get('since'))}",'',f'📌 OPEN POSITIONS ({len(pos)})',SEP]
+    lines=['📊 EMA HYBRID V5.2',f"Exchange: BITGET | Mode: {mode}",f"Stats since: {utc(report.get('since'))}",'',f'📌 OPEN POSITIONS ({len(pos)})',SEP]
     for p in pos:
         market=str(p.get('symbol','?'));side=str(p.get('holdSide','?'));o=next((x for x in owned.values() if x.get('market')==market and x.get('side')==side),None)
         entry,source=entry_display(o,p.get('openPriceAvg'))
@@ -448,7 +450,7 @@ def render(snap,state,report,mode,age,detail=False):
         idx=lines.index('🧬 BY STRATEGY VERSION')
         lines[idx:idx]=[f"Verified subset only: {m['n']-m['pending']}/{m['n']} closes | WR {m['verified_wr']} | Net {usd(m['verified_net'],signed=True)}",'']
     # Existing dual router is V3.1B plus TH V2.2; gold remains distinct.
-    version=lambda r:r.get('strategy_version') or ('XAU V1.1' if str(r.get('engine','')).startswith('XAU') else ('TH V2.2 + EMA V3.1B' if r.get('engine') in ('TH_V22','EMA_V31B') else 'UNKNOWN'))
+    version=lambda r:r.get('entry_policy') or r.get('strategy_version') or ('XAU V1.1' if str(r.get('engine','')).startswith('XAU') else ('TH V2.2 + EMA V3.1B' if r.get('engine') in ('TH_V22','EMA_V31B') else 'UNKNOWN'))
     vg=group_rows(rows,version,matches)
     if not rows:vg=[('DUAL_SELECTIVE_LIVE' if os.getenv('EMA_DUAL_POLICY','FIRST_VALID').strip().upper()=='SELECTIVE' else 'DUAL_FIRST_VALID_LIVE')+' (active): 0 closes | WR N/A | Net $0.00','XAU V1.1: 0 closes | WR N/A | Net $0.00']
     lines+=vg+['','🌐 BY SYMBOL',SEP]+group_rows(rows,lambda r:str(r.get('market','UNKNOWN')),matches)

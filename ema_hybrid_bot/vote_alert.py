@@ -1,4 +1,5 @@
 """Reporting only. Never recalculate signals or send exchange orders."""
+from council_policy import entry_required
 LABELS={'TH_V22':'Trend Hunter','EMA_V31B':'EMA V3.1B','REGIME':'Hybrid Regime','FIB':'EMA Fibonacci','SMC':'SMC Reversal'}
 DIR={1:'🟢 LONG',-1:'🔴 SHORT',0:'⚪ NEUTRAL'}
 
@@ -14,7 +15,7 @@ def lines(votes,plans,pair):
     for key,label in LABELS.items():
         side=votes[key]
         if key in plans:
-            why='★ '+str(setup[key])
+            why=f'★ {setup[key]} · {counts(side)}/5 (need {entry_required(key)})'
         else:
             why=basis[key]+(' ไม่ชัด' if not side else ' ขึ้น' if side==1 else ' ลง')
             if key=='TH_V22':why+=' · '+str(h.get('reason') or '')[:32]
@@ -30,7 +31,7 @@ def report(votes,plans,pair,d,ts):
           for k,label in LABELS.items()]
     return dict(vote_text=lines(votes,plans,pair),vote_time=stamp,vote_rows=rows,
                 vote_action=d.action,vote_reason=getattr(d,'reason',''),
-                vote_result='ผ่านโหวต รอตรวจความเสี่ยง' if d.action=='ENTER' else 'WAIT · '+d.reason,
+                vote_result=(f'PASS {LABELS.get(d.selected,d.selected)} · ต้อง {entry_required(d.selected)}/5 · รอตรวจความเสี่ยง' if d.action=='ENTER' else 'WAIT · '+d.reason),
                 vote_label=' / '.join(f'{LABELS[k]} {DIR[votes[k]]}' for k in plans))
 
 def caption(symbol,p,event,tf,entry,source,fmt):

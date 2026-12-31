@@ -1,6 +1,7 @@
 """Presentation only. All timestamps refer to candle close unless noted."""
 from datetime import datetime, timezone, timedelta
 from math import isfinite
+from council_policy import entry_required
 
 class Plans(dict):
     details=()
@@ -57,7 +58,12 @@ def scan(kind,symbol,ts,q,d,votes,plans):
     rows=[f"[EMA {kind} {tf}] {badge}{root} · {action} · {stamp:%H:%M} KST",
           f"LONG {count(1)} · SHORT {count(-1)} · NEUTRAL {count(0)} | {reason}",
           f"Px {num(q[0],2 if root in ('BTC','XAU') else 3)} · spread {num(10000*(q[2]-q[1])/q[0])} bps · closed bars"]
-    if plans:rows.append('Candidates '+', '.join(plans)+' | selected '+(d.selected or '-'))
+    if plans:
+        if kind in ('HEALTH VOTE','SHOCK VOTE'):
+            rows.append('Candidates '+', '.join(plans)+' | exit quorum 3/5')
+        else:
+            rows.append('Candidates '+', '.join(f'{k} {count(votes[k])}/5 (need {entry_required(k)})' for k in plans)
+                        +' | selected '+(d.selected or '-'))
     if plans.details:
         lines,gaps,filters=plans.details
         for k,line in lines:

@@ -3,6 +3,7 @@ from adaptive_v22 import execution_quality
 import asyncio
 import live_log
 import trade_journal
+from council_policy import CHIEF, EXIT_MIN, entry_required
 import logging
 LOG=logging.getLogger("ema_bitget_live")
 from dataclasses import dataclass
@@ -39,17 +40,18 @@ def decide(votes, plans, held=0, veto=''):
         return Decision('WAIT',veto or 'INVALID_BALLOT')
     count = list(votes.values()).count
     if held:
-        if count(-held)>=3:
+        if count(-held)>=EXIT_MIN:
             return Decision('EXIT','OPPOSITE_MAJORITY')
-        return Decision('HOLD','SUPPORTED' if count(held)>=3 else 'WATCH')
-    for side in (1,-1):
-        if count(side)<3:
-            continue
-        # Keep historical TH priority only for a tie between valid plans.
-        for name in ('TH_V22','EMA_V31B','REGIME','FIB','SMC'):
-            if votes[name]==side and name in plans:
-                return Decision('ENTER','MAJORITY',name,side,plans[name])
+        return Decision('HOLD','SUPPORTED' if count(held)>=EXIT_MIN else 'WATCH')
+    # Only an executable candidate from the chief can use 3/5.
+    # If several candidates qualify, the chief owns the plan, never an
+    # auxiliary engine borrowing the chief's lower threshold.
+    for name in (CHIEF,'TH_V22','REGIME','FIB','SMC'):
+        side=votes[name]
+        if side in (-1,1) and name in plans and count(side)>=entry_required(name):
+            return Decision('ENTER','MAJORITY',name,side,plans[name])
     return Decision('WAIT','NO_CONFIRMED_MAJORITY')
+
 
 def closed(frame, minutes, ts, minimum, session=False):
     step=minutes*60
@@ -181,12 +183,8 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0):
     if not nv.ready or not hv.ready or fd['reason']=='VOLATILITY_OR_DATA' or ('bias' not in rd and rd['reason']!='WAIT_GAP'):
         veto='DATA_OR_SHOCK'
     votes={name:int(side) for name,side in votes.items()}
-    if not held:
-        scores={'EMA_V31B':ns.get('score') or 0,'TH_V22':(getattr(hunter,'diagnostics',None) or {}).get('quality_score') or 0}
-        for name,standard in [('EMA_V31B',80),('TH_V22',85)]:
-            if name in plans and scores[name]<standard and list(votes.values()).count(votes[name])<4:
-                del plans[name]
-                filters[name]=('NEED_4_OF_5',scores[name])
+    # Keep valid candidate plans visible even when the council threshold
+    # is not met. The decision function enforces the origin-specific quorum.
     decision=decide(votes,plans,held,veto)
     try:
         reasons=dict(EMA_V31B=ns.get('arbitration'),TH_V22=(pair.hunter_status or {}).get('reason'),

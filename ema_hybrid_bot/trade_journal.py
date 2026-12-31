@@ -69,6 +69,10 @@ def snapshot(decision, votes, plans, ts, quote, data, *, tf='15M', shock=None, e
             'hunter_tf': '%sM/%sH' % (data[4], data[5] // 60),
         }
         if execution:
+            from council_policy import VERSION, entry_required
+            result['entry_policy']=VERSION
+            result['required_votes']=entry_required(decision.selected)
+            result['actual_support']=list(votes.values()).count(votes.get(decision.selected))
             result['execution'] = {k: scalar(v) for k, v in execution.items()}
         if shock is not None:
             result['shock'] = {k: scalar(getattr(shock,k,None)) for k in

@@ -15,8 +15,23 @@ class Consensus(unittest.TestCase):
                 self.assertEqual(health.action=='EXIT',vals.count(-side)>=3)
                 for name in fv.NAMES:
                     entry=fv.decide(votes,{name:100})
-                    self.assertEqual(entry.side==side,votes[name]==side and vals.count(side)>=3)
+                    self.assertEqual(entry.side==side,votes[name]==side and vals.count(side)>=(3 if name=='EMA_V31B' else 4))
                 self.assertEqual(fv.decide(votes,{},side,'SHOCK').action,'WAIT')
+
+    def test_chief_priority_all_candidate_subsets(self):
+        order=('EMA_V31B','TH_V22','REGIME','FIB','SMC')
+        for vals in product((-1,0,1), repeat=5):
+            votes=dict(zip(fv.NAMES,vals))
+            for flags in product((False,True), repeat=5):
+                plans={name:100+i for i,(name,yes) in enumerate(zip(order,flags)) if yes}
+                valid=[k for k in order if k in plans and votes[k] and vals.count(votes[k]) >= (3 if k==order[0] else 4)]
+                result=fv.decide(votes,plans)
+                if valid:
+                    self.assertEqual((result.action,result.selected,result.side,result.stop),
+                                     ('ENTER',valid[0],votes[valid[0]],plans[valid[0]]))
+                else:
+                    self.assertEqual(result.action,'WAIT')
+                self.assertEqual(fv.decide(votes,plans,veto='DATA_OR_SHOCK').action,'WAIT')
 
     def test_real_uploads(self):
         ts=1798502400//14400*14400

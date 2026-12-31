@@ -14,7 +14,7 @@ from bitget_real_history import chunks
 
 class Journal(unittest.TestCase):
     def setup_context(self):
-        votes=dict(zip(five_vote.NAMES,[-1,-1,0,-1,1]))
+        votes=dict(zip(five_vote.NAMES,[-1,-1,-1,-1,1]))
         plans=live_log.Plans(FIB=61.)
         plans.details=([('FIB','Fib 15M/1H · CANDIDATE | retest 1')],(0,0),{'FIB':('PASS',1.1)})
         pair=NS(native_status={'score':np.int64(80),'adx':np.nan},hunter_status={},hunter_signal=None)
@@ -33,6 +33,7 @@ class Journal(unittest.TestCase):
         self.assertEqual(encoded['diagnostics']['EMA_V31B']['score'],80)
         self.assertIsNone(encoded['diagnostics']['EMA_V31B']['adx'])
         self.assertEqual(encoded['execution']['net_rr'],1.1)
+        self.assertEqual((encoded['entry_policy'],encoded['required_votes'],encoded['actual_support']),('V5.2_CHIEF',4,4))
         votes['FIB']=0
         self.assertEqual(ctx['votes']['FIB'],-1)
 
