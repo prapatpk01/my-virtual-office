@@ -124,7 +124,7 @@ def indicators(m,q,h,now,*,bias=None):
     # First pullback at EMA9, subsequent levels one grid step deeper.
     first = c[-1] if trigger in ("OS_REBOUND","OB_REJECTION") else fast
     mid = first + {"LONG":1,"SHORT":-1,"PAUSE":0}[regime]*step
-    return dict(bar=m[-1][0],mid=mid,step=step,regime=regime,rsi=rsi,trigger=trigger,
+    return dict(bar=m[-1][0],mid=mid,step=step,prev_rsi=prev,regime=regime,rsi=rsi,trigger=trigger,
                 hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow),detail=detail)
 
 
@@ -449,9 +449,12 @@ async def run(config,telegram):
                            leverage=c["leverage"],hedge_mode=True,margin_mode="cross",
                            demo_trading=False,allow_live_trading=not paper)
     basket = paper is True and os.getenv("SENTINEL_BASKET_PAPER","true").lower()=="true"
-    if basket:
+    v33 = basket and os.getenv("SENTINEL_BASKET_V33_PAPER","false").lower()=="true"
+    if v33:
+        from .basket_grid_v33 import BasketGrid, RULE
+    elif basket:
         from .basket_grid import BasketGrid, RULE
-    prefix = ("SENTINEL BASKET V3.2 " if basket else "SENTINEL SMART GRID ")+mode+" | "
+    prefix = (("SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -475,7 +478,7 @@ async def run(config,telegram):
             await notify("Legacy positions open, staying on V1 until flat and restarted")
         if basket:
             grid.lock.close()
-            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v2_PAPER.json")
+            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
         grid.init_book()
         grid.telegram = telegram
         if telegram:

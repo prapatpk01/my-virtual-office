@@ -114,6 +114,9 @@ def basket_history(b):
 def basket_positions(b):
     from .basket_grid import leg_values
     a=b.get("basket")
+    v33=(a or {}).get("version")=="3.3"
+    if v33:
+        from .basket_grid_v33 import leg_values
     p=b.get("last")
     lines=[f"📍 POSITIONS · BTCUSDT · {stamp(b.get('sample'))} KST"]
     if not a:
@@ -129,7 +132,8 @@ def basket_positions(b):
     times=a.get("times") or [None]*n
     lines.extend([f"{side} · {n}/5 ไม้ · {b.get('entry_reason','—')}",
                   f"Market {p:,.1f} · Setup {a.get('setup') or '—'}",
-                  "Exit: รายไม้เมื่อสุทธิ > 0.45R" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด > 0"])
+                  ("Exit: รายไม้เมื่อสุทธิ > 0.45R" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด > 0") if not v33 else
+                  f"Exit: รายไม้ {a.get('target',.60):.2f}R · Trail 0.45R (ระยะ 0.15R)" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด ≥ 0.15R"])
     total_net=0.0
     for i,entry in enumerate(a["fills"]):
         net,risk,tp=leg_values(a,entry,p)
@@ -151,7 +155,10 @@ def basket_positions(b):
                   f"Basket SL {a['stop']:,.1f} · งบเสี่ยง {a['risk']:.4f} USDT",
                   f"ระยะ Grid {b['step']:,.1f}"+(f" · ระดับถัดไป {a['fills'][0]-d*n*b['step']:,.1f}" if n<5 else " · เต็มแล้ว")])
     if n>=3:
-        lines.append(f"Basket Breakeven ≈ {v['tp']:,.1f} · ต้องสุทธิ > 0")
+        if not v33:
+            lines.append(f"Basket Breakeven ≈ {v['tp']:,.1f} · ต้องสุทธิ > 0")
+        else:
+            lines.append(f"Basket TP ≈ {v['tp']:,.1f} · สุทธิ ≥ 0.15R")
     else:
         lines.append("TP แยกรายไม้ตามที่แสดงด้านบน")
     lines.append("PnL สุทธิหลังต้นทุนจำลอง ณ ราคาล่าสุด")
