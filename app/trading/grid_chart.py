@@ -64,7 +64,19 @@ def _draw(path, rows, v, s, mode, key, step):
                     xycoords="axes fraction",textcoords="axes fraction",va="center",
                     fontsize=15,weight="bold",color=color,arrowprops=dict(arrowstyle="-",color=color))
     ax.set_xticks([])
-    if "macd" in s:
+    if "wt" in s:
+        from .basket_grid_wt import wave
+        first,second=zip(*list(wave(rows))[start:])
+        rs.plot(first,color=blue,lw=2)
+        rs.plot(second,color="#ffbf66",lw=2)
+        for y in (-53,53):
+            rs.axhline(y,color=muted,ls="--",lw=1)
+        label(.05,.258,f"WT1 {first[-1]:.1f}",13,blue)
+        label(.26,.258,f"WT2 {second[-1]:.1f}",13,"#ffbf66")
+        if s.get("vwap") is not None:
+            label(.48,.258,f"VWAP {s['vwap']:,.1f}",13,ink)
+            ax.axhline(s["vwap"],color=muted,ls=":",lw=1.5)
+    elif "macd" in s:
         from .basket_grid_v35 import macd
         line,signal,hist=zip(*list(macd(c))[start:])
         rs.bar(range(n),hist,color=[up if x>=0 else down for x in hist])

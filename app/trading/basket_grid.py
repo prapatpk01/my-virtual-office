@@ -1,6 +1,6 @@
 """Sentinel V3, paper only. One equal-size BTC basket, sampled prices."""
 import math
-from .smart_grid import Grid, BTC, positive, ema, FEE
+from .smart_grid import Grid, BTC, positive, ema, FEE, wt_text
 from .grid_stats import record
 
 TARGET_R = .45
@@ -92,7 +92,7 @@ def mark(b,p):
     return v,net,fees
 
 
-def advance(b,s,p,now):
+def advance(b,s,p,now,*,vwap=None):
     bar=s["bar"]
     b.update(last=p,sample=now)
     if b.get("basket"):
@@ -109,7 +109,7 @@ def advance(b,s,p,now):
             winners=[]
             for entry in a["fills"]:
                 gain,risk,_=leg_values(a,entry,p)
-                if gain>TARGET_R*risk+1e-12:
+                if gain>TARGET_R*risk+1e-12 or (vwap is not None and d*(p-vwap)>=0 and gain>1e-12):
                     winners.append((entry,gain))
             if len(winners)==v["count"]:
                 reason="TP"
@@ -203,7 +203,7 @@ class BasketGrid(Grid):
         event=self.process(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        indicator=f"MACD={s['macd']:.2f} hist={s['hist']:+.2f}" if "macd" in s else "DATA_WAIT" if s["trigger"]=="DATA_WAIT" else f"RSI4={s['rsi']:.1f}"
+        indicator=wt_text(s) if "wt" in s else f"MACD={s['macd']:.2f} hist={s['hist']:+.2f}" if "macd" in s else "DATA_WAIT" if s["trigger"]=="DATA_WAIT" else f"RSI4={s['rsi']:.1f}"
         self.summary=(f"Basket V{self.version} BTCUSDT {p:.1f} H1={s['hour']} {indicator} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):

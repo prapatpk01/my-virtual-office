@@ -79,9 +79,14 @@ def setup(hour,quarter,micro,fast,medium,slow,previous,rsi,body):
     return direction(hour,quarter,micro,fast,medium,slow,rsi),"PULLBACK"
 
 
-def closed(rows, period, now):
+def wt_text(s):
+    price=f"{s['vwap']:,.1f}" if s.get("vwap") is not None else "—"
+    return f"WT1 {s['wt']:.1f} WT2 {s['wt2']:.1f} VWAP {price}"
+
+
+def closed(rows, period, now, count=200):
     end = now//period*period
-    data = [r for r in rows if r[0] < end][-200:]
+    data = [r for r in rows if r[0] < end][-count:]
     if len(data)<60 or any(r[0]!=end-(len(data)-i)*period for i,r in enumerate(data)):
         raise ValueError("stale or missing bars")
     return data
@@ -219,7 +224,7 @@ class Grid(Live):
         snap = v.get("chart_signal") or self.signal
         if not self.telegram or not snap:
             return await self.notify(msg)
-        indicator=f"MACD {snap['macd']:.2f} Hist {snap['hist']:+.2f}" if "macd" in snap else f"RSI4 {snap['rsi']:.1f}"
+        indicator=wt_text(snap) if "wt" in snap else f"MACD {snap['macd']:.2f} Hist {snap['hist']:+.2f}" if "macd" in snap else f"RSI4 {snap['rsi']:.1f}"
         msg += (f"\nH1 {snap['hour']} | M15 {snap['quarter']} | M5 {snap['micro']}"
                 f"\n{indicator} | ATR14 {snap['atr']:.1f} | Grid {self.book['step']:.1f}")
         task = asyncio.create_task(self.send_chart(msg,mode,key,dict(v),dict(snap),
@@ -382,11 +387,12 @@ class Grid(Live):
         ms = int(now*1000)
         if self.signal and self.signal["bar"]==(ms//300000-1)*300000:
             return
-        m = await self.ex.fetch_ohlcv(BTC,"5m",limit=205)
+        count=getattr(self,"m5_count",200)
+        m = await self.ex.fetch_ohlcv(BTC,"5m",limit=count+5)
         q = await self.bias("15m",900000,ms)
         h = await self.bias("1h",3600000,ms)
         self.signal = indicators(m,None,None,ms,bias=(q,h))
-        self.candles = closed(m,300000,ms)
+        self.candles = closed(m,300000,ms,count)
 
     async def tick(self,now):
         b = self.book
@@ -460,8 +466,8 @@ async def run(config,telegram):
     elif v33:
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
-        from .basket_grid_v32_macd import BasketGrid, RULE
-    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 MACD ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+        from .basket_grid_wt import BasketGrid, RULE
+    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 WT ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:

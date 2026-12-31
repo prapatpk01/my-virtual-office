@@ -139,6 +139,8 @@ def basket_positions(b):
                   ("Exit: รายไม้เมื่อสุทธิ > 0.45R" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด > 0") if not v33 else
                   f"Exit: รายไม้ {a.get('target',.60):.2f}R · Trail 0.45R (ระยะ 0.15R)" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด ≥ 0.15R"])
     total_net=0.0
+    if a.get("wt") and n<=2:
+        lines.append("หรือกลับถึง VWAP เมื่อไม้กำไรสุทธิ" + (f" · {b['wt_vwap']:,.1f}" if b.get("wt_vwap") else ""))
     for i,entry in enumerate(a["fills"]):
         net,risk,tp=leg_values(a,entry,p)
         total_net+=net
@@ -186,14 +188,15 @@ def basket_stats(b,s,now):
            f"ต้นทุนจำลองรอบปิด {a.get('fees',0):.4f} (หักแล้ว)",
            f"ปิด {b['closed']} รอบ · ชนะ {w} แพ้ {l} เสมอ {f}",
            f"WR {wr} · PF {pf} · TP {a.get('TP',0)} SL {a.get('SL',0)} RSI {a.get('RSI',0)}"]
-    if b.get("macd_mode"):
+    if b.get("macd_mode") or b.get("wt_mode"):
         lines[-1]=lines[-1].split(" RSI ")[0]
     if b.get("setups"):
         lines.append(f"Structure exits {a.get('STRUCTURE',0)} · /setups")
     if b.get("sample") and now-b["sample"]>120:
         lines.append("⚠️ ข้อมูลเกิน 2 นาที")
     if s:
-        indicator=f"MACD {s['macd']:.2f} · Signal {s['signal_line']:.2f} · Hist {s['hist']:+.2f}" if "macd" in s else f"RSI4 {s['rsi']:.1f}"
+        from .smart_grid import wt_text
+        indicator=wt_text(s) if "wt" in s else f"MACD {s['macd']:.2f} · Signal {s['signal_line']:.2f} · Hist {s['hist']:+.2f}" if "macd" in s else f"RSI4 {s['rsi']:.1f}"
         lines.extend([f"H1 {s['hour']} · M15 {s['quarter']} · M5 {s['micro']}",
                       f"{indicator} · ATR {s['atr']:.1f} · {s['trigger']}"])
     if not b.get("basket"):
