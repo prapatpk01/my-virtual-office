@@ -466,8 +466,8 @@ async def run(config,telegram):
     elif v33:
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
-        from .basket_grid_wt import BasketGrid, RULE
-    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 WT ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+        from .basket_grid_multi import BasketGrid, RULE, analytics
+    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 MULTI ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -497,6 +497,8 @@ async def run(config,telegram):
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
+                if basket and not (v33 or v34 or v35) and cmd in ("/engines","/setups"):
+                    return await notify(analytics(grid.book))
                 if basket and (v35 or v34) and cmd=="/setups":
                     return await notify(analytics(grid.book))
                 if basket and cmd=="/positions":

@@ -27,7 +27,7 @@ def _draw(path, rows, v, s, mode, key, step):
     label(.05,.875,"BTCUSDT   5m",29)
     label(.55,.875,side+"   /   GRID "+key[-1],23,up if side=="LONG" else down)
     label(.05,.827,"     ".join(tf+"  "+s[k] for tf,k in (("H1","hour"),("M15","quarter"),("M5","micro"))),14)
-    label(.70,.827,s["trigger"].replace("_"," "),13,muted)
+    label(.65,.827,s["trigger"].replace("_"," "),10 if len(s["trigger"])>18 else 13,muted)
     ax=fig.add_axes([.05,.315,.72,.443],facecolor=panel)
     rs=fig.add_axes([.05,.108,.72,.135],facecolor=panel)
     n=48
