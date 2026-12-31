@@ -1203,7 +1203,7 @@ def strategy_logic_text(symbols, paper, council_active, max_positions, leverage,
         "1️⃣ COUNCIL · candidate / vote / veto",
         "V9.3H-SK → V9.3S → V8.4 (origin priority among candidates).",
         "Closed M5 review; entries require a fresh setup from at least one version and a matching 2/3 direction vote. Opposing candidates or clear strong conflict veto.",
-        "Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation.",
+        ("Stale/neutral opinions abstain. NORMAL can count duplicate model families; ELEVATED and adverse position review require independent confirmation." if paper else "V10 LIVE: 2 independent families, reject extended M5 or prior level before TP, elevated requires next M5 retest and fresh setup."),
         ("Candidate owns original SL/TP, not a blended stop." if paper else "Candidate owns original SL; every new LIVE position targets 1.12R gross, closes 100%, min net RR 0.70."),
         "" if council_active else "Council is advisory only in current mode; flat entries follow V9.3H-SK routing.",
         "2️⃣ ENGINE ROUTES · H-SK / 9.3S / 8.4",
@@ -2133,6 +2133,9 @@ async def main() -> None:
             tf_bucket[key] = bucket
         return closed
 
+    from trading.adaptive_v10_live import Gate
+    v10_gate=Gate()
+    if not paper:logger.info("[V10 LIVE] independent families >=2 | extension and prior level veto | elevated M5 retest")
     live_guard_risk = 0.
     live_entry_manual = False
     manual_status_logged = False
@@ -2575,6 +2578,8 @@ async def main() -> None:
                             retry=any(not o.fresh for o in ops) or not quote_fresh
                             if not retry:council_seen[symbol]=base_close
                             plan=plans.get(vote.origin) if vote.origin else None
+                            if not paper:
+                                vote=v10_gate.check(symbol,int(base_close),ops,emergency,all5,plan,vote)
                             event=bot.council_open(vote.origin,plan,vote,live_price,int(base_close),cash,equity,used,risk_usdt,margin,why=="PASS" and not managed_event and quote_fresh,live_risk_cap=None if paper else live_guard_risk) if plan else None
                             if event:
                                 council_seen[symbol]=base_close
@@ -2583,11 +2588,6 @@ async def main() -> None:
                                 latest_indicators[symbol]=ft
                                 council_health[symbol]=dict(position_id=bot._position_id(),mode=mode_text,action="ENTRY_APPROVED",support=vote.support,oppose=vote.opposing,independent=vote.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=vote.reason)
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
-                            if not paper and any(o.candidate for o in ops):
-                                try:
-                                    logger.info("[V10 SHADOW] %s bar=%s base=%s guard=%s observation=%s",symbol,base_close,vote.action,why,adaptive_v10_shadow.inspect(ops,emergency,all5,plan))
-                                except Exception:
-                                    logger.warning("[V10 SHADOW] observation unavailable")
                             if not quote_fresh:why="STALE_QUOTE"
                             elif plan and vote.action=="PASS" and not event and why=="PASS":why=bot.last_signal if bot.last_signal in {"FIXED_SIZE_RISK_CAP","INSUFFICIENT_MARGIN","INVALID_LIVE_SIZE","INVALID_LIVE_SIZING_MODE"} else "LOCAL_RISK_OR_REARM"
                             emergency_alert(symbol,emergency,ops,checks,vote,bot.position,all5,shock,live_price,why)
