@@ -2,7 +2,7 @@ import bisect,json
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "app"))
-from trading import basket_grid,basket_grid_v33,basket_grid_v34,smart_grid as g
+from trading import basket_grid,basket_grid_v33,basket_grid_v34,basket_grid_v35,smart_grid as g
 m=json.load(open(sys.argv[1]))
 if len(m)<=2412 or any(y[0]-x[0]!=300000 for x,y in zip(m,m[1:])):
     raise ValueError("Need contiguous Bitget 5m OHLCV with 2412 warmup bars")
@@ -11,7 +11,7 @@ def agg(ms):
     for r in m:groups.setdefault(r[0]//ms*ms,[]).append(r)
     return [[t,x[0][1],max(a[2] for a in x),min(a[3] for a in x),x[-1][4],sum(a[5] for a in x)] for t,x in groups.items() if len(x)==ms//300000]
 tf={ms:agg(ms) for ms in (300000,900000,3600000)}
-for bg in (basket_grid,basket_grid_v33,basket_grid_v34):
+for bg in (basket_grid,basket_grid_v33,basket_grid_v34,basket_grid_v35):
     b=dict(cash=300.,legs={},closed=0,cooldown=0)
     for t,p,*_ in m[2412:]:
         rows=[]

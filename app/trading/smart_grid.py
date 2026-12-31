@@ -219,8 +219,9 @@ class Grid(Live):
         snap = v.get("chart_signal") or self.signal
         if not self.telegram or not snap:
             return await self.notify(msg)
+        indicator=f"MACD {snap['macd']:.2f} Hist {snap['hist']:+.2f}" if "macd" in snap else f"RSI4 {snap['rsi']:.1f}"
         msg += (f"\nH1 {snap['hour']} | M15 {snap['quarter']} | M5 {snap['micro']}"
-                f"\nRSI4 {snap['rsi']:.1f} | ATR14 {snap['atr']:.1f} | Grid {self.book['step']:.1f}")
+                f"\n{indicator} | ATR14 {snap['atr']:.1f} | Grid {self.book['step']:.1f}")
         task = asyncio.create_task(self.send_chart(msg,mode,key,dict(v),dict(snap),
                                                    self.candles,self.book["step"]))
         self.chart_tasks.add(task)
@@ -451,13 +452,16 @@ async def run(config,telegram):
     basket = paper is True and os.getenv("SENTINEL_BASKET_PAPER","true").lower()=="true"
     v33 = basket and os.getenv("SENTINEL_BASKET_V33_PAPER","false").lower()=="true"
     v34 = basket and os.getenv("SENTINEL_BASKET_V34_PAPER","false").lower()=="true"
-    if v34:
+    v35 = basket and os.getenv("SENTINEL_BASKET_V35_PAPER","false").lower()=="true"
+    if v35:
+        from .basket_grid_v35 import BasketGrid, RULE, analytics
+    elif v34:
         from .basket_grid_v34 import BasketGrid, RULE, analytics
     elif v33:
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
         from .basket_grid import BasketGrid, RULE
-    prefix = (("SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL BASKET V3.2 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -481,13 +485,13 @@ async def run(config,telegram):
             await notify("Legacy positions open, staying on V1 until flat and restarted")
         if basket:
             grid.lock.close()
-            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v34_PAPER.json" if v34 else "/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
+            grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v35_PAPER.json" if v35 else "/data/btc_basket_v34_PAPER.json" if v34 else "/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
         grid.init_book()
         grid.telegram = telegram
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
-                if basket and v34 and cmd=="/setups":
+                if basket and (v35 or v34) and cmd=="/setups":
                     return await notify(analytics(grid.book))
                 if basket and cmd=="/positions":
                     return await telegram._send(prefix.rstrip(" |")+"\n"+basket_positions(grid.book),parse_mode="")

@@ -203,7 +203,8 @@ class BasketGrid(Grid):
         event=self.process(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        self.summary=(f"Basket V{self.version} BTCUSDT {p:.1f} H1={s['hour']} RSI4={s['rsi']:.1f} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
+        indicator=f"MACD={s['macd']:.2f} hist={s['hist']:+.2f}" if "macd" in s else "DATA_WAIT" if s["trigger"]=="DATA_WAIT" else f"RSI4={s['rsi']:.1f}"
+        self.summary=(f"Basket V{self.version} BTCUSDT {p:.1f} H1={s['hour']} {indicator} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
                       f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))

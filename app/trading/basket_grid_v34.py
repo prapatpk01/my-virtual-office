@@ -12,6 +12,10 @@ RULE = ("V3.4.1 PAPER | M5 range RSI4, trend RSI4 context only, IFVG confirmatio
 def evaluate(s,rows):
     base.evaluate(s,rows)
     filter_entries(s)
+    guard(s,rows)
+
+
+def guard(s,rows):
     o,h,l,c=map(float,rows[-1][1:5])
     ref=rows[-13:-1]
     up=c>max(float(x[2]) for x in ref)
@@ -48,7 +52,8 @@ def targets(a,s):
         return
     d=a["d"]
     fast,mid,slow=s["ema"]
-    trend=d*(fast-mid)>0 and d*(mid-slow)>0 and d*(s["rsi"]-50)>=10
+    momentum=d*s["hist"]>0 if "hist" in s else d*(s["rsi"]-50)>=10
+    trend=d*(fast-mid)>0 and d*(mid-slow)>0 and momentum
     a["target"]=.8 if trend and s.get("hour")==("LONG" if d==1 else "SHORT") else .65 if trend else .45
     a["basket_r"]=.15 if trend else .08
 

@@ -64,14 +64,23 @@ def _draw(path, rows, v, s, mode, key, step):
                     xycoords="axes fraction",textcoords="axes fraction",va="center",
                     fontsize=15,weight="bold",color=color,arrowprops=dict(arrowstyle="-",color=color))
     ax.set_xticks([])
-    changes=[b-a for a,b in zip(c,c[1:])]
-    values=[rsi4(changes[:j]) for j in range(start,len(c))]
-    rs.plot(values,color="#c7aeff",lw=2)
-    rs.set_ylim(0,100)
-    for threshold,color in ((30,up),(70,down)):
-        rs.axhline(threshold,color=color,ls="--",lw=1)
-        rs.text(n+3,threshold,str(threshold),color=color,va="center",fontsize=12)
-    label(.05,.258,f"RSI 4    {values[-1]:.1f}",14,"#c7aeff")
+    if "macd" in s:
+        from .basket_grid_v35 import macd
+        line,signal,hist=zip(*list(macd(c))[start:])
+        rs.bar(range(n),hist,color=[up if x>=0 else down for x in hist])
+        rs.plot(line,color=blue,lw=2)
+        rs.plot(signal,color="#ffbf66",lw=2)
+        label(.05,.258,f"MACD 12/26/9   {line[-1]:.2f}",13,blue)
+        label(.44,.258,f"Signal  {signal[-1]:.2f}",13,"#ffbf66")
+    else:
+        changes=[b-a for a,b in zip(c,c[1:])]
+        values=[rsi4(changes[:j]) for j in range(start,len(c))]
+        rs.plot(values,color="#c7aeff",lw=2)
+        rs.set_ylim(0,100)
+        for threshold,color in ((30,up),(70,down)):
+            rs.axhline(threshold,color=color,ls="--",lw=1)
+            rs.text(n+3,threshold,str(threshold),color=color,va="center",fontsize=12)
+        label(.05,.258,f"RSI 4    {values[-1]:.1f}",14,"#c7aeff")
     ticks=[1,12,24,36,47]
     rs.set_xticks(ticks,[datetime.fromtimestamp(data[i][0]/1000,timezone.utc).strftime("%H:%M") for i in ticks])
     stamp=datetime.fromtimestamp((data[-1][0]+300000)/1000,timezone.utc)

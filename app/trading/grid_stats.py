@@ -186,13 +186,16 @@ def basket_stats(b,s,now):
            f"ต้นทุนจำลองรอบปิด {a.get('fees',0):.4f} (หักแล้ว)",
            f"ปิด {b['closed']} รอบ · ชนะ {w} แพ้ {l} เสมอ {f}",
            f"WR {wr} · PF {pf} · TP {a.get('TP',0)} SL {a.get('SL',0)} RSI {a.get('RSI',0)}"]
+    if b.get("macd_mode"):
+        lines[-1]=lines[-1].split(" RSI ")[0]
     if b.get("setups"):
         lines.append(f"Structure exits {a.get('STRUCTURE',0)} · /setups")
     if b.get("sample") and now-b["sample"]>120:
         lines.append("⚠️ ข้อมูลเกิน 2 นาที")
     if s:
+        indicator=f"MACD {s['macd']:.2f} · Signal {s['signal_line']:.2f} · Hist {s['hist']:+.2f}" if "macd" in s else f"RSI4 {s['rsi']:.1f}"
         lines.extend([f"H1 {s['hour']} · M15 {s['quarter']} · M5 {s['micro']}",
-                      f"RSI4 {s['rsi']:.1f} · ATR {s['atr']:.1f} · {s['trigger']}"])
+                      f"{indicator} · ATR {s['atr']:.1f} · {s['trigger']}"])
     if not b.get("basket"):
         lines.append(f"ราคาล่าสุด {b['last']:,.1f} · {b.get('entry_reason','—')}" if b.get("last") else "รอราคา")
     if b["cooldown"]>now:
