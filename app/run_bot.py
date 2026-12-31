@@ -46,7 +46,7 @@ from trading.adaptive_council_shadow import Shadow as CouncilShadow
 from trading.adaptive_council_bot import CouncilPaperBot
 from trading.adaptive_council_live import CouncilLiveBot
 from trading.live_account_epoch import prepare_live_epoch
-from trading import adaptive_risk_guard
+from trading import adaptive_risk_guard, adaptive_v10_shadow
 from trading.live_execution_rules import OrderNotSent
 from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
     LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
@@ -1923,6 +1923,14 @@ async def main() -> None:
     blocked_external: set[str] = set()
     last_history_sync=0.0
 
+    def report_v10():
+        try:
+            for item in list(adaptive_v10_shadow.diagnostics(trades))[-10:]:
+                logger.info("[V10 VERIFIED AUDIT] %s",json.dumps(item))
+        except Exception:
+            logger.warning("[V10] history unavailable")
+    if not paper:report_v10()
+
     async def sync_closed_history():
         nonlocal last_history_sync
         if paper or exchange_id!="bitget" or live is None or time.monotonic()-last_history_sync<60:
@@ -1936,6 +1944,7 @@ async def main() -> None:
                     event["exchange_round_trip"]=data
                     event["accounting_version"]="live_verified"
                     save_json(ledger_path,trades[-2000:])
+                    report_v10()
             except Exception as exc:
                 logger.warning("Bitget history sync pending: %s",type(exc).__name__)
 
@@ -2574,6 +2583,11 @@ async def main() -> None:
                                 latest_indicators[symbol]=ft
                                 council_health[symbol]=dict(position_id=bot._position_id(),mode=mode_text,action="ENTRY_APPROVED",support=vote.support,oppose=vote.opposing,independent=vote.independent,votes=opinions,aegis=shock.score,aegis_direction=shock.direction,bar=int(base_close),reason=vote.reason)
                                 record_event(event);record_position_health(symbol,bot.position,live_price,ft,"ENTRY",event)
+                            if not paper and any(o.candidate for o in ops):
+                                try:
+                                    logger.info("[V10 SHADOW] %s bar=%s base=%s guard=%s observation=%s",symbol,base_close,vote.action,why,adaptive_v10_shadow.inspect(ops,emergency,all5,plan))
+                                except Exception:
+                                    logger.warning("[V10 SHADOW] observation unavailable")
                             if not quote_fresh:why="STALE_QUOTE"
                             elif plan and vote.action=="PASS" and not event and why=="PASS":why=bot.last_signal if bot.last_signal in {"FIXED_SIZE_RISK_CAP","INSUFFICIENT_MARGIN","INVALID_LIVE_SIZE","INVALID_LIVE_SIZING_MODE"} else "LOCAL_RISK_OR_REARM"
                             emergency_alert(symbol,emergency,ops,checks,vote,bot.position,all5,shock,live_price,why)
