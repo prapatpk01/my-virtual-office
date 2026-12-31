@@ -4,6 +4,7 @@ import json,sys
 import pandas as pd
 from hybrid_regime_v1_1 import allowed_session
 from v52_research import features,NAMES,FIELDS,council,protection,health_vote
+from v52_chief_research import decide as chief_decide
 
 FEE=.0006
 SLIP=.0001
@@ -20,7 +21,7 @@ def load(folder,s):
     o,h=features(x,s)
     return x.to_dict('index'),o.T.to_dict('series'),h.to_dict('index'),rates
 
-def replay(inputs,start,end,only=None,guard=True,manage=True,touch=False,weighted=True,confirm=2):
+def replay(inputs,start,end,only=None,guard=True,manage=True,touch=False,weighted=True,confirm=2,chief=False,min_bias=.5,health_m15=False):
     opened={}
     done=[]
     for t in pd.date_range(start,end,freq='5min',inclusive='left'):
@@ -34,8 +35,11 @@ def replay(inputs,start,end,only=None,guard=True,manage=True,touch=False,weighte
                 continue
             if t not in signals or not allowed_session(s+'USDT',t):continue
             row=signals[t]
+            origin=only
             d=council(row,only)
-            if not weighted and row.regime!='SHOCK':
+            if chief:
+                d,origin,_=chief_decide(row,min_bias=min_bias)
+            elif not weighted and row.regime!='SHOCK':
                 d=next((j for j in (1,-1) if sum(j*row[n]>0 for n in NAMES)>=3 and any(j*row[n]==1 for n in NAMES)),0)
             if not d:continue
             e=bar['open']*(1+d*SLIP)
@@ -43,15 +47,15 @@ def replay(inputs,start,end,only=None,guard=True,manage=True,touch=False,weighte
             risk=d*(e-stop)
             cost=2*(FEE+SLIP)*max(e,stop)
             if risk<=0 or cost/risk>.25 or (1.532*risk-cost)/(risk+cost)<1.05:continue
-            options.append((sum(max(0,d*row[n]) for n in NAMES),s,d,e,stop,risk,cost))
-        for _,s,d,e,stop,risk,cost in sorted(options,reverse=True):
+            options.append((sum(max(0,d*row[n]) for n in NAMES),s,d,e,stop,risk,cost,origin))
+        for _,s,d,e,stop,risk,cost,origin in sorted(options,reverse=True):
             if len(opened)>=2:break
             if s in ('BTC','SOL') and any(k in ('BTC','SOL') and p['d']==d for k,p in opened.items()):continue
             qty=min(400/e,3/(risk+cost))
             opened[s]=dict(s=s,d=d,e=e,stop=stop,r=risk,cost=cost/risk,qty=qty,net=-FEE*e*qty,
-                           peak=0.,tp=False,start=t,opposed=0)
+                           peak=0.,tp=False,start=t,opposed=0,origin=origin)
         for s,p in list(opened.items()):
-            bars,_,health,_=inputs[s]
+            bars,signals,health,_=inputs[s]
             if t not in bars:continue
             b=bars[t]
             d,e,r=p['d'],p['e'],p['r']
@@ -80,6 +84,12 @@ def replay(inputs,start,end,only=None,guard=True,manage=True,touch=False,weighte
                     sell(e+d*1.22*r if touch else close,.6)
                     p['tp']=True
                 votes=list(health[t+STEP].values())
+                if health_m15:
+                    # Sensitivity only. Evaluate opposition on completed M15
+                    # using the five directional ballots; no simulated M5 fast exit.
+                    next_signal=signals.get(t+STEP)
+                    votes=(list(chief_decide(next_signal,min_bias=min_bias,held=d)[2].values())
+                           if next_signal is not None else [])
                 p['peak']=max(p['peak'],now)
                 p['opposed']=p['opposed']+1 if health_vote(votes,d) else 0
                 if not reason and manage and p['opposed']>=confirm:
