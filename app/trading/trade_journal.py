@@ -6,7 +6,7 @@ from .aegis import candle
 
 def snapshot(bar,ops,decision,shock,emergency,inds,rows,cap=None,adverse=None):
     try:
-        fields="tss_bias structure_bias structure amd_phase trigger quality_score long_signal short_signal bias_4h ema9 ema21 atr atr_1h adx chop rvol rsi sk sk_signal macro bos choch ifvg_low ifvg_high sl".split()
+        fields="tss_bias structure_bias structure amd_phase trigger quality_score long_signal short_signal bias_4h ema9 ema21 atr atr_1h adx chop rvol rsi sk sk_signal macro bos choch ifvg_low ifvg_high sl poc val vah vwap profile_bars rejection engulf top bottom squeeze".split()
         def scalar(v):
             if hasattr(v,"item"):v=v.item()
             if isinstance(v,str):return v[:100]

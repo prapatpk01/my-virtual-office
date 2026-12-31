@@ -8,6 +8,7 @@ from collections import Counter
 from typing import Optional
 
 VERSIONS=("V9.3H-SK","V9.3S","V8.4")
+LIVE_VERSIONS=VERSIONS+("E4","E5")
 SIDES=("LONG","SHORT")
 
 @dataclass(frozen=True)
@@ -31,8 +32,9 @@ class Decision:
 
 def validated(opinions):
     d={x.version:x for x in opinions}
-    if len(opinions)!=3 or set(d)!=set(VERSIONS):raise ValueError("exactly one opinion per version required")
-    return tuple(d[x] for x in VERSIONS)
+    versions=LIVE_VERSIONS if len(opinions)==5 else VERSIONS
+    if len(opinions)!=len(versions) or set(d)!=set(versions):raise ValueError("exactly one opinion per version required")
+    return tuple(d[x] for x in versions)
 
 def entry(opinions,*,aegis_block=False,require_independent=True):
     v=validated(opinions)
@@ -46,6 +48,10 @@ def entry(opinions,*,aegis_block=False,require_independent=True):
     def out(action,why):return Decision(action,why,side,len(support),len(opp),candidates[0].version,independent)
     if aegis_block:return out("VETO","AEGIS_V2")
     if opp:return out("VETO","CLEAR_DIRECTION_CONFLICT")
+    if len(v)==5:
+        if len(support)<3 or independent<3:return out("WATCH","WAIT_3_INDEPENDENT")
+        if len({x.family for x in support if x.strong or x.candidate})<2:return out("WATCH","WAIT_2_STRONG")
+        return out("PASS","VOTE_3_OF_5")
     if len(support)<2:return out("WATCH","WAIT_2_OF_3")
     if require_independent and independent<2:return out("WATCH","WAIT_INDEPENDENT_VOTE")
     return out("PASS","VOTE_2_OF_3")
@@ -58,7 +64,7 @@ class ReviewState:
     reduced:bool=False
     pending:str=""
 
-def review(opinions,side,state,bar_id,*,aegis_adverse_critical=False):
+def review(opinions,side,state,bar_id,*,aegis_adverse_critical=False,structure_exit=False):
     """Review once per distinct CLOSED M5. A decision is not a filled order.
 
     Confirm a reduction through mark_filled only after execution/ledger ack.
@@ -76,6 +82,18 @@ def review(opinions,side,state,bar_id,*,aegis_adverse_critical=False):
     if state.last_bar>=0 and bar_id-state.last_bar!=300:state.opposing_streak=0
     state.last_bar=bar_id
     if state.pending:return out("HOLD","PENDING_EXECUTION_CONFIRMATION")
+    if len(v)==5:
+        if independent<3:
+            state.opposing_streak=0
+            return out("HOLD","NO_3_INDEPENDENT_OPPOSE")
+        state.opposing_streak+=1
+        if independent>=4 and structure_exit:
+            state.pending="EXIT"
+            return out("EXIT","STRUCTURE_BREAK_4_OF_5")
+        if aegis_adverse_critical or independent==5 or state.opposing_streak>=2:
+            state.pending="EXIT"
+            return out("EXIT","CONFIRMED_3_OF_5_OPPOSE")
+        return out("HOLD","WATCH_3_OF_5_OPPOSE")
     if len(opp)<2 or independent<2:
         state.opposing_streak=0
         return out("HOLD","NO_INDEPENDENT_MAJORITY")

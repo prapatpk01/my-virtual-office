@@ -91,7 +91,9 @@ class CouncilPaperBot(HybridSKBot):
         if not all(math.isfinite(x) and x>0 for x in (e,sl,t1,t2,price)) or abs(e-price)>1e-9*price or min(sg*(e-sl),sg*(t1-e),sg*(t2-t1))<0 or sg*(e-sl)<=0 or sg*(t1-e)<=0:return None
         style=plan["style"];profile=str(plan.get("profile") or "") if style=="SMC_MTF_V2" else ""
         if origin=="V8.4":profile=""
-        if style not in (SK,SIMPLE,"SMC_MTF_V2") or origin not in council.VERSIONS:return None
+        if origin in ("E4","E5"):
+            if self.paper or style!={"E4":"BREAKOUT","E5":"AUCTION"}[origin] or decision.independent<3:return None
+        elif style not in (SK,SIMPLE,"SMC_MTF_V2") or origin not in council.VERSIONS:return None
         if not all(math.isfinite(float(x)) for x in (cash,equity,used,risk_cap,margin_cap,self.leverage)) or min(cash,equity,risk_cap,margin_cap,self.leverage)<=0 or used<0:return None
         q=float(plan.get("quality",0));cycle=str(plan.get("cycle","") or "")
         if style=="SMC_MTF_V2":
@@ -202,6 +204,7 @@ class CouncilPaperBot(HybridSKBot):
     def native_council_manage(self,indicators,price):
         p=self.position
         if not p or not p.council_origin:return None
+        if p.council_origin in ("E4","E5"):return None
         if self.is_simple:
             why=simple.manage(dict(entry=p.entry,initial_sl=p.initial_sl,side=p.direction,opened_at=p.opened_at,mfe_price=p.entry+(1 if p.direction=="LONG" else -1)*p.mfe_price,profile="SIMPLE_PULLBACK_BTC"),price,time.time(),indicators or {})
             return self._close(price,why) if why!="HOLD" else None
@@ -211,11 +214,11 @@ class CouncilPaperBot(HybridSKBot):
         try:return TradingBot.on_bar(self,indicators,price=price)
         finally:self._observed_price=None
     @journaled
-    def apply_council_review(self,opinions,bar,price,adverse_critical=False,audit_inputs=None):
+    def apply_council_review(self,opinions,bar,price,adverse_critical=False,audit_inputs=None,structure_exit=False):
         p=self.position
         if not p or not p.council_origin or not math.isfinite(price) or price<=0:return None,None
         state=council.ReviewState(self._position_id(p),p.council_last_review,p.council_opp_streak,p.council_reduced)
-        dec=council.review(opinions,p.direction,state,bar,aegis_adverse_critical=adverse_critical)
+        dec=council.review(opinions,p.direction,state,bar,aegis_adverse_critical=adverse_critical,structure_exit=structure_exit)
         p.council_last_review=state.last_bar;p.council_opp_streak=state.opposing_streak
         def attach(ev):
             if audit_inputs:

@@ -83,7 +83,7 @@ def make_message(symbol, candles, bar_close, opinions, plans, vote, shock, *,
     """Snapshot a no-fill Council alert. Failure always preserves the text alert."""
     try:
         ops = _opinions(opinions, plans, emergency, checks or {})
-        mode = "SHADOW" if shadow else "PAPER"
+        mode = "SHADOW" if shadow else "LIVE" if len(ops)==5 else "PAPER"
         risk = (f"{shock.score}/100 {shock.direction}" if shock and shock.fresh else "M5 unavailable/stale")
         emergency_mode = emergency.mode if emergency else "N/A (shadow)"
         emergency_reason = emergency.reason if emergency else ""
@@ -91,7 +91,7 @@ def make_message(symbol, candles, bar_close, opinions, plans, vote, shock, *,
         lines = [
             f"📡 CANDIDATE / WATCH — {mode} | {symbol}",
             "NO ORDER PLACED · not a fill",
-            f"Council {vote.action} {vote.side} · {vote.support}/3 · opp {vote.opposing} · independent {vote.independent}",
+            f"Council {vote.action} {vote.side} · {vote.support}/{len(ops)} · opp {vote.opposing} · independent {vote.independent}",
             f"Origin: {vote.origin or 'none'} | {vote.reason}",
             f"Guard: {guard} | AEGIS {risk} (separate)",
             f"Emergency: {emergency_mode} {emergency_reason}".strip(),
@@ -202,10 +202,16 @@ def render_chart(item, path):
         def write(x,y,value,*,size=10,color=fg,weight="normal"):
             panel.text(x,y,value,transform=panel.transAxes,va="top",ha="left",color=color,fontsize=size,fontweight=weight)
         write(0,1,"COUNCIL DIRECTIONAL SCENARIOS",size=13,weight="bold")
-        write(0,.955,f"{d['action']} {d['side']}  |  support {d['support']}/3",size=11,weight="bold")
+        write(0,.955,f"{d['action']} {d['side']}  |  support {d['support']}/{len(item['opinions'])}",size=11,weight="bold")
         write(0,.915,f"Opposing {d['opposing']} · independent {d['independent']} · origin {d['origin'] or 'none'}",size=8.5,color=muted)
         write(0,.875,d["reason"],size=9,color="#fbbf24")
         for i,o in enumerate(item["opinions"]):
+            if len(item["opinions"])==5:
+                y=.815-i*.12
+                write(0,y,f"{o['version']} | {o['side']} | {o['strength']}",size=9,weight="bold")
+                write(0,y-.04,f"{o['family']} · Extra {o['extra']}",size=8,color=muted)
+                if o["plan"]:write(0,y-.075,_plan_text(o["plan"]),size=7)
+                continue
             y=.815-i*.195
             side=o["side"]
             color="#4ade80" if side=="LONG" else "#f87171" if side=="SHORT" else muted

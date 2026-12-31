@@ -130,9 +130,10 @@ def entry(opinions,emergency,checks,*,aegis_block=False):
     if emergency.mode=="CRITICAL":return replace(normal,action="VETO",reason="EMERGENCY_CRITICAL")
     supported=[o for o in opinions if o.fresh and o.side==normal.side and checks.get(o.side,{}).get(o.family,False)]
     n=len(supported);ind=len({o.family for o in supported})
-    if n<2 or ind<2 or normal.origin not in {o.version for o in supported}:
+    required=3 if len(opinions)==5 else 2
+    if n<required or ind<required or normal.origin not in {o.version for o in supported}:
         return replace(normal,action="WATCH",reason="EMERGENCY_WAIT_CONFIRMATION",support=n,independent=ind)
-    return replace(normal,reason="EMERGENCY_CONFIRMED_2_OF_3",support=n,independent=ind)
+    return replace(normal,reason="EMERGENCY_CONFIRMED_3_OF_5" if required==3 else "EMERGENCY_CONFIRMED_2_OF_3",support=n,independent=ind)
 
 def review_opinions(opinions,emergency,checks):
     """Normal votes remain original. In emergency weak votes may strengthen only
