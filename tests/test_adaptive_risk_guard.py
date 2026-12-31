@@ -51,3 +51,31 @@ class RiskGuard(unittest.TestCase):
                 self.assertLessEqual(calls[0][1]["risk_usdt"],cap+1e-8)
                 self.assertEqual(calls[0][1]["sl"],plan()["sl"])
                 self.assertAlmostEqual(calls[0][1]["tp2"],101.12)
+
+class OneEntryAuthorization(unittest.TestCase):
+    def test_only_once_and_expiry(self):
+        from trading.adaptive_risk_guard import (ONE_ENTRY_EXPIRES, one_entry_available,
+            one_entry_decision, reserve_one_entry)
+        now=ONE_ENTRY_EXPIRES-600
+        guard=evaluate(43.06,52.59,now,{})
+        self.assertTrue(one_entry_available({},now))
+        d,manual=one_entry_decision(guard,{},now,0,3.)
+        self.assertTrue(manual)
+        self.assertEqual((d.mode,d.risk,d.max_positions,d.reason),("ONE_ENTRY_OVERRIDE",3.,1,"PASS"))
+        self.assertEqual(d.state,guard.state)
+        # Reservation happens before an actual exchange submission and survives restart.
+        account=json.loads(json.dumps(reserve_one_entry({},now,"SOL")))
+        self.assertFalse(one_entry_available(account,now+1))
+        self.assertEqual(one_entry_decision(guard,account,now+1,0,3.),(guard,False))
+        with self.assertRaises(ValueError): reserve_one_entry(account,now+1,"BTC")
+        self.assertFalse(one_entry_available({},ONE_ENTRY_EXPIRES))
+    def test_existing_positions_and_no_increase_in_cap(self):
+        from trading.adaptive_risk_guard import ONE_ENTRY_EXPIRES,one_entry_decision
+        now=ONE_ENTRY_EXPIRES-10
+        guard=evaluate(43.06,52.59,now,{})
+        self.assertEqual(one_entry_decision(guard,{},now,1,3.),(guard,False))
+        self.assertEqual(one_entry_decision(guard,{},now,0,2.)[0].risk,2.)
+        self.assertEqual(one_entry_decision(guard,{},now,0,0.),(guard,False))
+        self.assertEqual(one_entry_decision(guard,{},ONE_ENTRY_EXPIRES,0,3.),(guard,False))
+        normal=evaluate(52,52.59,now,{})
+        self.assertEqual(one_entry_decision(normal,{},now,0,3.),(normal,False))

@@ -47,3 +47,30 @@ def evaluate(equity, peak, now, state):
         reason = "PASS"
     return Decision(mode, risk, count, dd, reason,
                     {"protect_until": until, "recovery_until": recovery, "mode": mode})
+
+# Operator-approved single-entry exception, limited to this exact window.
+# It never resets the peak, cooldown deadlines, or trade history.
+ONE_ENTRY_KEY = "manual_reentry_20261231_once"
+ONE_ENTRY_EXPIRES = 1798698720  # 15:32 KST
+
+def one_entry_available(account, now):
+    return (math.isfinite(now) and 0 < now < ONE_ENTRY_EXPIRES
+            and ONE_ENTRY_KEY not in account)
+
+def one_entry_decision(decision, account, now, open_positions, normal_cap):
+    """Only the account entry lock is overridden, not the underlying state."""
+    if (decision.mode != "PROTECT" or open_positions != 0
+            or not one_entry_available(account, now)
+            or not math.isfinite(normal_cap) or normal_cap <= 0):
+        return decision, False
+    return Decision("ONE_ENTRY_OVERRIDE", min(3., normal_cap), 1,
+                    decision.drawdown, "PASS", decision.state), True
+
+def reserve_one_entry(account, now, symbol):
+    """Return state to durably persist BEFORE invoking the exchange adapter.
+
+    Failed/uncertain attempts also consume this authorization; never retry blindly.
+    """
+    if not one_entry_available(account, now):
+        raise ValueError("Single-entry authorization expired or already consumed")
+    return dict(account, **{ONE_ENTRY_KEY: {"attempted_at": now, "symbol": str(symbol)}})

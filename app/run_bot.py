@@ -47,6 +47,7 @@ from trading.adaptive_council_bot import CouncilPaperBot
 from trading.adaptive_council_live import CouncilLiveBot
 from trading.live_account_epoch import prepare_live_epoch
 from trading import adaptive_risk_guard
+from trading.live_execution_rules import OrderNotSent
 from trading.paper_account_epoch import (prepare_paper_epoch, entry_after_reset,
     LEDGER_NAME, STATS_NAME, ACCOUNT_NAME, ACCOUNT_EPOCH)
 from trading import adaptive_council as council_policy
@@ -1547,6 +1548,23 @@ async def main() -> None:
                 if order_type.startswith("CLOSE_") and order_type != "CLOSE_PARTIAL"
                 else order_type
             )
+            if adapter_type.startswith("OPEN_"):
+                # Consume the one-shot authorization before calling the adapter.
+                # An uncertain or rejected attempt may NOT silently rearm it.
+                now=time.time()
+                available=adaptive_risk_guard.one_entry_available(paper_account,now)
+                if live_entry_manual and (not available or any(b.position_open for b in bots.values())):
+                    raise OrderNotSent("Manual one-entry authorization unavailable")
+                if available:
+                    try:
+                        next_account=adaptive_risk_guard.reserve_one_entry(paper_account,now,payload.get("symbol"))
+                        save_json(paper_account_path,next_account)
+                        paper_account.update(next_account)
+                    except Exception as exc:
+                        raise OrderNotSent("Manual one-entry state could not be persisted") from exc
+                    message=f"ADAPTIVE RISK GUARD | ONE ENTRY CONSUMED | {payload.get('symbol')} | automatic guard active for further entries"
+                    logger.info("[%s]",message)
+                    if telegram_enabled:queue.put_nowait({"kind":"text","text":message})
             result = live.execute(adapter_type, payload)
             if adapter_type in {"CLOSE_FULL", "CLOSE_PARTIAL"} and result is None:
                 raise RuntimeError(f"Exchange close failed for {payload.get('symbol')}")
@@ -2107,8 +2125,10 @@ async def main() -> None:
         return closed
 
     live_guard_risk = 0.
+    live_entry_manual = False
+    manual_status_logged = False
     def evaluate_account_guard(equity):
-        nonlocal live_guard_risk
+        nonlocal live_guard_risk, manual_status_logged
         now=time.time()
         peak=max(float(paper_account.get("v92_peak_equity",equity)),equity)
         old=paper_account.get("adaptive_risk_guard_v2",{})
@@ -2124,9 +2144,17 @@ async def main() -> None:
                      f"| {decision.reason}")
             logger.info("[%s]",message)
             if telegram_enabled:queue.put_nowait({"kind":"text","text":message})
+        if not manual_status_logged and adaptive_risk_guard.one_entry_available(paper_account,now):
+            manual_status_logged=True
+            message=("ADAPTIVE RISK GUARD | ONE ENTRY AUTHORIZED | next eligible setup only | "
+                     "max one attempt, risk <= $3 | expires 2026-12-31 15:32 KST | base guard unchanged")
+            logger.info("[%s]",message)
+            if telegram_enabled:queue.put_nowait({"kind":"text","text":message})
         return decision
 
     def portfolio_snapshot(symbol, side, aegis_block, now_utc, fresh):
+        nonlocal live_entry_manual,live_guard_risk
+        live_entry_manual=False
         cash=float(paper_account.get("starting_balance",1000.))+float(paper_account.get("realized_pnl",0.))
         equity=cash;used=0.
         for ss,bb in bots.items():
@@ -2156,6 +2184,10 @@ async def main() -> None:
         else:
             try:
                 decision=evaluate_account_guard(equity)
+                decision,live_entry_manual=adaptive_risk_guard.one_entry_decision(
+                    decision,paper_account,time.time(),sum(int(b.position_open) for b in bots.values()),
+                    float(os.getenv("COUNCIL_LIVE_MAX_LOSS_USDT","5")))
+                live_guard_risk=decision.risk
                 slot_limit=min(max_positions,decision.max_positions)
             except Exception:
                 logger.exception("[LIVE] risk guard state unavailable; entry blocked")
@@ -2545,7 +2577,7 @@ async def main() -> None:
                             if not quote_fresh:why="STALE_QUOTE"
                             elif plan and vote.action=="PASS" and not event and why=="PASS":why=bot.last_signal if bot.last_signal in {"FIXED_SIZE_RISK_CAP","INSUFFICIENT_MARGIN","INVALID_LIVE_SIZE","INVALID_LIVE_SIZING_MODE"} else "LOCAL_RISK_OR_REARM"
                             emergency_alert(symbol,emergency,ops,checks,vote,bot.position,all5,shock,live_price,why)
-                            logger.info("[COUNCIL %s | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | Emergency=%s | guard=%s | %s",mode_text,symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),emergency.mode,why,"OPEN" if event else "NO ENTRY")
+                            logger.info("[COUNCIL %s | SCAN] %s | %s | %s %s %d/3 independent=%d origin=%s | %s | AEGIS=%s | Emergency=%s | guard=%s | %s",mode_text,symbol,opinions,vote.action,vote.side,vote.support,vote.independent,vote.origin,vote.reason,shock.status(),emergency.mode,why+("/ONE_ENTRY_AUTHORIZED" if live_entry_manual and why=="PASS" else ""),"OPEN" if event else "NO ENTRY")
                             if telegram_enabled and any(o.candidate for o in ops) and not event:
                                 key=(symbol,vote.side,vote.action,vote.reason);ts=time.time()
                                 if ts-council_alerted.get(key,0)>=1800:
