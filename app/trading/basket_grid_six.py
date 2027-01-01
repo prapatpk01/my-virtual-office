@@ -60,10 +60,10 @@ def analytics(b):
     return five.analytics(b,NAMES)
 
 
-def drain(b,p,now):
-    # No ATR or entry patterns: only the existing positions' TP/SL can execute.
+def drain(b,p,now,*,close_legacy=False):
+    # No ATR or entry patterns: settle existing PAPER positions only.
     bar=(int(now)//300-1)*300000
-    events=eight.advance(b,dict(bar=bar,patterns=[]),p,now)
+    events=eight.advance(b,dict(bar=bar,patterns=[]),p,now,close_legacy=close_legacy)
     if not b["legs"]:
         b.pop("eight",None)
         b["used"]=bar
@@ -92,11 +92,11 @@ class BasketGrid(five.BasketGrid):
             raise RuntimeError("PAPER only")
         if self.book.get("eight"):
             p=positive((await self.ex.fetch_ticker(BTC))["last"])
-            events=drain(self.book,p,now)
-            self.summary=f"6E PAPER BTC {p:.1f} | legacy 8E exit-only | remaining {len(self.book['legs'])}"
+            events=drain(self.book,p,now,close_legacy=True)
+            self.summary=f"6E PAPER BTC {p:.1f} | legacy 8E PAPER settlement | remaining {len(self.book['legs'])} | Balance {self.book['cash']:.4f} USDT"
             self.book["entry_reason"]=self.summary
             self.save()
             for event in events:
-                await self.notify(event)
+                await self.notify(f"{event} | PAPER exit {p:.1f} | Balance {self.book['cash']:.4f} USDT")
             return
         await super().tick(now)

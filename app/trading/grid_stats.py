@@ -21,7 +21,7 @@ def record(b,key,v,now,reason,out=None,net=None,fee=None):
     a["gains"]+=max(net,0)
     a["losses"]+=max(-net,0)
     a["fees"]+=fee
-    a[reason]+=1
+    a[reason]=a.get(reason,0)+1
 
 
 def history(b):

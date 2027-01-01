@@ -47,3 +47,21 @@ class Six(unittest.TestCase):
             self.assertEqual(six.advance(b,s,50000-d*200,600),"ADD")
             s.update(m5_close=50000-d*500)
             self.assertEqual(six.advance(b,s,50000-d*1100,900),"CLOSE_SL")
+
+    def test_manual_paper_migration(self):
+        b=dict(cash=300.,closed=0,cooldown=0,legs={})
+        s=dict(bar=0,atr=100,hour="LONG",patterns=["E2_TEST_LONG"])
+        six.eight.advance(b,s,50000,0)
+        before=b["cash"]
+        pos=next(iter(b["legs"].values()))
+        expected=six.eight.pnl(pos,49950)
+        six.drain(b,49950,301,close_legacy=True)
+        self.assertFalse(b.get("eight"))
+        self.assertFalse(b["legs"])
+        self.assertEqual(b["history"][0]["reason"],"MIGRATION")
+        self.assertAlmostEqual(b["cash"],before+expected)
+        self.assertEqual(b["closed"],1)
+        self.assertEqual(b["results"]["MIGRATION"],1)
+        # Persisted state now enters normal six-engine logic.
+        next_signal=dict(hour="LONG",atr=100,bar=300000,patterns=["E6_SQUEEZE_LONG"],trigger="E6_SQUEEZE_LONG")
+        self.assertEqual(six.advance(b,next_signal,49950,601),"OPEN_E6_SQUEEZE_LONG")

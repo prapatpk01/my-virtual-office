@@ -69,7 +69,7 @@ def pnl(v,p):
     return v["qty"]*(v["d"]*(p-v["entry"])-COST*(p+v["entry"]))
 
 
-def advance(b,s,p,now):
+def advance(b,s,p,now,*,close_legacy=False):
     if b.get("basket"):
         event=old.advance(b,s,p,now)
         return [event] if event.startswith(("OPEN","CLOSE","PARTIAL","ADD")) else []
@@ -80,7 +80,7 @@ def advance(b,s,p,now):
     events=[]
     for key,v in list(legs.items()):
         net=pnl(v,p)
-        reason="SL" if v["d"]*(p-v["sl"])<=0 else "TP" if net>=v["risk"]*v["target"]-1e-10 else None
+        reason="SL" if v["d"]*(p-v["sl"])<=0 else "TP" if net>=v["risk"]*v["target"]-1e-10 else "MIGRATION" if close_legacy else None
         if reason:
             engine=v["engine"]
             record(b,key,v,now,reason,p,net,COST*v["qty"]*(p+v["entry"]))
@@ -97,7 +97,7 @@ def advance(b,s,p,now):
                 pauses[engine]=now+3600
             del legs[key]
             events.append(f"{reason} {key} {net:+.4f}")
-    for engine in NAMES:
+    for engine in (() if close_legacy else NAMES):
         if len(legs)>=8 or used.get(engine)==s["bar"] or now<max(pauses.get(engine,0),b.get("cooldown",0)):
             continue
         if s.get("detail")=="VOLATILITY_GUARD" or not s.get("atr"):
