@@ -105,10 +105,10 @@ def evaluate(s,rows):
     choose(s,hits)
 
 
-def advance(b,s,p,now,engines=NAMES):
+def advance(b,s,p,now,engines=NAMES,*,max_legs=wt.classic.DEFAULT_MAX_LEGS):
     b.setdefault("engines",{})
     a=b.get("basket")
-    event=wt.advance(b,s,p,now)
+    event=wt.advance(b,s,p,now,max_legs=max_legs)
     if event.startswith("OPEN_"):
         b["basket"].update(engine=s["trigger"].split("_")[0],signals=list(s["patterns"]))
     if event.startswith("CLOSE_") and a.get("engine") in engines:

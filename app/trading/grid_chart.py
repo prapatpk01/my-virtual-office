@@ -53,7 +53,8 @@ def _draw(path, rows, v, s, mode, key, step):
     hi=max([r[2] for r in data]+[p for _,p,_ in levels])
     pad=(hi-lo)*.12
     ax.set_ylim(lo-pad,hi+pad)
-    for i in range(-5,6):
+    cap=v.get("max_legs",5)
+    for i in range(-cap,cap+1):
         price=v["level"]+i*step
         if lo<=price<=hi:
             ax.axhline(price,color="#48627e",ls=":",lw=1,zorder=0)

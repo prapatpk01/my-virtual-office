@@ -138,7 +138,9 @@ def basket_positions(b):
     p=b.get("last")
     lines=[f"📍 POSITIONS · BTCUSDT · {stamp(b.get('sample'))} KST"]
     if not a:
-        return "\n".join(lines+["ไม่มีไม้เปิด · 0/5"])
+        cap=6 if b.get("six") else 5
+        return "\n".join(lines+[f"ไม่มีไม้เปิด · 0/{cap}"])
+    cap=a.get("max_legs",5)
     n=len(a["fills"])
     q=a["unit"]
     side="LONG" if a["d"]==1 else "SHORT"
@@ -148,7 +150,7 @@ def basket_positions(b):
     v=next(iter(b["legs"].values()))
     d=a["d"]
     times=a.get("times") or [None]*n
-    lines.extend([f"{side} · {n}/5 ไม้ · {b.get('entry_reason','—')}",
+    lines.extend([f"{side} · {n}/{cap} ไม้ · {b.get('entry_reason','—')}",
                   f"Market {p:,.1f} · Setup {a.get('setup') or '—'}",
                   (f"Exit: TP {a['target']:.2f}R · Trail 0.35R gap 0.15R" if n<=2 else f"Exit: Basket ≥ {a['basket_r']:.2f}R") if v34 else
                   ("Exit: รายไม้เมื่อสุทธิ > 0.45R" if n<=2 else "Exit: ปิดทั้งชุดเมื่อสุทธิไม้เปิด > 0") if not v33 else
@@ -168,13 +170,13 @@ def basket_positions(b):
                       f"TP ≈ {tp:,.1f} · SL {a['stop']:,.1f}" if n<=2 else f"Basket exit ≈ {v['tp']:,.1f} · SL {a['stop']:,.1f}",
                       f"Net PnL {net:+.4f} USDT · {net/risk:+.2f}R"])
     lines.extend(["","━━━━━━━━━━━━━━━━",
-                  f"Σ BASKET SUMMARY · {side} · {n}/5",
+                  f"Σ BASKET SUMMARY · {side} · {n}/{cap}",
                   f"Avg Entry {avg:,.1f}",
                   f"Total Qty {total_qty:.4f} BTC · Notional {total_qty*p:,.2f} USDT",
                   f"{color(total_net)} Open Net PnL {total_net:+.4f} USDT",
                   f"ทยอยปิด {realized:+.4f} · รวมรอบ ≈ {realized+total_net:+.4f} USDT",
                   f"Basket SL {a['stop']:,.1f} · งบเสี่ยง {a['risk']:.4f} USDT",
-                  f"ระยะ Grid {b['step']:,.1f}"+(f" · ระดับถัดไป {a['fills'][0]-d*n*b['step']:,.1f}" if n<5 else " · เต็มแล้ว")])
+                  f"ระยะ Grid {b['step']:,.1f}"+(f" · ระดับถัดไป {a['fills'][0]-d*n*b['step']:,.1f}" if n<cap else " · เต็มแล้ว")])
     if n>=3:
         if v34:
             lines.append(f"Basket TP ≈ {v['tp']:,.1f} · สุทธิ ≥ {a['basket_r']:.2f}R")

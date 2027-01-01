@@ -3,6 +3,8 @@ import math
 from .smart_grid import Grid, BTC, positive, ema, FEE, wt_text
 from .grid_stats import record
 
+DEFAULT_MAX_LEGS = 5
+SIX_MAX_LEGS = 6
 TARGET_R = .45
 COST = FEE + .0002  # extra estimated execution cost per side
 RULE = "H1 trend or RANGE (RSI4 or EMA21 band) | M5 closed RSI4 >=70 SHORT / <=30 LONG or EMA9/21 cross | pullback/reclaim/retest/BOS/CHoCH/IFVG/double bottom-top/hammer-star | SMC sweep MSS OB FVG supply demand premium discount OTE | 5 equal legs | 1-2 legs net >0.45R each | 3-5 net >0 together | risk 0.3% per basket"
@@ -87,12 +89,14 @@ def mark(b,p):
         tp=leg_values(a,a["fills"][-1],p)[2]
     v = dict(entry=avg,level=avg,qty=qty,side="long" if d==1 else "short",
              tp=tp,sl=a["stop"],count=len(a["fills"]))
+    if "max_legs" in a:
+        v["max_legs"]=a["max_legs"]
     b["legs"]={"basket"+str(v["count"]):v}
     b["floating"]=net
     return v,net,fees
 
 
-def advance(b,s,p,now,*,vwap=None):
+def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS):
     bar=s["bar"]
     b.update(last=p,sample=now)
     if b.get("basket"):
@@ -141,7 +145,11 @@ def advance(b,s,p,now,*,vwap=None):
             b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
             return "CLOSE_"+reason
         n=len(a["fills"])
-        if n<5 and d*(a["fills"][0]-p)>=n*b["step"]:
+        # Old baskets keep their original five-leg sizing and stop until closed.
+        cap=a.get("max_legs",DEFAULT_MAX_LEGS)
+        adverse=d*(a["fills"][0]-p)
+        at_grid=adverse>=n*b["step"] or (cap==SIX_MAX_LEGS and math.isclose(adverse,n*b["step"],rel_tol=0.,abs_tol=1e-8))
+        if n<cap and at_grid:
             if s["hour"] not in ("RANGE",v["side"].upper()) or s.get("detail")=="VOLATILITY_GUARD":
                 return "ADD_PAUSED"
             if d*(a["fills"][0]-p)>(n+.25)*b["step"]:
@@ -158,15 +166,20 @@ def advance(b,s,p,now,*,vwap=None):
     if entry_side(s)=="PAUSE":
         return s["trigger"]
     d=1 if entry_side(s)=="LONG" else -1
-    step=max(.004*p,.85*s["atr"])
-    stop=p-d*5*step
+    base_step=max(.004*p,.85*s["atr"])
+    # Fit the sixth leg inside the existing planned SL distance (5 original steps),
+    # rather than widening risk or sizing six legs using the five-leg budget.
+    step=base_step if max_legs==DEFAULT_MAX_LEGS else base_step*DEFAULT_MAX_LEGS/max_legs
+    stop=p-d*DEFAULT_MAX_LEGS*base_step
     risk=b["cash"]*.003
-    # Budget all five fills at the planned stop including estimated costs.
-    worst=sum((5-i)*step+COST*(p-d*i*step+stop) for i in range(5))
+    # Budget all intended fills at the planned stop including estimated costs.
+    worst=sum((max_legs-i)*step+COST*(p-d*i*step+stop) for i in range(max_legs))
     unit=math.floor(min(risk/worst,min(400,b["cash"]*3)/max(p,stop))*10000)/10000
     if unit<.0001 or unit*min(p,stop)<5:
         return "SIZE_BELOW_MINIMUM"
     b.update(used=bar,anchor=p,step=step,basket=dict(d=d,unit=unit,fills=[p],times=[now],opened=now,setup=s["trigger"],stop=stop,risk=risk))
+    if max_legs!=DEFAULT_MAX_LEGS:
+        b["basket"]["max_legs"]=max_legs
     mark(b,p)
     return "OPEN_"+s["trigger"]
 
@@ -224,7 +237,7 @@ class BasketGrid(Grid):
                  f"closed={b['closed']} cash={b['cash']:.3f}")
         if b.get("basket"):
             v=next(iter(b["legs"].values()))
-            summary+=f" {v['side']} {v['count']}/5 avg={v['entry']:.1f} net~{b['floating']:+.4f} TP={v['tp']:.1f} SL={v['sl']:.1f}"
+            summary+=f" {v['side']} {v['count']}/{v.get('max_legs',DEFAULT_MAX_LEGS)} avg={v['entry']:.1f} net~{b['floating']:+.4f} TP={v['tp']:.1f} SL={v['sl']:.1f}"
         if s.get("trigger")=="DATA_WAIT":
             summary+=" DATA_WAIT"
         return summary

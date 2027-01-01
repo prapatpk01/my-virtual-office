@@ -548,7 +548,7 @@ async def run(config,telegram):
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
         if six_mode:
-            await notify("START | BTCUSDT · Bitget | M5 closed · E1–E6 | 1 basket × 5 legs | risk 0.3% | scan 60s idle / 15s active · log 5m | /stats /engines /positions /history")
+            await notify(f"START | BTCUSDT · Bitget | M5 closed · E1–E6 | 1 basket × {report.SIX_MAX_LEGS} legs | risk 0.3% | scan 60s idle / 15s active · log 5m | /stats /engines /positions /history")
         else:
             await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
         last = None

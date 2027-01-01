@@ -1,6 +1,6 @@
 """Presentation only: Sentinel 6E PAPER dashboard and Railway event log."""
 from .grid_stats import stamp, color
-from .basket_grid import COST, leg_values
+from .basket_grid import COST, leg_values, DEFAULT_MAX_LEGS, SIX_MAX_LEGS
 
 TITLE = "SENTINEL GRID · V3.2 SIX · PAPER"
 ENGINES = {
@@ -8,6 +8,12 @@ ENGINES = {
     "E4": "VWAP 2σ reclaim", "E5": "BOS retest", "E6": "Volatility squeeze",
 }
 DIV = "━━━━━━━━━━━━━━━━"
+
+
+def basket_cap(b):
+    a=b.get("basket")
+    return a.get("max_legs",DEFAULT_MAX_LEGS) if a else SIX_MAX_LEGS
+
 DECISIONS = {
     "WAIT_SETUP": "ยังไม่มี Setup ที่ผ่านเงื่อนไข", "WAIT_H1": "โครงสร้าง H1 ยังไม่ชัด",
     "WAIT_NEW_BAR": "รอแท่ง M5 ใหม่", "VOLATILITY_GUARD": "ความผันผวนเกินเกณฑ์",
@@ -113,6 +119,7 @@ def overview(b, s, now):
         f"Equity ≈      {cash+floating:,.4f} USDT",
         f"{color(g-loss+partial)} Realized PnL {signed(g-loss+partial)} USDT",
         f"{color(floating)} Open Net PnL {signed(floating)} USDT",
+        f"Basket max {basket_cap(b)} ไม้"+(f" · รอบถัดไป {SIX_MAX_LEGS}" if basket_cap(b)!=SIX_MAX_LEGS else ""),
         "",
         "📈 PERFORMANCE · รอบที่บันทึกไว้ทั้งหมด",
         f"Closed {b.get('closed', 0)} · W {w} / L {l} / BE {f}",
@@ -174,9 +181,10 @@ def positions(b, now):
     a = b.get("basket")
     lines = ["📍 OPEN POSITIONS · BTCUSDT · PAPER", f"{stamp(b.get('sample'))} KST · Market {num(b.get('last'))}", DIV]
     if not a:
-        return "\n".join(lines+["⚪ FLAT · 0/5 ไม้", "ยังไม่มี Position เปิดอยู่", "", "Σ BASKET SUMMARY", "Avg Entry — · Total Qty 0.0000 BTC", "Open Net PnL +0.0000 USDT"])
+        return "\n".join(lines+[f"⚪ FLAT · 0/{SIX_MAX_LEGS} ไม้", "ยังไม่มี Position เปิดอยู่", "", "Σ BASKET SUMMARY", "Avg Entry — · Total Qty 0.0000 BTC", "Open Net PnL +0.0000 USDT"])
     fills, q, d = a["fills"], a["unit"], a["d"]
     n, p, stop = len(fills), b["last"], a["stop"]
+    cap=basket_cap(b)
     avg = sum(fills)/n
     qty = q*n
     side = "LONG" if d==1 else "SHORT"
@@ -186,7 +194,7 @@ def positions(b, now):
     sl_net = sum(leg_values(a,e,stop)[0] for e in fills)
     realized = a.get("realized",0.)
     times = a.get("times") or []
-    lines.extend([f"{direction(side)} · {n}/5 ไม้ · {a.get('engine') or 'LEGACY'}",
+    lines.extend([f"{direction(side)} · {n}/{cap} ไม้ · {a.get('engine') or 'LEGACY'}",
                   f"Setup {a.get('setup') or '—'} · {b.get('entry_reason','—')}",
                   f"Opened {stamp(a.get('opened'))} KST · อายุ {duration(a.get('opened'),now)}",
                   "Exit · รายไม้สุทธิ > 0.45R / VWAP เมื่อมีกำไร" if n<=2 else "Exit · ปิดพร้อมกันเมื่อสุทธิไม้เปิด > 0"])
@@ -197,7 +205,7 @@ def positions(b, now):
                       f"Opened {stamp(t)} KST · {duration(t,now)}",
                       (f"TP ≈ {num(tp)}" if n<=2 else f"Basket BE ≈ {num(be)}")+f" · SL {num(stop)}",
                       f"Net {signed(net)} USDT · {signed(net/risk if risk else None,2)}R · Risk {num(risk,4)} USDT"])
-    lines.extend(["", DIV, f"Σ BASKET SUMMARY · {direction(side)} · {n}/5",
+    lines.extend(["", DIV, f"Σ BASKET SUMMARY · {direction(side)} · {n}/{cap}",
                   f"Avg Entry {num(avg)} · Total Qty {qty:.4f} BTC",
                   f"Notional {num(qty*p,2)} USDT · Basket BE ≈ {num(be)}",
                   f"{color(total_net)} Open Net PnL {signed(total_net)} USDT",
@@ -206,10 +214,12 @@ def positions(b, now):
                   f"Basket SL {num(stop)} · งบเสี่ยง {num(a['risk'],4)} USDT",
                   f"Net ไม้เปิดที่ SL ≈ {signed(sl_net)} USDT",
                   f"Grid spacing {num(b.get('step'))}"])
-    if n<5:
+    if cap!=SIX_MAX_LEGS:
+        lines.append(f"รอบเดิม {cap} ไม้ · รอบใหม่ใช้ {SIX_MAX_LEGS} ไม้")
+    if n<cap:
         lines.append(f"Next grid ≈ {num(fills[0]-d*n*b['step'])} (เมื่อเงื่อนไขผ่าน)")
     else:
-        lines.append("Grid เต็ม 5/5")
+        lines.append(f"Grid เต็ม {cap}/{cap}")
     if a.get("breakout_level") is not None:
         lines.append(f"E5 breakout reference {num(a['breakout_level'])}")
     vwap = b.get("wt_vwap")
@@ -281,6 +291,7 @@ def scan_log(b,s,p,event):
     s=s or {}
     a=b.get("basket") or {}
     n=len(a.get("fills",[]))
+    cap=basket_cap(b)
     floating=b.get("floating",0.)
     hits=engine_hits(s)
     candidates=" ".join(f"{k}={v}" for k,v in hits.items())
@@ -289,14 +300,14 @@ def scan_log(b,s,p,event):
           f"H1={s.get('hour','—')} M15={s.get('quarter','—')} M5={s.get('micro','—')} | "
           f"WT={num(s.get('wt'))}/{num(s.get('wt2'))} VWAP={num(s.get('vwap'))} ATR={num(s.get('atr'))} | "
           f"{candidates} | setups={','.join(s.get('patterns',[])) or '—'} signal={s.get('trigger','WAIT_DATA')} action={event} | "
-          f"reason={decision(event,s,b)} | positions={n}/5")
+          f"reason={decision(event,s,b)} | positions={n}/{cap}")
     if n:
         avg=sum(a["fills"])/n
         if n<=2:
             target="tp_legs="+"/".join(num(leg_values(a,e,p)[2]) for e in a["fills"])
         else:
             target="basket_be="+num((a['d']+COST)*avg/(a['d']-COST))
-        next_grid=num(a["fills"][0]-a["d"]*n*b["step"]) if n<5 else "FULL"
+        next_grid=num(a["fills"][0]-a["d"]*n*b["step"]) if n<cap else "FULL"
         line+=(f" owner={a.get('engine','LEGACY')} side={'LONG' if a['d']==1 else 'SHORT'} qty={n*a['unit']:.4f}"
                f" avg={num(avg)} {target} sl={num(a['stop'])} next_grid={next_grid}"
                f" open_net={signed(floating)} round_net={signed(floating+a.get('realized',0.))}")
@@ -314,6 +325,7 @@ def trade_log(b,event):
                 f"net={signed(r['net'])} cost={num(r['fee'],4)} partial={signed(r.get('partial_net',0))} | "
                 f"hold={duration(r.get('opened'),r.get('closed'))} balance={b['cash']:.4f}")
     n=len(a["fills"])
+    cap=basket_cap(b)
     side="LONG" if a["d"]==1 else "SHORT"
     base=f"TRADE | {stamp(b.get('sample'))} KST | {'OPEN' if event.startswith('OPEN_') else event} | {a.get('engine','LEGACY')} {side} | setup={a.get('setup','—')} | "
     avg=sum(a["fills"])/n
@@ -327,4 +339,4 @@ def trade_log(b,event):
         target="tp_legs="+"/".join(num(leg_values(a,e,p)[2]) for e in a["fills"])
     else:
         target="basket_be="+num((a['d']+COST)*avg/(a['d']-COST))
-    return base+f"positions={n}/5 avg={num(avg)} {target} sl={num(a['stop'])} risk={num(a['risk'],4)} | open_net={signed(b.get('floating',0))} balance={b['cash']:.4f}"
+    return base+f"positions={n}/{cap} avg={num(avg)} {target} sl={num(a['stop'])} risk={num(a['risk'],4)} | open_net={signed(b.get('floating',0))} balance={b['cash']:.4f}"

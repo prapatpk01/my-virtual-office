@@ -22,7 +22,7 @@ def signal(tag="E2_PULLBACK_LONG",**kw):
 class ReportTests(unittest.TestCase):
     def test_empty_and_stale(self):
         b=book()
-        self.assertIn("0/5",report.positions(b,T))
+        self.assertIn("0/6",report.positions(b,T))
         self.assertIn("WR — · PF —",report.overview(b,None,T))
         self.assertIn("STALE / WAIT DATA",report.overview(b,None,T))
         self.assertIn("HISTORY · 0/10",report.history(b))
@@ -32,20 +32,21 @@ class ReportTests(unittest.TestCase):
     def test_positions_mark_and_dashboard_are_read_only(self):
         b=book()
         s=signal(vwap=49000)
-        for i,p in enumerate((50000,49800,49600,49400,49200)):
-            six.advance(b,s,p,T+i*60)
+        six.advance(b,s,50000,T)
+        for i in range(1,6):
+            self.assertEqual(six.advance(b,s,50000-i*b["step"],T+i*60),"ADD")
         before=copy.deepcopy(b)
-        result=report.positions(b,T+240)
+        result=report.positions(b,T+300)
         a=b["basket"]
-        self.assertEqual(result.count("POSITION #"),5)
-        self.assertIn("Avg Entry 49,600.0",result)
-        self.assertIn(f"Total Qty {5*a['unit']:.4f} BTC",result)
+        self.assertEqual(result.count("POSITION #"),6)
+        self.assertIn("Avg Entry 49,583.3",result)
+        self.assertIn(f"Total Qty {6*a['unit']:.4f} BTC",result)
         self.assertIn(f"Open Net PnL {b['floating']:+.4f}",result)
         self.assertIn("Basket BE ≈",result)
-        self.assertIn("Grid เต็ม 5/5",result)
+        self.assertIn("Grid เต็ม 6/6",result)
         self.assertIn("Net ไม้เปิดที่ SL",result)
         self.assertIn("E2 EMA trend pullback · ACTIVE",report.engines(b,s))
-        self.assertLess(result.index("POSITION #5"),result.index("BASKET SUMMARY"))
+        self.assertLess(result.index("POSITION #6"),result.index("BASKET SUMMARY"))
         self.assertEqual(b,before)
 
     def test_short_each_tp_and_next_grid(self):
@@ -57,7 +58,7 @@ class ReportTests(unittest.TestCase):
         result=report.positions(b,T+60)
         self.assertIn("🔴 SHORT",result)
         self.assertIn("Avg Entry 50,100.0",result)
-        self.assertIn("Next grid ≈ 50,400.0",result)
+        self.assertIn("Next grid ≈ 50,333.3",result)
         for e in a["fills"]:
             self.assertIn(f"TP ≈ {leg_values(a,e,50200)[2]:,.1f}",result)
 
@@ -81,7 +82,7 @@ class ReportTests(unittest.TestCase):
         six.advance(b,s,50000,T)
         self.assertIn("TRADE |",report.trade_log(b,"OPEN_E2_PULLBACK_LONG"))
         six.advance(b,s,49800,T+60)
-        self.assertIn("positions=2/5",report.trade_log(b,"ADD"))
+        self.assertIn("positions=2/6",report.trade_log(b,"ADD"))
         self.assertEqual(six.advance(b,s,50300,T+120),"PARTIAL_TP")
         self.assertEqual(b["last_partial"]["exit_detail"],"LEG_TARGET")
         self.assertIn("reason=LEG_TARGET",report.trade_log(b,"PARTIAL_TP"))
@@ -101,9 +102,10 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(b["history"][0]["exit_detail"],"VWAP_RETURN")
         b=book()
         s=signal(vwap=52000)
-        for i,p in enumerate((50000,49800,49600)):
-            six.advance(b,s,p,T+i*60)
-        self.assertEqual(six.advance(b,s,49900,T+180),"CLOSE_TP")
+        six.advance(b,s,50000,T)
+        for i in range(1,3):
+            self.assertEqual(six.advance(b,s,50000-i*b["step"],T+i*60),"ADD")
+        self.assertEqual(six.advance(b,s,49950,T+180),"CLOSE_TP")
         self.assertEqual(b["history"][0]["exit_detail"],"BASKET_POSITIVE")
 
     def test_stop_and_scan_decisions(self):
@@ -114,7 +116,7 @@ class ReportTests(unittest.TestCase):
         event=six.advance(b,s,49800,T+60)
         self.assertEqual(event,"ADD_PAUSED")
         text=report.scan_log(b,s,49800,event)
-        for token in ("SCAN","H1=LONG","M15=LONG","E5=LONG","action=ADD_PAUSED","M5 ยังไม่ยืนยัน","positions=1/5"):
+        for token in ("SCAN","H1=LONG","M15=LONG","E5=LONG","action=ADD_PAUSED","M5 ยังไม่ยืนยัน","positions=1/6"):
             self.assertIn(token,text)
         self.assertEqual(six.advance(b,s,49000,T+120),"CLOSE_SL")
         self.assertIn("reason=STOP_PRICE",report.trade_log(b,"CLOSE_SL"))
