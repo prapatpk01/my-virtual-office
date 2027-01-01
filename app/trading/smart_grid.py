@@ -494,9 +494,36 @@ async def run(config,telegram):
             grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v35_PAPER.json" if v35 else "/data/btc_basket_v34_PAPER.json" if v34 else "/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
         grid.init_book()
         grid.telegram = telegram
+        six_mode = basket and not (v33 or v34 or v35)
+        if six_mode:
+            from . import grid_report_six as report
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
+                if six_mode:
+                    now=time.time()
+                    b=grid.book
+                    sig=getattr(grid,"report_signal",None)
+                    reports=None
+                    if cmd=="/stats":
+                        reports=report.pages(b,sig,now)
+                    elif cmd in ("/engines","/setups"):
+                        reports=[report.TITLE+"\n"+report.engines(b,sig)]
+                    elif cmd=="/overview":
+                        reports=[report.overview(b,sig,now)]
+                    elif cmd=="/positions":
+                        reports=[report.TITLE+"\n"+report.positions(b,now)]
+                    elif cmd=="/history":
+                        reports=[report.TITLE+"\n"+report.history(b)]
+                    elif cmd=="/balance":
+                        reports=[report.TITLE+f"\n💰 Balance {b['cash']:.4f} USDT\nEquity ≈ {b['cash']+b.get('floating',0):.4f} USDT\nบัญชีจำลอง PAPER"]
+                    if reports is not None:
+                        if grid.summary.startswith("scan blocked"):
+                            reports[0]="⚠️ "+grid.summary+"\n"+reports[0]
+                        for page in reports:
+                            for part in report.chunks(page):
+                                await telegram._send(part,parse_mode="")
+                        return
                 if basket and not (v33 or v34 or v35) and cmd in ("/engines","/setups"):
                     return await notify(analytics(grid.book))
                 if basket and (v35 or v34) and cmd=="/setups":
@@ -513,21 +540,25 @@ async def run(config,telegram):
                     if cmd in ("/help","/logic"):
                         msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /history /positions /balance"
                         if basket:
-                            msg=RULE+" | /stats /history /positions /balance"
+                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /status" if six_mode else "")
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
+        if six_mode:
+            await notify("START | BTCUSDT · Bitget | M5 closed · E1–E6 | 1 basket × 5 legs | risk 0.3% | scan 60s idle / 15s active · log 5m | /stats /engines /positions /history")
+        else:
+            await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
         last = None
         failed = False
+        log_period=300 if six_mode else 900
         while True:
             try:
                 started = time.time()
                 await grid.tick(started)
-                if last is None or int(started)//900!=int(last)//900 or failed:
+                if last is None or int(started)//log_period!=int(last)//log_period or failed:
                     log.info("%s%s | scan=%ss",prefix,grid.summary,grid.interval(started))
                     last = started
                 failed = False

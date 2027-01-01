@@ -1,6 +1,7 @@
 """Classic E1-E5 basket with one additional volatility squeeze entry."""
 from . import basket_grid_multi as five
 from . import basket_grid_eight as eight
+from . import grid_report_six as report
 from .smart_grid import BTC, Grid, positive
 
 NAMES=dict(five.NAMES,E6="Volatility squeeze")
@@ -86,6 +87,14 @@ class BasketGrid(five.BasketGrid):
             super().init_book()
         self.book["six"]=True
         self.save()
+
+    def format_scan(self,b,s,p,event):
+        # Keep the actual scan's signal for dashboard reporting, including DATA_WAIT.
+        self.report_signal=s
+        return report.scan_log(b,s,p,event)
+
+    def format_trade(self,b,event):
+        return report.trade_log(b,event)
 
     async def tick(self,now):
         if self.conn.paper is not True:

@@ -100,21 +100,25 @@ def advance(b,s,p,now,*,vwap=None):
         d=a["d"]
         v,net,fees=mark(b,p)
         reason=None
+        exit_detail=None
         if d*(p-a["stop"])<=0 or net<=-a["risk"]:
             reason="SL"
+            exit_detail="STOP_PRICE" if d*(p-a["stop"])<=0 else "RISK_BUDGET"
         elif v["count"]>=3:
             if net>1e-12:
                 reason="TP"
+                exit_detail="BASKET_POSITIVE"
         else:
             winners=[]
             for entry in a["fills"]:
                 gain,risk,_=leg_values(a,entry,p)
                 if gain>TARGET_R*risk+1e-12 or (vwap is not None and d*(p-vwap)>=0 and gain>1e-12):
-                    winners.append((entry,gain))
+                    winners.append((entry,gain,"LEG_TARGET" if gain>TARGET_R*risk+1e-12 else "VWAP_RETURN"))
             if len(winners)==v["count"]:
                 reason="TP"
+                exit_detail=winners[0][2] if len({w[2] for w in winners})==1 else "MIXED_TP"
             elif winners:
-                entry,gain=winners[0]
+                entry,gain,exit_detail=winners[0]
                 idx=a["fills"].index(entry)
                 a.setdefault("times",[None]*len(a["fills"])).pop(idx)
                 a["fills"].remove(entry)
@@ -122,7 +126,7 @@ def advance(b,s,p,now,*,vwap=None):
                 a["realized"]=a.get("realized",0)+gain
                 a["costs"]=a.get("costs",0)+a["unit"]*COST*(entry+p)
                 a["partials"]=a.get("partials",0)+1
-                b["last_partial"]=dict(entry=entry,exit=p,net=gain)
+                b["last_partial"]=dict(entry=entry,exit=p,net=gain,exit_detail=exit_detail)
                 mark(b,p)
                 return "PARTIAL_TP"
         if reason:
@@ -133,7 +137,7 @@ def advance(b,s,p,now,*,vwap=None):
             b.setdefault("results",dict(w=0,l=0,flat=0,gains=0.,losses=0.,fees=0.,TP=0,SL=0,STRUCTURE=0))
             b["results"].setdefault("RSI",0)
             record(b,"basket"+str(v["count"]),v,now,reason,p,net,fees)
-            b["history"][0].update(opened=a.get("opened"),setup=a.get("setup"),count=v["count"],partials=a.get("partials",0),partial_net=a.get("realized",0))
+            b["history"][0].update(opened=a.get("opened"),setup=a.get("setup"),count=v["count"],partials=a.get("partials",0),partial_net=a.get("realized",0),exit_detail=exit_detail)
             b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
             return "CLOSE_"+reason
         n=len(a["fills"])
@@ -203,18 +207,31 @@ class BasketGrid(Grid):
         event=self.process(b,s,p,now)
         b["entry_reason"]=event
         self.save()
-        indicator=wt_text(s) if "wt" in s else f"MACD={s['macd']:.2f} hist={s['hist']:+.2f}" if "macd" in s else "DATA_WAIT" if s["trigger"]=="DATA_WAIT" else f"RSI4={s['rsi']:.1f}"
-        self.summary=(f"Basket V{self.version} BTCUSDT {p:.1f} H1={s['hour']} {indicator} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
-                      f"closed={b['closed']} cash={b['cash']:.3f}")
+        self.summary=self.format_scan(b,s,p,event)
         if b.get("basket"):
             k,v=next(iter(b["legs"].items()))
-            self.summary+=f" {v['side']} {v['count']}/5 avg={v['entry']:.1f} net~{b['floating']:+.4f} TP={v['tp']:.1f} SL={v['sl']:.1f}"
             if event=="PARTIAL_TP":
-                await self.notify(self.summary+f" leg net={b['last_partial']['net']:+.4f}")
+                await self.notify(self.format_trade(b,event))
             if event.startswith("OPEN") or event=="ADD":
-                await self.notify(self.summary)
+                await self.notify(self.format_trade(b,event))
                 await self.entry_alert(v)
         elif event.startswith("CLOSE"):
-            await self.notify(self.summary+f" net={b['history'][0]['net']:+.4f}")
+            await self.notify(self.format_trade(b,event))
+
+    def format_scan(self,b,s,p,event):
+        indicator=wt_text(s) if "wt" in s else f"MACD={s['macd']:.2f} hist={s['hist']:+.2f}" if "macd" in s else "DATA_WAIT" if s["trigger"]=="DATA_WAIT" else f"RSI4={s['rsi']:.1f}"
+        summary=(f"Basket V{self.version} BTCUSDT {p:.1f} H1={s['hour']} {indicator} signal={s['trigger']} setups={s.get('patterns',[])} {event} "
+                 f"closed={b['closed']} cash={b['cash']:.3f}")
+        if b.get("basket"):
+            v=next(iter(b["legs"].values()))
+            summary+=f" {v['side']} {v['count']}/5 avg={v['entry']:.1f} net~{b['floating']:+.4f} TP={v['tp']:.1f} SL={v['sl']:.1f}"
         if s.get("trigger")=="DATA_WAIT":
-            self.summary+=" DATA_WAIT"
+            summary+=" DATA_WAIT"
+        return summary
+
+    def format_trade(self,b,event):
+        if event=="PARTIAL_TP":
+            return self.summary+f" leg net={b['last_partial']['net']:+.4f}"
+        if event.startswith("CLOSE"):
+            return self.summary+f" net={b['history'][0]['net']:+.4f}"
+        return self.summary
