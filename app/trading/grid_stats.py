@@ -206,7 +206,7 @@ def basket_stats(b,s,now):
     if b.get("macd_mode") or b.get("wt_mode"):
         lines[-1]=lines[-1].split(" RSI ")[0]
     if "engines" in b:
-        lines.append("สถิติแยก E1–E8 · /engines" if b.get("eight") else "สถิติแยก E1–E5 · /engines")
+        lines.append("สถิติแยก E1–E6 · /engines" if b.get("six") else "สถิติแยก E1–E8 · /engines" if b.get("eight") else "สถิติแยก E1–E5 · /engines")
     if b.get("setups"):
         lines.append(f"Structure exits {a.get('STRUCTURE',0)} · /setups")
     if b.get("sample") and now-b["sample"]>120:

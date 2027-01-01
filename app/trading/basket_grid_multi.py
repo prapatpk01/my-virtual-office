@@ -101,13 +101,13 @@ def evaluate(s,rows):
     choose(s,hits)
 
 
-def advance(b,s,p,now):
+def advance(b,s,p,now,engines=NAMES):
     b.setdefault("engines",{})
     a=b.get("basket")
     event=wt.advance(b,s,p,now)
     if event.startswith("OPEN_"):
         b["basket"].update(engine=s["trigger"].split("_")[0],signals=list(s["patterns"]))
-    if event.startswith("CLOSE_") and a.get("engine") in NAMES:
+    if event.startswith("CLOSE_") and a.get("engine") in engines:
         key=a["engine"]
         row=b["history"][0]
         row.update(engine=key,signals=a["signals"])
@@ -120,9 +120,9 @@ def advance(b,s,p,now):
     return event
 
 
-def analytics(b):
+def analytics(b,engines=NAMES):
     lines=["ENGINES · closed baskets · net USDT"]
-    for k,name in NAMES.items():
+    for k,name in engines.items():
         r=b.get("engines",{}).get(k)
         if not r:
             lines.append(f"{k} {name} · 0 รอบ")
