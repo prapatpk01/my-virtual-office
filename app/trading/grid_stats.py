@@ -112,6 +112,21 @@ def basket_history(b):
 
 
 def basket_positions(b):
+    if b.get("eight"):
+        from .basket_grid_eight import pnl
+        legs=b["legs"]
+        lines=[f"POSITIONS · {len(legs)}/8 · BTCUSDT PAPER"]
+        for key,v in legs.items():
+            lines.append(f"{key} {v['side'].upper()} · {stamp(v['opened'])} KST · {v['setup']}\n"
+                         f"Entry {v['entry']:,.1f} × {v['qty']:.4f} BTC · TP {v['tp']:,.1f} · SL {v['sl']:,.1f}\n"
+                         f"Risk {v['risk']:.2f} USDT · TP {v['target']:.2f}R · net {pnl(v,b['last']):+.4f}")
+        for side in ("long","short"):
+            group=[v for v in legs.values() if v["side"]==side]
+            if group:
+                qty=sum(v["qty"] for v in group)
+                avg=sum(v["entry"]*v["qty"] for v in group)/qty
+                lines.append(f"Σ {side.upper()} Avg Entry {avg:,.1f} · {qty:.4f} BTC")
+        return "\n".join(lines)
     from .basket_grid import leg_values
     a=b.get("basket")
     v33=(a or {}).get("version")=="3.3"
@@ -191,7 +206,7 @@ def basket_stats(b,s,now):
     if b.get("macd_mode") or b.get("wt_mode"):
         lines[-1]=lines[-1].split(" RSI ")[0]
     if "engines" in b:
-        lines.append("สถิติแยก E1–E5 · /engines")
+        lines.append("สถิติแยก E1–E8 · /engines" if b.get("eight") else "สถิติแยก E1–E5 · /engines")
     if b.get("setups"):
         lines.append(f"Structure exits {a.get('STRUCTURE',0)} · /setups")
     if b.get("sample") and now-b["sample"]>120:
