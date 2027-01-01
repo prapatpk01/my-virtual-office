@@ -6,6 +6,8 @@ from .smart_grid import BTC, Grid, positive
 NAMES=dict(five.NAMES,E6="Volatility squeeze")
 RULE=five.RULE.replace("V3.2 MULTI","V3.2 SIX").replace(" | one signal"," · E6 Volatility squeeze | one signal")
 
+RULE += " | E5 adds require closed M5 holding original breakout"
+
 
 def squeeze(rows):
     if len(rows)<141:
@@ -27,16 +29,31 @@ def squeeze(rows):
 
 def evaluate(s,rows):
     five.evaluate(s,rows)
+    s["m5_close"]=rows[-1][4]
+    s.pop("breakout_level",None)
     if s["trigger"] in ("WAIT_H1","VOLATILITY_GUARD"):
         return
     side=squeeze(rows)
     if side and s["hour"] in (side,"RANGE"):
         five.choose(s,s["patterns"]+["E6_SQUEEZE_"+side])
 
+    if s["trigger"].startswith("E5_"):
+        direction=1 if s["trigger"].endswith("_LONG") else -1
+        s["breakout_level"]=five.breakout_level(rows,direction,s["atr"])
+
 
 def advance(b,s,p,now):
     b["six"]=True
-    return five.advance(b,s,p,now,NAMES)
+    basket=b.get("basket")
+    view=s
+    if basket and basket.get("engine")=="E5" and basket.get("breakout_level") is not None:
+        close=s.get("m5_close")
+        if close is None or basket["d"]*(close-basket["breakout_level"])<=0:
+            view=dict(s,detail="VOLATILITY_GUARD")  # Classic manager blocks adds only.
+    event=five.advance(b,view,p,now,NAMES)
+    if event.startswith("OPEN_E5_"):
+        b["basket"]["breakout_level"]=s.get("breakout_level")
+    return event
 
 
 def analytics(b):

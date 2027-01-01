@@ -34,3 +34,16 @@ class Six(unittest.TestCase):
         self.assertFalse(b["legs"])
         self.assertFalse(b.get("eight"))
         self.assertEqual(b["closed"],1)
+
+    def test_breakout_add_and_stop(self):
+        for d,side in ((1,"LONG"),(-1,"SHORT")):
+            b=dict(cash=300.,legs={},closed=0,cooldown=0)
+            tag="E5_BOS_RETEST_"+side
+            s=dict(hour=side,atr=100,bar=1,patterns=[tag],trigger=tag,breakout_level=50000-d*210)
+            six.advance(b,s,50000,0)
+            s.update(bar=2,m5_close=50000-d*220,breakout_level=1)
+            self.assertEqual(six.advance(b,s,50000-d*200,300),"ADD_PAUSED")
+            s.update(bar=3,m5_close=50000-d*195)
+            self.assertEqual(six.advance(b,s,50000-d*200,600),"ADD")
+            s.update(m5_close=50000-d*500)
+            self.assertEqual(six.advance(b,s,50000-d*1100,900),"CLOSE_SL")

@@ -54,7 +54,7 @@ def sweep_shift(rows,d,atr):
     return False
 
 
-def bos_retest(rows,d,atr):
+def breakout_level(rows,d,atr):
     hi,lo=(2,3) if d==1 else (3,2)
     last=rows[-1]
     for j in range(len(rows)-2,len(rows)-6,-1):
@@ -62,8 +62,12 @@ def bos_retest(rows,d,atr):
         if (d*rows[j][4]>level and rows[j][5]>sum(x[5] for x in rows[j-20:j])/20
                 and all(d*x[lo]>level+.15*atr for x in rows[j+1:-1])
                 and abs(d*last[lo]-level)<=.15*atr and d*last[4]>max(level,d*last[1])):
-            return True
-    return False
+            return d*level
+    return None
+
+
+def bos_retest(rows,d,atr):
+    return breakout_level(rows,d,atr) is not None
 
 
 def choose(s,hits):
