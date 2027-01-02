@@ -5,7 +5,7 @@ from .grid_stats import stamp,color
 from .grid_engine_stats import averages,counts
 from .grid_report_six import num,signed,percent,pf,duration,direction,chunks
 
-TITLE="SENTINEL · E2 DYNAMIC AVG V3.1 · PAPER"
+TITLE="SENTINEL · E2 DYNAMIC AVG V3.2 · PAPER"
 DIV="━━━━━━━━━━━━━━━━"
 ENGINES={"E2":"EMA Pullback + MACD"}
 
@@ -34,7 +34,7 @@ def overview(b,s,now):
         f"ATR {num(s.get('atr'))} · VWAP entry filter {s.get('vwap_mode',e2.ENTRY_VWAP_MODE).upper()}",
         f"EMA {'✓' if s.get('ema_confirm') else '—'} · MACD {'✓' if s.get('macd_confirm') else '—'}",
         f"Signal {s.get('trigger','WAIT_DATA')} · Action {b.get('entry_reason','WAIT_DATA')}",
-        f"1 active basket × 5 weighted positions · {e2.SIZING_MODE.upper()} 1/1/1/2/2 USDT · TP > 1.20R (1) / 0.80R (2–3) / 0.60R (4) / 0.40R (5)",
+        f"1 active basket × 5 weighted positions · {e2.SIZING_MODE.upper()} 1/1/1/2/2 USDT · TP > 1.20R (1) / 0.80R (2) / 0.65R (3) / 0.50R (4) / 0.30R (5)",
         "ADD gates -0.30/-0.40/-0.55/-0.72R · minimum delay 5/5/15/15m"]
     if b.get("restats_pending"):lines.append("🟠 RESTATS pending · รอปิดรอบเดิม")
     if b.get("cooldown",0)>now:lines.append(f"Cooldown ถึง {stamp(b['cooldown'])} KST")
@@ -60,7 +60,7 @@ def positions(b,now):
                   f"Opened {stamp(a['opened'])} KST · {duration(a['opened'],now)}",
                   f"ปิดพร้อมกันทั้งหมดเมื่อ Net Basket > {e2.target(a):.2f}R",
                   f"Model {a['entry_model']} · TP ladder "+ " / ".join(f"{x:.2f}R" for x in a.get("target_schedule",[e2.target(a)]))])
-    recovery=a.get("entry_model")==e2.VERSION
+    recovery=a.get("entry_model") in e2.RECOVERY_MODELS
     if recovery and n<5:
         info=e2.next_add(a,p,now)
         lines.extend([f"Next #{info['next_leg']} · {info['status']} · Grid {num(info['grid'])}",
@@ -116,14 +116,14 @@ def scan_log(b,s,p,event):
     a=b.get("basket");n=len(a["fills"]) if a else 0
     r,w,l,f,count,g,loss=perf(b)
     close=stamp((s["bar"]+s.get("bar_ms",e2.ENTRY_BAR_MS))/1000) if s.get("bar") is not None and s.get("trigger")!="DATA_WAIT" else "—"
-    msg=(f"SCAN | E2 DYNAMIC AVG V3.1 | BTCUSDT | M15 close={close} KST | px={p:.1f} | "
+    msg=(f"SCAN | E2 DYNAMIC AVG V3.2 | BTCUSDT | M15 close={close} KST | px={p:.1f} | "
          f"H1={s.get('hour','—')} M30={s.get('quarter','—')} EMA={s.get('ema_confirm',False)} "
          f"MACD={num(s.get('macd'),2)}/{num(s.get('signal_line'),2)} hist={signed(s.get('hist'),2)} VWAP_FILTER={s.get('vwap_mode',e2.ENTRY_VWAP_MODE).upper()} "
          f"signal={s.get('trigger','WAIT_DATA')} action={event} | positions={n}/5")
     if a:
         v=e2.values(a,p)
         msg+=f" | avg={num(v['avg'])} qty={v['qty']:.4f} qty_plan={','.join(f'{q:.4f}' for q in e2.qtys(a))} sizing={a.get('sizing_mode','legacy_equal')} grid={','.join(num(x) for x in a['levels'])} next={num(a['levels'][n]) if n<5 else 'FULL'} TP={num(v['tp'])} SL={num(a['stop'])} net={signed(v['net'])} R={signed(v['r'],3)}/{e2.target(a):.2f}"
-        if a.get("entry_model")==e2.VERSION and n<5:
+        if a.get("entry_model") in e2.RECOVERY_MODELS and n<5:
             info=e2.next_add(a,p,b.get("sample",0))
             msg+=f" | add_status={info['status']} add_R=-{info['gate']:.2f} add_px={num(info['threshold'])} wait={info['wait']:.0f}s"
     return msg+f" | balance={b['cash']:.4f} equity={b['cash']+b.get('floating',0):.4f} closed={count} WR={percent(w,count)} PF={pf(g,loss)} net_closed={signed(g-loss)}"

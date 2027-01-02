@@ -1,4 +1,5 @@
-import copy,sys,unittest
+import copy,sys,unittest,json,tempfile
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch,AsyncMock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
@@ -10,7 +11,7 @@ def sig(side="LONG",**kw):
     s.update(kw);return s
 
 def advance_v3(*args,**kwargs):
-    return e2.advance(*args,entry_model=e2.V3_VERSION,**kwargs)
+    return e2.advance(*args,entry_model=e2.V3_VERSION,target_schedule=e2.V31_TARGET_SCHEDULE,**kwargs)
 
 class SingleGrid(unittest.TestCase):
     def test_five_fixed_levels_and_averaging_long_short(self):
@@ -50,8 +51,8 @@ class SingleGrid(unittest.TestCase):
                 self.assertEqual(b["closed"],0)
                 self.assertEqual(advance_v3(b,s,v["tp"]+d*.01,4),"CLOSE_TP")
                 self.assertFalse(b["legs"])
-                r=b["history"][0];self.assertGreater(r["net_r"],e2.TARGET_SCHEDULE[n-1])
-                self.assertEqual(r["target_r"],e2.TARGET_SCHEDULE[n-1])
+                r=b["history"][0];self.assertGreater(r["net_r"],e2.V31_TARGET_SCHEDULE[n-1])
+                self.assertEqual(r["target_r"],e2.V31_TARGET_SCHEDULE[n-1])
                 self.assertEqual(r["count"],n);self.assertEqual(r["partials"],0)
                 self.assertAlmostEqual(b["cash"]-300,r["net"])
                 self.assertEqual(advance_v3(b,s,60000,5),"WAIT_NEW_BAR")
@@ -247,3 +248,34 @@ class RecoveryGrid(unittest.TestCase):
         self.assertIn("add_status=WAIT_ADD_TIME",report.scan_log(b,s,p,"WAIT_ADD_TIME"))
         self.assertEqual(e2.advance(cb,s,p,400),"ADD")
         self.assertEqual(len(cb["basket"]["fills"]),2)
+
+class VersionReset(unittest.IsolatedAsyncioTestCase):
+    async def test_v32_market_migration_archive_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bot=object.__new__(e2.BasketGrid);bot.path=Path(tmp)/"book.json"
+            bot.conn=SimpleNamespace(paper=True);bot.ex=SimpleNamespace(fetch_ticker=AsyncMock(return_value={"last":49975.}))
+            bot.book=book();e2.advance(bot.book,sig(),50000.,100.,entry_model=e2.V31_VERSION,target_schedule=e2.V31_TARGET_SCHEDULE)
+            bot.book["restats_pending"]=e2.RESET_EPOCH;bot.save=lambda:bot.path.write_text(json.dumps(bot.book))
+            bot.notify=AsyncMock()
+            self.assertTrue(await bot.settle_version_reset(1000.))
+            self.assertEqual(bot.book["cash"],300.);self.assertEqual(bot.book["closed"],0)
+            self.assertTrue(e2.restats.flat(bot.book));self.assertEqual(bot.book["auto_reset_epoch"],e2.RESET_EPOCH)
+            archive=json.loads((bot.path.parent/bot.book["previous_archive"]).read_text())
+            self.assertEqual(archive["closed"],1)
+            self.assertEqual(archive["history"][0]["reason"],"MIGRATION")
+            self.assertEqual(archive["history"][0]["exit"],49975.)
+            self.assertEqual(archive["history"][0]["entry_model"],e2.V31_VERSION)
+            self.assertEqual(archive["history"][0]["exit_detail"],"RESTATS_V32_PAPER_MARKET")
+            self.assertFalse(await bot.settle_version_reset(1001.))
+            self.assertEqual(bot.ex.fetch_ticker.await_count,1)
+
+    async def test_reset_requires_paper_and_valid_quote(self):
+        bot=object.__new__(e2.BasketGrid)
+        bot.conn=SimpleNamespace(paper=False)
+        bot.book=book();bot.book["restats_pending"]=e2.RESET_EPOCH
+        with self.assertRaises(RuntimeError):await bot.settle_version_reset(100.)
+        bot.conn.paper=True;e2.advance(bot.book,sig(),50000,1)
+        bot.ex=SimpleNamespace(fetch_ticker=AsyncMock(return_value={"last":0.}))
+        old=copy.deepcopy(bot.book)
+        with self.assertRaises(ValueError):await bot.settle_version_reset(100.)
+        self.assertEqual(old,bot.book)

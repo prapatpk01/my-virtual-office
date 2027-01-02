@@ -1,5 +1,6 @@
 """Single-engine EMA pullback PAPER grid; weighted five levels; fill-count-dependent basket exit."""
 import asyncio
+import copy
 import time
 from . import basket_grid as classic
 from . import basket_grid_six as legacy
@@ -13,24 +14,28 @@ from .smart_grid import BTC, Grid, positive, ema, indicators, closed
 
 NAMES={"E2":"EMA pullback + MACD"}
 CAP=5
-TARGET_SCHEDULE=(1.2,.8,.8,.6,.4)
+TARGET_SCHEDULE=(1.2,.8,.65,.5,.3)
+V31_TARGET_SCHEDULE=(1.2,.8,.8,.6,.4)
 WEIGHTED_LEGACY_TARGET_R=.85
 LEGACY_TARGET_R=.65
 COST=classic.COST
 LEGACY_VERSION="E2 SINGLE GRID V1"
 WEIGHTED_LEGACY_VERSION="E2 DYNAMIC AVG V2"
 V3_VERSION="E2 DYNAMIC AVG V3"
-VERSION="E2 DYNAMIC AVG V3.1"
+V31_VERSION="E2 DYNAMIC AVG V3.1"
+VERSION="E2 DYNAMIC AVG V3.2"
+RESET_EPOCH="sentinel-e2-v32-paper-2027-01-02-300"
 ADD_GATES=(.30,.40,.55,.72)
 ADD_DELAYS=(300,300,900,900)
 ENTRY_VWAP_MODE="off"
 ENTRY_BAR_MS=900000
-ENTRY_MODELS=(VERSION,V3_VERSION,WEIGHTED_LEGACY_VERSION,LEGACY_VERSION)
+RECOVERY_MODELS=(VERSION,V31_VERSION)
+ENTRY_MODELS=(VERSION,V31_VERSION,V3_VERSION,WEIGHTED_LEGACY_VERSION,LEGACY_VERSION)
 # Set the explicit dollar sizing interpretation before deployment.
 SIZING_MODE="margin"
 RULE=("E2 DYNAMIC AVG PAPER | H1/M30 trend + closed M15 EMA9/21/55 pullback or reclaim | "
       "MACD 12/26/9 histogram recovery (VWAP OFF) | 5 weighted grid levels (max 0.5% price / 0.85 ATR) | "
-      "amounts 1/1/1/2/2 USDT "+SIZING_MODE+" | net basket R > 1.2/0.8/0.8/0.6/0.4 by filled count | Loss Gate -0.30/-0.40/-0.55/-0.72R + delay 5/5/15/15m | actual sampled fill capped by original risk | planned common SL | no partial")
+      "amounts 1/1/1/2/2 USDT "+SIZING_MODE+" | net basket R > 1.2/0.8/0.65/0.50/0.30 by filled count | Loss Gate -0.30/-0.40/-0.55/-0.72R + delay 5/5/15/15m | actual sampled fill capped by original risk | planned common SL | no partial")
 
 def evaluate(s,rows,*,macd_mode="recovering",vwap_mode=ENTRY_VWAP_MODE):
     c=[float(r[4]) for r in rows]
@@ -74,8 +79,8 @@ def qtys(a):
     return list(a["qty_levels"]) if "qty_levels" in a else [a["unit"]]*CAP
 
 def target(a):
-    if a.get("entry_model") in (VERSION,V3_VERSION):
-        return a.get("target_schedule",TARGET_SCHEDULE)[len(a["fills"])-1]
+    if a.get("entry_model") in (VERSION,V31_VERSION,V3_VERSION):
+        return a.get("target_schedule",TARGET_SCHEDULE if a.get("entry_model")==VERSION else V31_TARGET_SCHEDULE)[len(a["fills"])-1]
     return a.get("target_r",LEGACY_TARGET_R if a.get("entry_model")==LEGACY_VERSION else WEIGHTED_LEGACY_TARGET_R)
 
 def values(a,p):
@@ -166,7 +171,7 @@ def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage
             return close_round(b,p,now,bar,"TP",f"BASKET_NET_{round(target(a)*100):03d}R")
         if a.get("entry_model")==LEGACY_VERSION:
             return "LEGACY_HOLD"  # older V1 basket settles without adding new exposure
-        if a.get("entry_model")==VERSION:
+        if a.get("entry_model") in RECOVERY_MODELS:
             return add_recovery(b,a,p,now)
         # Resting simulated limit levels: use each original price once; never recenter.
         # A crossed level fills at its stated limit (conservative vs sampled price).
@@ -191,7 +196,7 @@ def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage
     if sizing is None:return "SIZE_BELOW_MINIMUM_OR_BUDGET"
     if len(target_schedule)!=CAP or any(not 0<x<=10 for x in target_schedule):
         raise ValueError("invalid target schedule")
-    if entry_model not in (VERSION,V3_VERSION):raise ValueError("invalid new-entry model")
+    if entry_model not in (VERSION,V31_VERSION,V3_VERSION):raise ValueError("invalid new-entry model")
     if len(add_gates)!=CAP-1 or len(add_delays)!=CAP-1 or any(not 0<x<1 for x in add_gates) or any(x<0 for x in add_delays):
         raise ValueError("invalid add gates or delays")
     sizing.pop("target_r",None)
@@ -254,12 +259,12 @@ class BasketGrid(classic.BasketGrid):
         self.book["e2_single"]=True
         ensure(self.book,NAMES)
         self.reset_notice=None
-        if self.book.get("auto_reset_epoch")!=restats.RESET_EPOCH:
-            self.book["restats_pending"]=restats.RESET_EPOCH
+        if self.book.get("auto_reset_epoch")!=RESET_EPOCH:
+            self.book["restats_pending"]=RESET_EPOCH
         if self.book.get("restats_pending"):
             if restats.flat(self.book):
-                self.reset_notice=restats.reset(self,self.book["restats_pending"],time.time(),NAMES,six=False)
-            else:self.reset_notice="RESTATS pending | legacy PAPER positions closing under original TP/SL; no adds"
+                self.reset_notice=restats.reset(self,self.book["restats_pending"],time.time(),NAMES,six=False,epoch=RESET_EPOCH)
+            else:self.reset_notice="RESTATS pending | V3.2 one-time PAPER settlement at next fresh quote; no real order" if self.book["restats_pending"]==RESET_EPOCH else "RESTATS pending | PAPER basket will finish under its original plan"
         self.book.update(e2_single=True,six=bool(old_round(self.book)))
         self.save()
 
@@ -274,16 +279,57 @@ class BasketGrid(classic.BasketGrid):
             if not restats.flat(self.book):
                 self.book["restats_pending"]=token;self.save()
                 return "RESTATS pending | รอ Basket ปัจจุบันปิดตามแผน"
-            msg=restats.reset(self,token,now,NAMES,six=False)
+            msg=restats.reset(self,token,now,NAMES,six=False,epoch=RESET_EPOCH)
             self.book["e2_single"]=True;self.save()
             return msg
+
+    async def settle_version_reset(self,now):
+        """Explicit one-time V3.2 PAPER reset: settle simulated exposure, archive, then reset."""
+        if self.conn.paper is not True:raise RuntimeError("PAPER only")
+        original=self.book
+        if original.get("restats_pending")!=RESET_EPOCH:return False
+        if restats.flat(original):
+            msg=restats.reset(self,RESET_EPOCH,now,NAMES,six=False,epoch=RESET_EPOCH)
+        else:
+            p=positive((await self.ex.fetch_ticker(BTC))["last"])
+            b=copy.deepcopy(original);bar=(int(now*1000)//ENTRY_BAR_MS-1)*ENTRY_BAR_MS
+            b.update(last=p,sample=now)
+            a=b.get("basket")
+            if a and a.get("entry_model") in ENTRY_MODELS:
+                close_round(b,p,now,bar,"MIGRATION","RESTATS_V32_PAPER_MARKET")
+            elif a:
+                v,net,fees=classic.mark(b,p)
+                b["cash"]+=net;b["closed"]+=1
+                record(b,"basket"+str(v["count"]),v,now,"MIGRATION",p,net+a.get("realized",0),fees+a.get("costs",0))
+                row=b["history"][0];row.update(engine=a.get("engine","LEGACY"),count=v["count"],opened=a.get("opened"),setup=a.get("setup"),exit_detail="RESTATS_V32_PAPER_MARKET",max_legs=a.get("max_legs",5))
+                if a.get("engine"):record_engine(b,a["engine"],row)
+                b.update(legs={},basket=None,floating=0.)
+            elif b.get("eight"):
+                # Existing independent eight-engine PAPER legs; no new orders.
+                legacy.drain(b,p,now,close_legacy=True)
+            else:
+                raise RuntimeError("unrecognized PAPER exposure, no reset applied")
+            if not restats.flat(b):raise RuntimeError("PAPER settlement incomplete")
+            self.book=b
+            try:
+                msg=restats.reset(self,RESET_EPOCH,now,NAMES,six=False,epoch=RESET_EPOCH,used_bar=bar)
+            except Exception:
+                self.book=original
+                raise
+            msg=f"PAPER MIGRATION | simulated exit={p:.1f} old equity={b['cash']:.4f} | "+msg
+        self.book["e2_single"]=True
+        self.save()
+        await self.notify(msg)
+        return True
 
     async def tick(self,now):
         async with self.operation_lock():
             if self.conn.paper is not True:raise RuntimeError("PAPER only")
+            if self.book.get("restats_pending")==RESET_EPOCH:
+                await self.settle_version_reset(now)
             pending=self.book.get("restats_pending")
             if pending and restats.flat(self.book):
-                await self.notify(restats.reset(self,pending,now,NAMES,six=False))
+                await self.notify(restats.reset(self,pending,now,NAMES,six=False,epoch=RESET_EPOCH))
                 self.book["e2_single"]=True;self.save()
             if old_round(self.book):
                 p=positive((await self.ex.fetch_ticker(BTC))["last"])

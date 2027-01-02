@@ -28,7 +28,7 @@ def run(candles,days=30):
         e2.evaluate(s,a[0],vwap_mode="direction")
         return s
     scenarios={}
-    for name,schedule in (("fixed_085",(.85,)*5),("dynamic_v3",e2.TARGET_SCHEDULE)):
+    for name,schedule in (("fixed_085",(.85,)*5),("dynamic_v3",e2.V31_TARGET_SCHEDULE)):
         for path in ("open_only","O-H-L-C","O-L-H-C"):
             b=dict(cash=300.,legs={},closed=0,cooldown=0)
             scenarios[name+"_"+path]=dict(b=b,schedule=schedule,path=path,peak=300.,dd=0.,trades=[],opens=0,max_risk=0.)

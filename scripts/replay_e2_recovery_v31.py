@@ -27,12 +27,12 @@ def run(rows,days=30):
             s=dict(base);e2.evaluate(s,a[0],vwap_mode=mode);out[mode]=s
         return out
     scenarios={}
-    for name,model,mode in (("v3_baseline",e2.V3_VERSION,"direction"),("v31_vwap",e2.VERSION,"direction"),("v31_no_vwap",e2.VERSION,"off")):
+    for name,model,mode in (("v3_baseline",e2.V3_VERSION,"direction"),("v31_vwap",e2.V31_VERSION,"direction"),("v31_no_vwap",e2.V31_VERSION,"off")):
         for path in ("open_only","O-H-L-C","O-L-H-C"):
             b=dict(cash=300.,legs={},closed=0,cooldown=0)
             scenarios[name+"_"+path]=dict(b=b,model=model,mode=mode,path=path,peak=300.,dd=0.,trades=[],opens=0,maxrisk=0.)
     def sample(sc,s,p,t):
-        b=sc["b"];event=e2.advance(b,s,p,t,entry_model=sc["model"])
+        b=sc["b"];event=e2.advance(b,s,p,t,entry_model=sc["model"],target_schedule=e2.V31_TARGET_SCHEDULE)
         if event.startswith("OPEN"):
             sc["opens"]+=1;sc["maxrisk"]=max(sc["maxrisk"],b["basket"]["risk"])
         if event.startswith("CLOSE"):sc["trades"].append(dict(b["history"][0]))
@@ -43,7 +43,7 @@ def run(rows,days=30):
             a=b["basket"];n=len(a["fills"]);d=a["d"];v=e2.values(a,cur)
             levels=[a["stop"],v["tp"]+d*.000001]
             if n<5:
-                levels.append(e2.next_add(a,cur,t)["threshold"] if a["entry_model"]==e2.VERSION else a["levels"][n])
+                levels.append(e2.next_add(a,cur,t)["threshold"] if a["entry_model"] in e2.RECOVERY_MODELS else a["levels"][n])
             crossed=[x for x in levels if (cur<x<=p1 if p1>cur else p1<=x<cur)]
             if not crossed:break
             nxt=min(crossed) if p1>cur else max(crossed)

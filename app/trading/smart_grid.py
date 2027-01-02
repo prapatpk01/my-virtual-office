@@ -471,7 +471,7 @@ async def run(config,telegram):
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
         from .basket_grid_e2 import BasketGrid, RULE
-    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL E2 DYNAMIC AVG V3.1 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL E2 DYNAMIC AVG V3.2 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:

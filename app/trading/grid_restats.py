@@ -38,7 +38,7 @@ def archive(path,book,now):
             os.unlink(tmp)
 
 
-def reset(grid,token,now,engines,*,six=True):
+def reset(grid,token,now,engines,*,six=True,epoch=RESET_EPOCH,used_bar=None):
     if grid.conn.paper is not True:
         raise RuntimeError("PAPER reset only")
     b=grid.book
@@ -50,8 +50,9 @@ def reset(grid,token,now,engines,*,six=True):
     # Only replace the active book once the previous full JSON is durable.
     fresh=dict(cash=STARTING_BALANCE,starting_cash=STARTING_BALANCE,stats_since=now,
              legs={},basket=None,floating=0.,closed=0,cooldown=0,history=[],six=six,v2=True,
-             entry_reason="WAIT_DATA",auto_reset_epoch=RESET_EPOCH if token==RESET_EPOCH else applied,
+             entry_reason="WAIT_DATA",auto_reset_epoch=epoch if token==epoch else applied,
              previous_archive=snapshot.name)
+    if used_bar is not None:fresh["used"]=used_bar
     ensure(fresh,engines)
     grid.book=fresh
     try:
