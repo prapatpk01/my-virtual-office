@@ -5,7 +5,7 @@ from .grid_stats import stamp,color
 from .grid_engine_stats import averages,counts
 from .grid_report_six import num,signed,percent,pf,duration,direction,chunks
 
-TITLE="SENTINEL · E2 DYNAMIC AVG V2 · PAPER"
+TITLE="SENTINEL · E2 DYNAMIC AVG V3 · PAPER"
 DIV="━━━━━━━━━━━━━━━━"
 ENGINES={"E2":"EMA Pullback + MACD + VWAP"}
 
@@ -16,6 +16,7 @@ def perf(b):
 def overview(b,s,now):
     s=s or {};r,w,l,f,n,g,loss=perf(b);a=b.get("basket") or {};floating=b.get("floating",0.)
     status="MIGRATING LEGACY · no new/add" if e2.old_round(b) else "SCANNING" if b.get("sample") and now-b["sample"]<=120 else "WAIT DATA"
+    entry_tf,context_tf=("M5","M15") if e2.old_round(b) else ("M15","M30")
     lines=[TITLE,"📊 OVERVIEW · BTCUSDT · BITGET · KST",
         f"{status} · {stamp(b.get('sample'))} KST",
         f"Stats since {stamp(b.get('stats_since'))} · Initial {num(b.get('starting_cash'),2)} USDT",DIV,
@@ -26,14 +27,14 @@ def overview(b,s,now):
         f"Total wins {signed(g)} · Total losses {signed(-loss)}",
         f"Expectancy {signed((g-loss)/n if n else None)} / รอบ · Cost {num(r.get('fees',0),4)}",
         f"TP {r.get('TP',0)} · SL {r.get('SL',0)} · Migration {r.get('MIGRATION',0)}",
-        "", "📡 E2 SIGNAL · M5 CLOSED",
-        f"H1 {direction(s.get('hour'))} · M15 {direction(s.get('quarter'))}",
+        "", f"📡 E2 SIGNAL · {entry_tf} CLOSED",
+        f"H1 {direction(s.get('hour'))} · {context_tf} {direction(s.get('quarter'))}",
         "EMA9/21/55 "+" / ".join(num(x) for x in s.get("ema",(None,None,None))),
         f"MACD {num(s.get('macd'),2)} · Signal {num(s.get('signal_line'),2)} · Hist {signed(s.get('hist'),2)}",
         f"VWAP {num(s.get('vwap'))} · ATR {num(s.get('atr'))}",
         f"EMA {'✓' if s.get('ema_confirm') else '—'} · MACD {'✓' if s.get('macd_confirm') else '—'} · VWAP {'✓' if s.get('vwap_confirm') else '—'}",
         f"Signal {s.get('trigger','WAIT_DATA')} · Action {b.get('entry_reason','WAIT_DATA')}",
-        f"1 active basket × 5 weighted positions · {e2.SIZING_MODE.upper()} 1/1/1/2/2 USDT · TP net > 0.85R"]
+        f"1 active basket × 5 weighted positions · {e2.SIZING_MODE.upper()} 1/1/1/2/2 USDT · TP > 1.20R (1) / 0.80R (2–3) / 0.60R (4) / 0.40R (5)"]
     if b.get("restats_pending"):lines.append("🟠 RESTATS pending · รอปิดรอบเดิม")
     if b.get("cooldown",0)>now:lines.append(f"Cooldown ถึง {stamp(b['cooldown'])} KST")
     return "\n".join(lines)
@@ -56,7 +57,8 @@ def positions(b,now):
     qs=e2.qtys(a)
     lines.extend([f"{direction(side)} · {n}/5 · {a['setup']}",
                   f"Opened {stamp(a['opened'])} KST · {duration(a['opened'],now)}",
-                  f"ปิดพร้อมกันทั้งหมดเมื่อ Net Basket > {e2.target(a):.2f}R"])
+                  f"ปิดพร้อมกันทั้งหมดเมื่อ Net Basket > {e2.target(a):.2f}R",
+                  f"Model {a['entry_model']} · TP ladder "+ " / ".join(f"{x:.2f}R" for x in a.get("target_schedule",[e2.target(a)]))])
     for i,level in enumerate(a["levels"]):
         q=qs[i]
         allocation=(f"Target {a['sizing_mode'].upper()} {a['amounts'][i]:.0f} USDT · Margin {num(a['margin_levels'][i],4)} · SL risk {num(a['risk_levels'][i],4)}" if a.get("amounts") else "Legacy equal sizing")
@@ -74,7 +76,7 @@ def positions(b,now):
         f"Target net > {num(e2.target(a)*v['risk'],4)} USDT",
         f"Margin active {num(sum(a['margin_levels'][:n]) if a.get('margin_levels') else None,4)} · Full plan {num(a.get('planned_margin'),4)} USDT · {num(a.get('leverage'),0)}x",
         f"Basket TP ≈ {num(v['tp'])} · SL {num(a['stop'])}",
-        f"Fixed spacing {num(b['step'])} · {a['spacing_driver']}",
+        f"Fixed spacing {num(b.get('step'))} · {a.get('spacing_driver','LEGACY')}",
         "Grid price/SL คงที่ · TP คำนวณใหม่เมื่อเติมไม้",
         "PAPER limit simulation · PnL หลังต้นทุนจำลอง"])
     return "\n".join(lines)
@@ -85,7 +87,7 @@ def history(b,engine=None):
     lines=[f"🧾 HISTORY · {len(rows)}/10 ล่าสุด · KST · USDT",DIV]
     for i,r in enumerate(rows,1):
         lines.extend([f"{i:02} {direction(r['side'])} ×{r.get('count','—')} · {r.get('engine','LEGACY')} · {r['reason']}",
-                      f"{color(r.get('net') or 0)} Net {signed(r.get('net'))} · {signed(r.get('net_r'),3)}R · {stamp(r['closed'])}",
+                      f"{color(r.get('net') or 0)} Net {signed(r.get('net'))} · {signed(r.get('net_r'),3)}R / TP {num(r.get('target_r'),2)}R · {stamp(r['closed'])}",
                       f"Avg {num(r['entry'])} → {num(r.get('exit'))} · Qty {num(r['qty'],4)} BTC",
                       f"Cost {num(r.get('fee'),4)} · {r.get('exit_detail','—')} · {duration(r.get('opened'),r['closed'])}"])
     if not rows:lines.append("ยังไม่มีรอบปิด")
@@ -101,8 +103,9 @@ def engine_log(b):
 def scan_log(b,s,p,event):
     a=b.get("basket");n=len(a["fills"]) if a else 0
     r,w,l,f,count,g,loss=perf(b)
-    msg=(f"SCAN | E2 DYNAMIC AVG | BTCUSDT | M5 close={legacy.bar_time(s)} KST | px={p:.1f} | "
-         f"H1={s.get('hour','—')} M15={s.get('quarter','—')} EMA={s.get('ema_confirm',False)} "
+    close=stamp((s["bar"]+s.get("bar_ms",e2.ENTRY_BAR_MS))/1000) if s.get("bar") is not None and s.get("trigger")!="DATA_WAIT" else "—"
+    msg=(f"SCAN | E2 DYNAMIC AVG V3 | BTCUSDT | M15 close={close} KST | px={p:.1f} | "
+         f"H1={s.get('hour','—')} M30={s.get('quarter','—')} EMA={s.get('ema_confirm',False)} "
          f"MACD={num(s.get('macd'),2)}/{num(s.get('signal_line'),2)} hist={signed(s.get('hist'),2)} VWAP={num(s.get('vwap'))} "
          f"signal={s.get('trigger','WAIT_DATA')} action={event} | positions={n}/5")
     if a:
@@ -114,6 +117,6 @@ def trade_log(b,event):
     if event.startswith("CLOSE_"):
         r=b["history"][0]
         return (f"TRADE | E2 {event} | {r['side'].upper()} ×{r['count']} | avg={num(r['entry'])} exit={num(r['exit'])} "
-                f"net={signed(r['net'])} R={signed(r.get('net_r'),3)} cost={num(r['fee'],4)} | reason={r['exit_detail']} | "+engine_log(b))
+                f"net={signed(r['net'])} R={signed(r.get('net_r'),3)} target={num(r.get('target_r'),2)} cost={num(r['fee'],4)} | reason={r['exit_detail']} | "+engine_log(b))
     a=b["basket"];v=e2.values(a,b["last"])
     return f"TRADE | E2 {event} | {'LONG' if a['d']==1 else 'SHORT'} {len(a['fills'])}/5 | avg={num(v['avg'])} TP={num(v['tp'])} SL={num(a['stop'])} | Grid {', '.join(num(x) for x in a['levels'])} | net={signed(v['net'])} R={signed(v['r'],3)}/{e2.target(a):.2f}"

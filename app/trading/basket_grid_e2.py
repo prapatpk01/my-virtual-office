@@ -1,4 +1,4 @@
-"""Single-engine EMA pullback PAPER grid; weighted five levels; basket-only 0.85R exit."""
+"""Single-engine EMA pullback PAPER grid; weighted five levels; fill-count-dependent basket exit."""
 import asyncio
 import time
 from . import basket_grid as classic
@@ -9,28 +9,33 @@ from .basket_grid_v35 import macd
 from .basket_grid_wt import session_vwap
 from .grid_engine_stats import ensure, record_engine
 from .grid_stats import record
-from .smart_grid import BTC, Grid, positive, ema
+from .smart_grid import BTC, Grid, positive, ema, indicators, closed
 
 NAMES={"E2":"EMA pullback + MACD + VWAP"}
 CAP=5
-TARGET_R=.85
+TARGET_SCHEDULE=(1.2,.8,.8,.6,.4)
+WEIGHTED_LEGACY_TARGET_R=.85
 LEGACY_TARGET_R=.65
 COST=classic.COST
 LEGACY_VERSION="E2 SINGLE GRID V1"
-VERSION="E2 DYNAMIC AVG V2"
+WEIGHTED_LEGACY_VERSION="E2 DYNAMIC AVG V2"
+VERSION="E2 DYNAMIC AVG V3"
+ENTRY_BAR_MS=900000
+ENTRY_MODELS=(VERSION,WEIGHTED_LEGACY_VERSION,LEGACY_VERSION)
 # Set the explicit dollar sizing interpretation before deployment.
 SIZING_MODE="margin"
-RULE=("E2 DYNAMIC AVG PAPER | H1/M15 trend + closed M5 EMA9/21/55 pullback or reclaim | "
+RULE=("E2 DYNAMIC AVG PAPER | H1/M30 trend + closed M15 EMA9/21/55 pullback or reclaim | "
       "MACD 12/26/9 histogram recovery + UTC VWAP | 5 weighted grid levels (max 0.5% price / 0.85 ATR) | "
-      "amounts 1/1/1/2/2 USDT "+SIZING_MODE+" | net basket R > 0.85 | planned common SL | no partial/VWAP exit")
+      "amounts 1/1/1/2/2 USDT "+SIZING_MODE+" | net basket R > 1.2/0.8/0.8/0.6/0.4 by filled count | planned common SL | no partial/VWAP exit")
 
 def evaluate(s,rows,*,macd_mode="recovering",vwap_mode="direction"):
     c=[float(r[4]) for r in rows]
     prev,current=list(macd(c))[-2:]
     line,sig,hist=current
-    vwap=session_vwap(rows)
+    vwap=session_vwap(rows,s.get("bar_ms",300000))
     s.update(macd=line,signal_line=sig,hist=hist,vwap=vwap,patterns=[],trigger="WAIT_PULLBACK",
-             ema_confirm=False,macd_confirm=False,vwap_confirm=False,m5_close=c[-1])
+             ema_confirm=False,macd_confirm=False,vwap_confirm=False,entry_close=c[-1])
+    if s.get("bar_ms",300000)==300000:s["m5_close"]=c[-1]
     if s["atr"]<=0 or s.get("detail")=="VOLATILITY_GUARD":
         s["trigger"]="VOLATILITY_GUARD";return
     side=s.get("hour")
@@ -62,7 +67,9 @@ def qtys(a):
     return list(a["qty_levels"]) if "qty_levels" in a else [a["unit"]]*CAP
 
 def target(a):
-    return a.get("target_r",LEGACY_TARGET_R if a.get("entry_model")==LEGACY_VERSION else TARGET_R)
+    if a.get("entry_model")==VERSION:
+        return a.get("target_schedule",TARGET_SCHEDULE)[len(a["fills"])-1]
+    return a.get("target_r",LEGACY_TARGET_R if a.get("entry_model")==LEGACY_VERSION else WEIGHTED_LEGACY_TARGET_R)
 
 def values(a,p):
     n=len(a["fills"]);qs=qtys(a)[:n];q=sum(qs);avg=sum(e*z for e,z in zip(a["fills"],qs))/q;d=a["d"];stop=a["stop"]
@@ -86,25 +93,26 @@ def close_round(b,p,now,bar,reason,detail):
     row=b["history"][0]
     row.update(engine="E2",setup=a["setup"],opened=a["opened"],count=n,max_legs=CAP,partials=0,
                exit_detail=detail,net_r=v["r"],target_r=target(a),grid_levels=list(a["levels"]),fill_entries=list(a["fills"]),
-               fill_quantities=qtys(a)[:n],entry_model=a["entry_model"],sizing_mode=a.get("sizing_mode","legacy_equal"))
+               fill_quantities=qtys(a)[:n],entry_model=a["entry_model"],sizing_mode=a.get("sizing_mode","legacy_equal"),
+               target_schedule=a.get("target_schedule"),entry_tf=a.get("entry_tf","5m"))
     record_engine(b,"E2",row)
     b.update(legs={},basket=None,floating=0.,used=bar,cooldown=now+3600 if reason=="SL" else 0.)
     return "CLOSE_"+reason
 
-def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage=20.):
+def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage=20.,target_schedule=TARGET_SCHEDULE):
     b.update(last=p,sample=now,six=False,e2_single=True,v2=True)
     ensure(b,NAMES)
     bar=s["bar"]
     a=b.get("basket")
     if a:
-        if a.get("entry_model") not in (VERSION,LEGACY_VERSION):
+        if a.get("entry_model") not in ENTRY_MODELS:
             raise RuntimeError("legacy basket must be settled by migration manager")
         v=mark(b,p)
         # Stop takes priority on gaps; never synthesize new fills beyond SL.
         if a["d"]*(p-a["stop"])<=0 or v["net"]<=-a["risk"]:
             return close_round(b,p,now,bar,"SL","STOP_PRICE" if a["d"]*(p-a["stop"])<=0 else "RISK_BUDGET")
         if v["net"]>target(a)*v["risk"]+1e-12:
-            return close_round(b,p,now,bar,"TP","BASKET_NET_085R" if target(a)==.85 else "BASKET_NET_065R")
+            return close_round(b,p,now,bar,"TP",f"BASKET_NET_{round(target(a)*100):03d}R")
         if a.get("entry_model")==LEGACY_VERSION:
             return "LEGACY_HOLD"  # older V1 basket settles without adding new exposure
         # Resting simulated limit levels: use each original price once; never recenter.
@@ -128,14 +136,18 @@ def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage
     if min(stop,*levels)<=0:return "SIZE_BELOW_MINIMUM"
     sizing=weighted.plan(levels,stop,sizing_mode,leverage,b["cash"])
     if sizing is None:return "SIZE_BELOW_MINIMUM_OR_BUDGET"
+    if len(target_schedule)!=CAP or any(not 0<x<=10 for x in target_schedule):
+        raise ValueError("invalid target schedule")
+    sizing.pop("target_r",None)
     b.update(used=bar,anchor=p,step=step,basket=dict(d=d,levels=levels,fills=[p],times=[now],
         opened=now,setup=tag,stop=stop,max_legs=CAP,engine="E2",signals=[tag],entry_model=VERSION,
+        target_schedule=list(target_schedule),entry_tf="15m",
         spacing_driver="ATR" if atr_mult*s["atr"]>floor*p else "PRICE_FLOOR",entry_atr=s["atr"],**sizing))
     mark(b,p)
     return "OPEN_"+tag
 
 def old_round(b):
-    return bool(b.get("eight") or (b.get("basket") and b["basket"].get("entry_model") not in (VERSION,LEGACY_VERSION)))
+    return bool(b.get("eight") or (b.get("basket") and b["basket"].get("entry_model") not in ENTRY_MODELS))
 
 def settle_legacy(b,s,p,now):
     # No new or additional E1–E6 positions during transition. Original exits only.
@@ -146,6 +158,29 @@ def settle_legacy(b,s,p,now):
 class BasketGrid(classic.BasketGrid):
     version=VERSION
     m5_count=288
+    entry_bar_ms=ENTRY_BAR_MS
+    async def refresh(self,now):
+        # Preserve the original M5 data/exit policy for pre-E2 migration.
+        if old_round(self.book):
+            if self.signal and self.signal.get("bar_ms",300000)!=300000:
+                self.signal=None
+            return await super().refresh(now)
+        ms=int(now*1000)
+        if self.signal and self.signal.get("bar_ms")==ENTRY_BAR_MS and self.signal["bar"]==(ms//ENTRY_BAR_MS-1)*ENTRY_BAR_MS:
+            return
+        rows=await self.ex.fetch_ohlcv(BTC,"15m",limit=293)
+        q=await self.bias("30m",1800000,ms)
+        h=await self.bias("1h",3600000,ms)
+        s=indicators(rows,None,None,ms,bias=(q,h),entry_period=ENTRY_BAR_MS,context_periods=(1800000,3600000))
+        candles=closed(rows,ENTRY_BAR_MS,ms,288)
+        # Do not publish a stale setup if the exchange has not yet returned the latest closed bar.
+        if s["bar"]!=(ms//ENTRY_BAR_MS-1)*ENTRY_BAR_MS:
+            raise RuntimeError("M15 closed candle not ready")
+        self.evaluate_signal(s,candles)
+        s["regime"]=classic.entry_side(s)
+        self.signal=s
+        self.candles=candles
+
     evaluate_signal=staticmethod(evaluate)
     def process(self,b,s,p,now):
         return advance(b,s,p,now,leverage=float(self.c["leverage"]))

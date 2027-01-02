@@ -219,13 +219,15 @@ class Grid(Live):
     async def entry_alert(self,v):
         key = next((k for k,x in self.book["legs"].items() if x is v),v["side"])
         mode = "PAPER" if self.conn.paper else "LIVE"
-        msg = (f"BTCUSDT M5 | {key.upper()} | {v['qty']} BTC\n"
-               f"Entry {v['entry']:,.1f}   TP {v['tp']:,.1f}   SL {v['sl']:,.1f}")
         snap = v.get("chart_signal") or self.signal
+        is_m15=bool(snap and snap.get("bar_ms")==900000)
+        entry_tf,context_tf=("M15","M30") if is_m15 else ("M5","M15")
+        msg = (f"BTCUSDT {entry_tf} | {key.upper()} | {v['qty']} BTC\n"
+               f"Entry {v['entry']:,.1f}   TP {v['tp']:,.1f}   SL {v['sl']:,.1f}")
         if not self.telegram or not snap:
             return await self.notify(msg)
         indicator=wt_text(snap) if "wt" in snap else f"MACD {snap['macd']:.2f} Hist {snap['hist']:+.2f}" if "macd" in snap else f"RSI4 {snap['rsi']:.1f}"
-        msg += (f"\nH1 {snap['hour']} | M15 {snap['quarter']} | M5 {snap['micro']}"
+        msg += (f"\nH1 {snap['hour']} | {context_tf} {snap['quarter']} | {entry_tf} {snap['micro']}"
                 f"\n{indicator} | ATR14 {snap['atr']:.1f} | Grid {self.book['step']:.1f}")
         task = asyncio.create_task(self.send_chart(msg,mode,key,dict(v),dict(snap),
                                                    self.candles,self.book["step"]))
@@ -236,11 +238,13 @@ class Grid(Live):
         import tempfile
         try:
             from .grid_chart import render
+            period=s.get("bar_ms",300000)
+            tf="15m" if period==900000 else "5m"
             if not rows or rows[-1][0]!=s["bar"]:
-                raw = await self.ex.fetch_ohlcv(BTC,"5m",since=s["bar"]-199*300000,limit=200)
-                rows = closed(raw,300000,s["bar"]+300000)
+                raw = await self.ex.fetch_ohlcv(BTC,tf,since=s["bar"]-199*period,limit=200)
+                rows = closed(raw,period,s["bar"]+period)
             with tempfile.TemporaryDirectory() as folder:
-                path = folder+"/sentinel-btc-m5.png"
+                path = folder+"/sentinel-btc-"+tf+".png"
                 await asyncio.to_thread(render,path,rows,v,s,mode,key,step)
                 # TelegramNotifier already falls back to text on HTTP failure.
                 await self.telegram._send_photo(path,"SENTINEL SMART GRID "+mode+"\n"+msg,parse_mode="HTML")
@@ -576,10 +580,11 @@ async def run(config,telegram):
                 if not failed:
                     await notify(grid.summary)
                 failed = True
-            # Wake just after M5 close, even when idle. Include API latency in cadence.
+            # Wake just after entry-bar close, even when idle. Include API latency in cadence.
             now = time.time()
             cadence = 15 if failed else grid.interval(now)
-            boundary = (int(started)//300+1)*300+1
+            period = getattr(grid,"entry_bar_ms",300000)//1000
+            boundary = (int(started)//period+1)*period+1
             await asyncio.sleep(max(1,min(started+cadence,boundary)-now))
     finally:
         await conn.close()

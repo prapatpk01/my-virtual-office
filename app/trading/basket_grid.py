@@ -218,7 +218,8 @@ class BasketGrid(Grid):
         except Exception:
             if not b.get("basket"):
                 raise
-            s=dict(hour="UNKNOWN",bar=(int(now)//300-1)*300000,rsi=50,trigger="DATA_WAIT")
+            period=getattr(self,"entry_bar_ms",300000)
+            s=dict(hour="UNKNOWN",bar=(int(now*1000)//period-1)*period,bar_ms=period,rsi=50,trigger="DATA_WAIT")
         b.setdefault("anchor",p)
         b.setdefault("step",s.get("step",0))
         event=self.process(b,s,p,now)

@@ -1,4 +1,4 @@
-"""Render an immutable M5 signal snapshot without a display or network access."""
+"""Render an immutable signal snapshot without a display or network access."""
 from datetime import datetime, timezone
 from threading import Lock
 
@@ -24,9 +24,11 @@ def _draw(path, rows, v, s, mode, key, step):
     side=v["side"].upper()
     label(.05,.947,"SENTINEL   /   E2 EMA GRID" if v.get("entry_model") else "SENTINEL   /   SMART GRID",16,blue)
     label(.73,.947,"BITGET   "+mode,14,muted)
-    label(.05,.875,"BTCUSDT   5m",29)
+    period_ms=s.get("bar_ms",300000)
+    entry_tf,context_tf=("M15","M30") if period_ms==900000 else ("M5","M15")
+    label(.05,.875,"BTCUSDT   "+entry_tf,29)
     label(.55,.875,side+"   /   GRID "+key[-1],23,up if side=="LONG" else down)
-    label(.05,.827,"     ".join(tf+"  "+s[k] for tf,k in (("H1","hour"),("M15","quarter"),("M5","micro"))),14)
+    label(.05,.827,"     ".join(tf+"  "+s[k] for tf,k in (("H1","hour"),(context_tf,"quarter"),(entry_tf,"micro"))),14)
     label(.65,.827,s["trigger"].replace("_"," "),10 if len(s["trigger"])>18 else 13,muted)
     ax=fig.add_axes([.05,.315,.72,.443],facecolor=panel)
     rs=fig.add_axes([.05,.108,.72,.135],facecolor=panel)
@@ -98,8 +100,8 @@ def _draw(path, rows, v, s, mode, key, step):
         label(.05,.258,f"RSI 4    {values[-1]:.1f}",14,"#c7aeff")
     ticks=[1,12,24,36,47]
     rs.set_xticks(ticks,[datetime.fromtimestamp(data[i][0]/1000,timezone.utc).strftime("%H:%M") for i in ticks])
-    stamp=datetime.fromtimestamp((data[-1][0]+300000)/1000,timezone.utc)
-    label(.05,.025,f"M5 CLOSE   {stamp:%d %b %Y   %H:%M} UTC",12,muted)
+    stamp=datetime.fromtimestamp((data[-1][0]+period_ms)/1000,timezone.utc)
+    label(.05,.025,f"{entry_tf} CLOSE   {stamp:%d %b %Y   %H:%M} UTC",12,muted)
     label(.63,.025,f"SIZE   {v['qty']} BTC",12)
     fig.savefig(path,format="png")
     fig.clear()

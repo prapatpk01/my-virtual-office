@@ -1,6 +1,6 @@
 import copy,sys,unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch,AsyncMock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from trading import basket_grid_e2 as e2,grid_report_e2 as report,basket_grid_six as old
 
@@ -42,11 +42,13 @@ class SingleGrid(unittest.TestCase):
                 if n>1:self.assertEqual(e2.advance(b,s,a["levels"][n-1],2),"ADD")
                 v=e2.values(a,60000)
                 self.assertEqual(e2.advance(b,s,v["tp"]-d*.01,3),"HOLD")
+                self.assertEqual(e2.advance(b,s,v["tp"],3),"HOLD")
                 self.assertEqual(len(a["fills"]),n)
                 self.assertEqual(b["closed"],0)
                 self.assertEqual(e2.advance(b,s,v["tp"]+d*.01,4),"CLOSE_TP")
                 self.assertFalse(b["legs"])
-                r=b["history"][0];self.assertGreater(r["net_r"],.85)
+                r=b["history"][0];self.assertGreater(r["net_r"],e2.TARGET_SCHEDULE[n-1])
+                self.assertEqual(r["target_r"],e2.TARGET_SCHEDULE[n-1])
                 self.assertEqual(r["count"],n);self.assertEqual(r["partials"],0)
                 self.assertAlmostEqual(b["cash"]-300,r["net"])
                 self.assertEqual(e2.advance(b,s,60000,5),"WAIT_NEW_BAR")
@@ -67,7 +69,7 @@ class SingleGrid(unittest.TestCase):
                 self.assertEqual(e2.advance(b,s,v["tp"]-d*.001,3),"HOLD")
                 self.assertEqual(e2.advance(b,s,v["tp"]+d*.001,4),"CLOSE_TP")
                 self.assertEqual(b["history"][0]["fill_quantities"],qs)
-                self.assertEqual(b["history"][0]["target_r"],.85)
+                self.assertEqual(b["history"][0]["target_r"],.4)
 
     def test_explicit_sizing_round_down(self):
         for mode in ("margin","risk"):
@@ -111,7 +113,7 @@ class SingleGrid(unittest.TestCase):
         b=book();s=sig();e2.advance(b,s,60000,1)
         oldbook=copy.deepcopy(b);msg=report.positions(b,2)
         self.assertIn("1/5",msg);self.assertEqual(msg.count("WAITING"),4)
-        self.assertIn("Net R",msg);self.assertIn("0.85R",msg)
+        self.assertIn("Net R",msg);self.assertIn("1.20R",msg)
         self.assertEqual(oldbook,b)
         self.assertIn("E2 DYNAMIC AVG",report.scan_log(b,s,60000,"HOLD"))
 
@@ -126,3 +128,47 @@ class SingleGrid(unittest.TestCase):
         with patch.object(e2,"macd",return_value=iter([(0,0,0),(1,0,1)])),patch.object(e2,"session_vwap",return_value=100):
             e2.evaluate(s,rows)
         self.assertEqual(s["trigger"],"WAIT_HTF")
+
+    def test_schedule_is_persisted_and_changes_on_add(self):
+        b=book();s=sig()
+        e2.advance(b,s,60000,1)
+        a=b["basket"]
+        self.assertEqual(a["target_schedule"],[1.2,.8,.8,.6,.4])
+        for i,r in enumerate(a["target_schedule"]):
+            if i:e2.advance(b,s,a["levels"][i],i+2)
+            self.assertEqual(e2.target(a),r)
+            v=e2.values(a,b["last"])
+            self.assertAlmostEqual(e2.values(a,v["tp"])["r"],r,places=10)
+        restored=copy.deepcopy(b)
+        self.assertEqual(e2.target(restored["basket"]),.4)
+
+    def test_legacy_weighted_preserves_fixed_tp_and_plan(self):
+        b=book();s=sig();e2.advance(b,s,60000,1)
+        a=b["basket"];a["entry_model"]=e2.WEIGHTED_LEGACY_VERSION
+        del a["target_schedule"];a["target_r"]=.85
+        self.assertFalse(e2.old_round(b))
+        self.assertEqual(e2.advance(b,s,a["levels"][3],2),"ADD")
+        self.assertEqual(e2.target(a),.85)
+        self.assertEqual(len(a["fills"]),4)
+        self.assertEqual(e2.advance(b,s,e2.values(a,60000)["tp"]+.01,3),"CLOSE_TP")
+        self.assertEqual(b["history"][0]["target_r"],.85)
+
+class EntryTimeframe(unittest.IsolatedAsyncioTestCase):
+    async def test_pipeline_uses_closed_m15_h1_m30_and_cached_signal(self):
+        bot=object.__new__(e2.BasketGrid)
+        bot.book=book();bot.signal=None
+        period=e2.ENTRY_BAR_MS
+        now=300*period/1000+1
+        rows=[[i*period,60000+i,60010+i,59990+i,60001+i,10] for i in range(8,301)]
+        bot.ex=type("Exchange",(),{})()
+        bot.ex.fetch_ohlcv=AsyncMock(return_value=rows)
+        bot.bias=AsyncMock(return_value="LONG")
+        await bot.refresh(now)
+        bot.ex.fetch_ohlcv.assert_awaited_once_with(e2.BTC,"15m",limit=293)
+        self.assertEqual([c.args[:2] for c in bot.bias.await_args_list],[("30m",1800000),("1h",3600000)])
+        self.assertEqual(bot.signal["bar_ms"],period)
+        self.assertEqual(bot.signal["bar"],299*period)
+        self.assertEqual(bot.candles[-1][0],299*period)
+        self.assertEqual(len(bot.candles),288)
+        await bot.refresh(now+15)
+        self.assertEqual(bot.ex.fetch_ohlcv.await_count,1)
