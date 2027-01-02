@@ -467,7 +467,7 @@ async def run(config,telegram):
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
         from .basket_grid_e2 import BasketGrid, RULE
-    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL E2 SINGLE GRID ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL E2 DYNAMIC AVG ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -554,7 +554,7 @@ async def run(config,telegram):
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
         if single_mode:
-            await notify("START | BTCUSDT · Bitget | "+RULE+" | scan 60s idle / 15s active · log 5m | /stats /engines /e2 /positions /history /restats")
+            await notify("START | BTCUSDT · Bitget | "+RULE+f" | leverage={c['leverage']}x | scan 60s idle / 15s active · log 5m | /stats /engines /e2 /positions /history /restats")
             if grid.reset_notice:
                 await notify(grid.reset_notice)
             log.info("%s%s",prefix,report.engine_log(grid.book))

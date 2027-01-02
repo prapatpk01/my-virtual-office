@@ -14,9 +14,11 @@ class SingleGrid(unittest.TestCase):
         for side,d in (("LONG",1),("SHORT",-1)):
             b=book();s=sig(side)
             self.assertEqual(e2.advance(b,s,60000,1),"OPEN_E2_PULLBACK_"+side)
-            a=b["basket"];levels=list(a["levels"]);stop=a["stop"];q=a["unit"]
+            a=b["basket"];levels=list(a["levels"]);stop=a["stop"];qs=e2.qtys(a)
             self.assertEqual(len(levels),5)
-            self.assertAlmostEqual(a["risk"],.9)
+            self.assertAlmostEqual(a["risk"],sum(a["risk_levels"]))
+            self.assertEqual(a["amounts"],[1.,1.,1.,2.,2.])
+            self.assertGreater(qs[3],qs[0]);self.assertGreater(qs[4],qs[1])
             self.assertEqual(levels,[60000-d*i*300 for i in range(5)])
             self.assertAlmostEqual(stop,60000-d*1500)
             self.assertEqual(e2.advance(b,s,levels[2],2),"ADD")
@@ -44,11 +46,48 @@ class SingleGrid(unittest.TestCase):
                 self.assertEqual(b["closed"],0)
                 self.assertEqual(e2.advance(b,s,v["tp"]+d*.01,4),"CLOSE_TP")
                 self.assertFalse(b["legs"])
-                r=b["history"][0];self.assertGreater(r["net_r"],.65)
+                r=b["history"][0];self.assertGreater(r["net_r"],.85)
                 self.assertEqual(r["count"],n);self.assertEqual(r["partials"],0)
                 self.assertAlmostEqual(b["cash"]-300,r["net"])
                 self.assertEqual(e2.advance(b,s,60000,5),"WAIT_NEW_BAR")
                 self.assertEqual(e2.advance(b,dict(s,bar=600000),60000,6),"OPEN_E2_PULLBACK_"+side)
+
+    def test_weighted_average_and_profit_at_all_fills(self):
+        for mode in ("margin","risk"):
+            for side,d in (("LONG",1),("SHORT",-1)):
+                b=book();s=sig(side);e2.advance(b,s,60000,1,sizing_mode=mode)
+                a=b["basket"];qs=e2.qtys(a)
+                e2.advance(b,s,a["levels"][-1],2)
+                p=a["levels"][-1];v=e2.values(a,p)
+                expected=sum(e*q for e,q in zip(a["levels"],qs))/sum(qs)
+                self.assertAlmostEqual(v["avg"],expected)
+                self.assertNotAlmostEqual(v["avg"],sum(a["levels"])/5)
+                self.assertAlmostEqual(v["risk"],a["risk"])
+                self.assertAlmostEqual(v["net"],sum(q*(d*(p-e)-e2.COST*(e+p)) for e,q in zip(a["levels"],qs)))
+                self.assertEqual(e2.advance(b,s,v["tp"]-d*.001,3),"HOLD")
+                self.assertEqual(e2.advance(b,s,v["tp"]+d*.001,4),"CLOSE_TP")
+                self.assertEqual(b["history"][0]["fill_quantities"],qs)
+                self.assertEqual(b["history"][0]["target_r"],.85)
+
+    def test_explicit_sizing_round_down(self):
+        for mode in ("margin","risk"):
+            b=book();s=sig();e2.advance(b,s,60000,1,sizing_mode=mode)
+            a=b["basket"]
+            actual=a["margin_levels"] if mode=="margin" else a["risk_levels"]
+            self.assertTrue(all(v<=t+1e-9 for v,t in zip(actual,a["amounts"])))
+            self.assertLessEqual(sum(actual),7.)
+        self.assertIsNone(e2.weighted.plan([60000,59700,59400,59100,58800],58500,"margin",1.,300.))
+        self.assertIsNone(e2.weighted.plan([60000,59700,59400,59100,58800],58500,"risk",20.,.1))
+
+    def test_v1_basket_preserves_065_and_no_new_legs(self):
+        b=book();s=sig()
+        b["basket"]=dict(d=1,unit=.0003,levels=[60000-i*300 for i in range(5)],fills=[60000],times=[1],opened=1,setup=s["trigger"],stop=58500,risk=.9,max_legs=5,entry_model=e2.LEGACY_VERSION)
+        self.assertEqual(e2.advance(b,s,59700,2),"LEGACY_HOLD")
+        a=b["basket"];v=e2.values(a,59700)
+        self.assertEqual(e2.target(a),.65)
+        self.assertEqual(len(a["fills"]),1)
+        self.assertEqual(e2.advance(b,s,v["tp"]+.001,3),"CLOSE_TP")
+        self.assertEqual(b["history"][0]["target_r"],.65)
 
     def test_gap_stop_before_any_grid_fill(self):
         b=book();s=sig();e2.advance(b,s,60000,1)
@@ -72,9 +111,9 @@ class SingleGrid(unittest.TestCase):
         b=book();s=sig();e2.advance(b,s,60000,1)
         oldbook=copy.deepcopy(b);msg=report.positions(b,2)
         self.assertIn("1/5",msg);self.assertEqual(msg.count("WAITING"),4)
-        self.assertIn("Net R",msg);self.assertIn("0.65R",msg)
+        self.assertIn("Net R",msg);self.assertIn("0.85R",msg)
         self.assertEqual(oldbook,b)
-        self.assertIn("E2 SINGLE GRID",report.scan_log(b,s,60000,"HOLD"))
+        self.assertIn("E2 DYNAMIC AVG",report.scan_log(b,s,60000,"HOLD"))
 
     def test_signal_macd_vwap_and_htf(self):
         rows=[[i*300000,100,101,99,100,10] for i in range(60)]

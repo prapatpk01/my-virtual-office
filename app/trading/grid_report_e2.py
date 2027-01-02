@@ -5,7 +5,7 @@ from .grid_stats import stamp,color
 from .grid_engine_stats import averages,counts
 from .grid_report_six import num,signed,percent,pf,duration,direction,chunks
 
-TITLE="SENTINEL · E2 EMA GRID V1 · PAPER"
+TITLE="SENTINEL · E2 DYNAMIC AVG V2 · PAPER"
 DIV="━━━━━━━━━━━━━━━━"
 ENGINES={"E2":"EMA Pullback + MACD + VWAP"}
 
@@ -33,7 +33,7 @@ def overview(b,s,now):
         f"VWAP {num(s.get('vwap'))} · ATR {num(s.get('atr'))}",
         f"EMA {'✓' if s.get('ema_confirm') else '—'} · MACD {'✓' if s.get('macd_confirm') else '—'} · VWAP {'✓' if s.get('vwap_confirm') else '—'}",
         f"Signal {s.get('trigger','WAIT_DATA')} · Action {b.get('entry_reason','WAIT_DATA')}",
-        "1 active basket × 5 equal positions · TP net > 0.65R · risk 0.3%"]
+        f"1 active basket × 5 weighted positions · {e2.SIZING_MODE.upper()} 1/1/1/2/2 USDT · TP net > 0.85R"]
     if b.get("restats_pending"):lines.append("🟠 RESTATS pending · รอปิดรอบเดิม")
     if b.get("cooldown",0)>now:lines.append(f"Cooldown ถึง {stamp(b['cooldown'])} KST")
     return "\n".join(lines)
@@ -53,22 +53,26 @@ def positions(b,now):
     lines=["📍 POSITIONS · E2 · BTCUSDT · PAPER",f"Market {num(b.get('last'))} · {stamp(b.get('sample'))} KST",DIV]
     if not a:return "\n".join(lines+["⚪ FLAT · 0/5","รอ EMA Pullback + MACD + VWAP"])
     p=b["last"];n=len(a["fills"]);v=e2.values(a,p);side="LONG" if a["d"]==1 else "SHORT"
+    qs=e2.qtys(a)
     lines.extend([f"{direction(side)} · {n}/5 · {a['setup']}",
                   f"Opened {stamp(a['opened'])} KST · {duration(a['opened'],now)}",
-                  "ปิดพร้อมกันทั้งหมดเมื่อ Net Basket > 0.65R"])
+                  f"ปิดพร้อมกันทั้งหมดเมื่อ Net Basket > {e2.target(a):.2f}R"])
     for i,level in enumerate(a["levels"]):
+        q=qs[i]
+        allocation=(f"Target {a['sizing_mode'].upper()} {a['amounts'][i]:.0f} USDT · Margin {num(a['margin_levels'][i],4)} · SL risk {num(a['risk_levels'][i],4)}" if a.get("amounts") else "Legacy equal sizing")
         if i<n:
-            entry=a["fills"][i];net=a["unit"]*(a["d"]*(p-entry)-e2.COST*(entry+p))
+            entry=a["fills"][i];net=q*(a["d"]*(p-entry)-e2.COST*(entry+p))
             lines.extend(["",f"POSITION #{i+1} · {direction(side)} · {color(net)} FILLED",
-                f"Entry {num(entry)} · Qty {a['unit']:.4f} BTC · {stamp(a['times'][i])} KST",
+                f"Entry {num(entry)} · Qty {q:.4f} BTC · {stamp(a['times'][i])} KST",allocation,
                 f"Net {signed(net)} USDT · Basket TP {num(v['tp'])} · SL {num(a['stop'])}"])
-        else:lines.extend(["",f"GRID #{i+1} · ⏳ WAITING",f"Limit {num(level)} · Qty {a['unit']:.4f} BTC"])
-    lines.extend(["",DIV,"Σ BASKET SUMMARY",
-        f"Avg Entry {num(v['avg'])} · Total Qty {v['qty']:.4f} BTC",
+        else:lines.extend(["",f"GRID #{i+1} · ⏳ WAITING",f"Limit {num(level)} · Qty {q:.4f} BTC",allocation])
+    lines.extend(["",DIV,"Σ WEIGHTED BASKET SUMMARY",
+        f"Weighted Avg Entry {num(v['avg'])} · Total Qty {v['qty']:.4f} BTC",
         f"Notional {num(v['qty']*p,2)} USDT · Net {signed(v['net'])} USDT",
-        f"Net R {signed(v['r'],3)}R / Target > +0.65R",
+        f"Net R {signed(v['r'],3)}R / Target > +{e2.target(a):.2f}R",
         f"Active risk {num(v['risk'],4)} · Full grid budget {num(a['risk'],4)} USDT",
-        f"Target net > {num(e2.TARGET_R*v['risk'],4)} USDT",
+        f"Target net > {num(e2.target(a)*v['risk'],4)} USDT",
+        f"Margin active {num(sum(a['margin_levels'][:n]) if a.get('margin_levels') else None,4)} · Full plan {num(a.get('planned_margin'),4)} USDT · {num(a.get('leverage'),0)}x",
         f"Basket TP ≈ {num(v['tp'])} · SL {num(a['stop'])}",
         f"Fixed spacing {num(b['step'])} · {a['spacing_driver']}",
         "Grid price/SL คงที่ · TP คำนวณใหม่เมื่อเติมไม้",
@@ -97,13 +101,13 @@ def engine_log(b):
 def scan_log(b,s,p,event):
     a=b.get("basket");n=len(a["fills"]) if a else 0
     r,w,l,f,count,g,loss=perf(b)
-    msg=(f"SCAN | E2 SINGLE GRID | BTCUSDT | M5 close={legacy.bar_time(s)} KST | px={p:.1f} | "
+    msg=(f"SCAN | E2 DYNAMIC AVG | BTCUSDT | M5 close={legacy.bar_time(s)} KST | px={p:.1f} | "
          f"H1={s.get('hour','—')} M15={s.get('quarter','—')} EMA={s.get('ema_confirm',False)} "
          f"MACD={num(s.get('macd'),2)}/{num(s.get('signal_line'),2)} hist={signed(s.get('hist'),2)} VWAP={num(s.get('vwap'))} "
          f"signal={s.get('trigger','WAIT_DATA')} action={event} | positions={n}/5")
     if a:
         v=e2.values(a,p)
-        msg+=f" | avg={num(v['avg'])} qty={v['qty']:.4f} grid={','.join(num(x) for x in a['levels'])} next={num(a['levels'][n]) if n<5 else 'FULL'} TP={num(v['tp'])} SL={num(a['stop'])} net={signed(v['net'])} R={signed(v['r'],3)}/0.65"
+        msg+=f" | avg={num(v['avg'])} qty={v['qty']:.4f} qty_plan={','.join(f'{q:.4f}' for q in e2.qtys(a))} sizing={a.get('sizing_mode','legacy_equal')} grid={','.join(num(x) for x in a['levels'])} next={num(a['levels'][n]) if n<5 else 'FULL'} TP={num(v['tp'])} SL={num(a['stop'])} net={signed(v['net'])} R={signed(v['r'],3)}/{e2.target(a):.2f}"
     return msg+f" | balance={b['cash']:.4f} equity={b['cash']+b.get('floating',0):.4f} closed={count} WR={percent(w,count)} PF={pf(g,loss)} net_closed={signed(g-loss)}"
 
 def trade_log(b,event):
@@ -112,4 +116,4 @@ def trade_log(b,event):
         return (f"TRADE | E2 {event} | {r['side'].upper()} ×{r['count']} | avg={num(r['entry'])} exit={num(r['exit'])} "
                 f"net={signed(r['net'])} R={signed(r.get('net_r'),3)} cost={num(r['fee'],4)} | reason={r['exit_detail']} | "+engine_log(b))
     a=b["basket"];v=e2.values(a,b["last"])
-    return f"TRADE | E2 {event} | {'LONG' if a['d']==1 else 'SHORT'} {len(a['fills'])}/5 | avg={num(v['avg'])} TP={num(v['tp'])} SL={num(a['stop'])} | Grid {', '.join(num(x) for x in a['levels'])} | net={signed(v['net'])} R={signed(v['r'],3)}/0.65"
+    return f"TRADE | E2 {event} | {'LONG' if a['d']==1 else 'SHORT'} {len(a['fills'])}/5 | avg={num(v['avg'])} TP={num(v['tp'])} SL={num(a['stop'])} | Grid {', '.join(num(x) for x in a['levels'])} | net={signed(v['net'])} R={signed(v['r'],3)}/{e2.target(a):.2f}"
