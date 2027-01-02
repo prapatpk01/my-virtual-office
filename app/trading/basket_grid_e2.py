@@ -11,7 +11,7 @@ from .grid_engine_stats import ensure, record_engine
 from .grid_stats import record
 from .smart_grid import BTC, Grid, positive, ema, indicators, closed
 
-NAMES={"E2":"EMA pullback + MACD + VWAP"}
+NAMES={"E2":"EMA pullback + MACD"}
 CAP=5
 TARGET_SCHEDULE=(1.2,.8,.8,.6,.4)
 WEIGHTED_LEGACY_TARGET_R=.85
@@ -19,29 +19,35 @@ LEGACY_TARGET_R=.65
 COST=classic.COST
 LEGACY_VERSION="E2 SINGLE GRID V1"
 WEIGHTED_LEGACY_VERSION="E2 DYNAMIC AVG V2"
-VERSION="E2 DYNAMIC AVG V3"
+V3_VERSION="E2 DYNAMIC AVG V3"
+VERSION="E2 DYNAMIC AVG V3.1"
+ADD_GATES=(.30,.40,.55,.72)
+ADD_DELAYS=(300,300,900,900)
+ENTRY_VWAP_MODE="off"
 ENTRY_BAR_MS=900000
-ENTRY_MODELS=(VERSION,WEIGHTED_LEGACY_VERSION,LEGACY_VERSION)
+ENTRY_MODELS=(VERSION,V3_VERSION,WEIGHTED_LEGACY_VERSION,LEGACY_VERSION)
 # Set the explicit dollar sizing interpretation before deployment.
 SIZING_MODE="margin"
 RULE=("E2 DYNAMIC AVG PAPER | H1/M30 trend + closed M15 EMA9/21/55 pullback or reclaim | "
-      "MACD 12/26/9 histogram recovery + UTC VWAP | 5 weighted grid levels (max 0.5% price / 0.85 ATR) | "
-      "amounts 1/1/1/2/2 USDT "+SIZING_MODE+" | net basket R > 1.2/0.8/0.8/0.6/0.4 by filled count | planned common SL | no partial/VWAP exit")
+      "MACD 12/26/9 histogram recovery (VWAP OFF) | 5 weighted grid levels (max 0.5% price / 0.85 ATR) | "
+      "amounts 1/1/1/2/2 USDT "+SIZING_MODE+" | net basket R > 1.2/0.8/0.8/0.6/0.4 by filled count | Loss Gate -0.30/-0.40/-0.55/-0.72R + delay 5/5/15/15m | actual sampled fill capped by original risk | planned common SL | no partial")
 
-def evaluate(s,rows,*,macd_mode="recovering",vwap_mode="direction"):
+def evaluate(s,rows,*,macd_mode="recovering",vwap_mode=ENTRY_VWAP_MODE):
     c=[float(r[4]) for r in rows]
     prev,current=list(macd(c))[-2:]
     line,sig,hist=current
-    vwap=session_vwap(rows,s.get("bar_ms",300000))
+    if vwap_mode not in ("off","direction","tolerant"):
+        raise ValueError("invalid VWAP mode")
+    vwap=session_vwap(rows,s.get("bar_ms",300000)) if vwap_mode!="off" else None
     s.update(macd=line,signal_line=sig,hist=hist,vwap=vwap,patterns=[],trigger="WAIT_PULLBACK",
-             ema_confirm=False,macd_confirm=False,vwap_confirm=False,entry_close=c[-1])
+             ema_confirm=False,macd_confirm=False,vwap_confirm=None if vwap_mode=="off" else False,vwap_mode=vwap_mode,entry_close=c[-1])
     if s.get("bar_ms",300000)==300000:s["m5_close"]=c[-1]
     if s["atr"]<=0 or s.get("detail")=="VOLATILITY_GUARD":
         s["trigger"]="VOLATILITY_GUARD";return
     side=s.get("hour")
     if side not in ("LONG","SHORT") or s.get("quarter")!=side:
         s["trigger"]="WAIT_HTF";return
-    if vwap is None:
+    if vwap_mode!="off" and vwap is None:
         s["trigger"]="WAIT_VWAP_DATA";return
     d=1 if side=="LONG" else -1
     fast,mid,slow=[d*x for x in s["ema"]]
@@ -54,11 +60,12 @@ def evaluate(s,rows,*,macd_mode="recovering",vwap_mode="direction"):
     reclaim=previous<=d*ema(c[:-1],21) and cl>mid and cl>op
     s["ema_confirm"]=fast>mid>slow and (pullback or reclaim)
     s["macd_confirm"]=d*hist>0 if macd_mode=="confirmed" else d*(hist-prev[2])>0
-    s["vwap_confirm"]=d*(c[-1]-vwap)>0 if vwap_mode=="direction" else d*(c[-1]-vwap)>=-.5*s["atr"]
+    if vwap_mode!="off":
+        s["vwap_confirm"]=d*(c[-1]-vwap)>0 if vwap_mode=="direction" else d*(c[-1]-vwap)>=-.5*s["atr"]
     if not s["ema_confirm"]:return
     if not s["macd_confirm"]:
         s["trigger"]="WAIT_MACD";return
-    if not s["vwap_confirm"]:
+    if vwap_mode!="off" and not s["vwap_confirm"]:
         s["trigger"]="WAIT_VWAP";return
     tag="E2_"+("PULLBACK" if pullback else "RECLAIM")+"_"+side
     s.update(trigger=tag,patterns=[tag])
@@ -67,7 +74,7 @@ def qtys(a):
     return list(a["qty_levels"]) if "qty_levels" in a else [a["unit"]]*CAP
 
 def target(a):
-    if a.get("entry_model")==VERSION:
+    if a.get("entry_model") in (VERSION,V3_VERSION):
         return a.get("target_schedule",TARGET_SCHEDULE)[len(a["fills"])-1]
     return a.get("target_r",LEGACY_TARGET_R if a.get("entry_model")==LEGACY_VERSION else WEIGHTED_LEGACY_TARGET_R)
 
@@ -94,12 +101,56 @@ def close_round(b,p,now,bar,reason,detail):
     row.update(engine="E2",setup=a["setup"],opened=a["opened"],count=n,max_legs=CAP,partials=0,
                exit_detail=detail,net_r=v["r"],target_r=target(a),grid_levels=list(a["levels"]),fill_entries=list(a["fills"]),
                fill_quantities=qtys(a)[:n],entry_model=a["entry_model"],sizing_mode=a.get("sizing_mode","legacy_equal"),
-               target_schedule=a.get("target_schedule"),entry_tf=a.get("entry_tf","5m"))
+               target_schedule=a.get("target_schedule"),entry_tf=a.get("entry_tf","5m"),
+               entry_filter=a.get("entry_filter","EMA_MACD_VWAP"),add_gates=a.get("add_gates"),add_delays=a.get("add_delays"))
     record_engine(b,"E2",row)
     b.update(legs={},basket=None,floating=0.,used=bar,cooldown=now+3600 if reason=="SL" else 0.)
     return "CLOSE_"+reason
 
-def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage=20.,target_schedule=TARGET_SCHEDULE):
+def next_add(a,p,now):
+    """Eligibility and effective price for the next unfilled V3.1 slot (read-only)."""
+    n=len(a["fills"])
+    if n>=CAP:return dict(status="FULL")
+    gate=a["add_gates"][n-1];delay=a["add_delays"][n-1]
+    v=values(a,p);d=a["d"];grid=a["levels"][n]
+    # Solve fee-adjusted net R = -gate using only currently filled legs.
+    loss_price=((d+COST)*v["avg"]-gate*v["risk"]/v["qty"])/(d-COST)
+    threshold=min(grid,loss_price) if d==1 else max(grid,loss_price)
+    wait=max(0.,a["times"][-1]+delay-now)
+    status="READY"
+    if d*(p-grid)>1e-9:status="WAIT_GRID"
+    elif v["r"]>-gate+1e-12:status="WAIT_LOSS_GATE"
+    elif wait>0:status="WAIT_ADD_TIME"
+    return dict(status=status,grid=grid,threshold=threshold,gate=gate,delay=delay,wait=wait,
+                next_leg=n+1,eligible_at=a["times"][-1]+delay)
+
+def add_recovery(b,a,p,now):
+    """At most one new position, at the sampled PAPER price; no retroactive fill."""
+    info=next_add(a,p,now)
+    if info["status"]=="FULL":return "HOLD"
+    if info["status"]!="READY":return info["status"]
+    n=len(a["fills"])
+    oldq=a["qty_levels"][n]
+    risk_cap=a["risk_levels"][n]
+    unit_risk=weighted.leg_risk(p,a["stop"],1.)
+    raw=min(oldq,risk_cap/unit_risk)
+    if a["sizing_mode"]=="margin":
+        raw=min(raw,a["amounts"][n]*a["leverage"]/p)
+    q=oldq if raw>=oldq-1e-12 else weighted.floor_qty(raw)
+    if q<=0 or q*min(p,a["stop"])<weighted.MIN_NOTIONAL:
+        return "WAIT_ADD_SIZE"
+    # Per-level planned risk stays immutable. Changed quantity cannot expand total stop budget.
+    if weighted.leg_risk(p,a["stop"],q)>risk_cap+1e-9:
+        return "WAIT_ADD_SIZE"
+    if a["sizing_mode"]=="margin" and q*p/a["leverage"]>a["amounts"][n]+1e-9:
+        return "WAIT_ADD_SIZE"
+    a["qty_levels"][n]=q
+    a["fills"].append(p);a["times"].append(now)
+    mark(b,p)
+    return "ADD"
+
+def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage=20.,
+            target_schedule=TARGET_SCHEDULE,entry_model=VERSION,add_gates=ADD_GATES,add_delays=ADD_DELAYS):
     b.update(last=p,sample=now,six=False,e2_single=True,v2=True)
     ensure(b,NAMES)
     bar=s["bar"]
@@ -115,6 +166,8 @@ def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage
             return close_round(b,p,now,bar,"TP",f"BASKET_NET_{round(target(a)*100):03d}R")
         if a.get("entry_model")==LEGACY_VERSION:
             return "LEGACY_HOLD"  # older V1 basket settles without adding new exposure
+        if a.get("entry_model")==VERSION:
+            return add_recovery(b,a,p,now)
         # Resting simulated limit levels: use each original price once; never recenter.
         # A crossed level fills at its stated limit (conservative vs sampled price).
         n=len(a["fills"])
@@ -138,10 +191,15 @@ def advance(b,s,p,now,*,floor=.005,atr_mult=.85,sizing_mode=SIZING_MODE,leverage
     if sizing is None:return "SIZE_BELOW_MINIMUM_OR_BUDGET"
     if len(target_schedule)!=CAP or any(not 0<x<=10 for x in target_schedule):
         raise ValueError("invalid target schedule")
+    if entry_model not in (VERSION,V3_VERSION):raise ValueError("invalid new-entry model")
+    if len(add_gates)!=CAP-1 or len(add_delays)!=CAP-1 or any(not 0<x<1 for x in add_gates) or any(x<0 for x in add_delays):
+        raise ValueError("invalid add gates or delays")
     sizing.pop("target_r",None)
     b.update(used=bar,anchor=p,step=step,basket=dict(d=d,levels=levels,fills=[p],times=[now],
-        opened=now,setup=tag,stop=stop,max_legs=CAP,engine="E2",signals=[tag],entry_model=VERSION,
+        opened=now,setup=tag,stop=stop,max_legs=CAP,engine="E2",signals=[tag],entry_model=entry_model,
         target_schedule=list(target_schedule),entry_tf="15m",
+        entry_filter="EMA_MACD" if s.get("vwap_mode",ENTRY_VWAP_MODE)=="off" else "EMA_MACD_VWAP",
+        add_gates=list(add_gates),add_delays=list(add_delays),
         spacing_driver="ATR" if atr_mult*s["atr"]>floor*p else "PRICE_FLOOR",entry_atr=s["atr"],**sizing))
     mark(b,p)
     return "OPEN_"+tag
@@ -164,7 +222,11 @@ class BasketGrid(classic.BasketGrid):
         if old_round(self.book):
             if self.signal and self.signal.get("bar_ms",300000)!=300000:
                 self.signal=None
-            return await super().refresh(now)
+            # Legacy six-engine settlement still receives its historical VWAP data.
+            await Grid.refresh(self,now)
+            evaluate(self.signal,self.candles,vwap_mode="direction")
+            self.signal["regime"]=classic.entry_side(self.signal)
+            return
         ms=int(now*1000)
         if self.signal and self.signal.get("bar_ms")==ENTRY_BAR_MS and self.signal["bar"]==(ms//ENTRY_BAR_MS-1)*ENTRY_BAR_MS:
             return

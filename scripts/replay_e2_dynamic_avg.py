@@ -23,9 +23,9 @@ for lo,hi in zip(bounds,bounds[1:]):
         a=[]
         for ms in tf:
             i=bisect.bisect_left(times[ms],t//ms*ms);a.append(tf[ms][max(0,i-200):i])
-        s=g.indicators(*a,t);i=bisect.bisect_left(times[300000],t);e2.evaluate(s,tf[300000][max(0,i-288):i])
+        s=g.indicators(*a,t);i=bisect.bisect_left(times[300000],t);e2.evaluate(s,tf[300000][max(0,i-288):i],vwap_mode="direction")
         for k,b in books.items():
-            event=e2.advance(b,s,p,t/1000,sizing_mode=k)
+            event=e2.advance(b,s,p,t/1000,sizing_mode=k,entry_model=e2.V3_VERSION,target_schedule=(.85,)*5)
             if event.startswith("SIZE_"):blocks[k]+=1
             if event.startswith("OPEN"):
                 opens[k]+=1;max_risk[k]=max(max_risk[k],b["basket"]["risk"])

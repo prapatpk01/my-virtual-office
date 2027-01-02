@@ -25,7 +25,7 @@ def run(candles,days=30):
             i=bisect.bisect_left(ts[ms],t//ms*ms)
             a.append(tfs[ms][max(0,i-n):i])
         s=g.indicators(*a,t,entry_period=900000,context_periods=(1800000,3600000))
-        e2.evaluate(s,a[0])
+        e2.evaluate(s,a[0],vwap_mode="direction")
         return s
     scenarios={}
     for name,schedule in (("fixed_085",(.85,)*5),("dynamic_v3",e2.TARGET_SCHEDULE)):
@@ -34,7 +34,7 @@ def run(candles,days=30):
             scenarios[name+"_"+path]=dict(b=b,schedule=schedule,path=path,peak=300.,dd=0.,trades=[],opens=0,max_risk=0.)
     def sample(sc,s,p,t):
         b=sc["b"]
-        event=e2.advance(b,s,p,t,sizing_mode="margin",target_schedule=sc["schedule"])
+        event=e2.advance(b,s,p,t,sizing_mode="margin",target_schedule=sc["schedule"],entry_model=e2.V3_VERSION)
         if event.startswith("OPEN"):
             sc["opens"]+=1;sc["max_risk"]=max(sc["max_risk"],b["basket"]["risk"])
         if event.startswith("CLOSE"):sc["trades"].append(dict(b["history"][0]))
