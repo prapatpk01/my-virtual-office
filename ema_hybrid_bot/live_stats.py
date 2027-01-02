@@ -389,7 +389,7 @@ def render(snap,state,report,mode,age,detail=False):
     m=metrics(rows,matches)
     mtd=metrics([r for r in rows if utc(stamp(r.get('closed_at')),'%Y-%m')==now.strftime('%Y-%m')],matches)
     pos=snap.get('positions',[]);owned=state.get('positions',{})
-    lines=['📊 EMA HYBRID V5.2',f"Exchange: BITGET | Mode: {mode}",f"Stats since: {utc(report.get('since'))}",'',f'📌 OPEN POSITIONS ({len(pos)})',SEP]
+    lines=['📊 EMA HYBRID V5.3',f"Exchange: BITGET | Mode: {mode}",f"Stats since: {utc(report.get('since'))}",'',f'📌 OPEN POSITIONS ({len(pos)})',SEP]
     for p in pos:
         market=str(p.get('symbol','?'));side=str(p.get('holdSide','?'));o=next((x for x in owned.values() if x.get('market')==market and x.get('side')==side),None)
         entry,source=entry_display(o,p.get('openPriceAvg'))

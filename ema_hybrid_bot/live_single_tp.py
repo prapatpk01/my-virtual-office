@@ -1,7 +1,14 @@
 """Live Single TP & structural SL. Pure calculations; no exchange writes."""
 from math import isfinite
-from adaptive_v22 import LIVE_COST_CAP, LIVE_MIN_NET_RR
-from adaptive_v2 import risk_ok
+from adaptive_v22 import LIVE_COST_CAP
+LIVE_MIN_NET_RR=.95
+EMA_MAX_ATR=2.5
+EMA_MAX_PCT=.0125
+
+def risk_ok(entry,stop,atr,side):
+    if not all(isfinite(v) and v>0 for v in (entry,stop,atr)):return False
+    distance=direction(side)*(entry-stop)
+    return .0035*entry-1e-10<=distance<=min(EMA_MAX_PCT*entry,EMA_MAX_ATR*atr)+1e-10
 
 BUFFER=.20
 TIERS=(1.15,1.25,1.35)
@@ -56,11 +63,11 @@ def preferred(adx,chop):
     return 1.35 if adx>=28 and chop<=48 else 1.15 if adx<20 or chop>=58 else 1.25
 
 def opposing_room(frame,entry,side):
-    """Nearest confirmed opposing M15 pivot in last 36 closed bars."""
+    """Nearest confirmed 3-left/3-right opposing M15 pivot in last 36 closed bars."""
     d=direction(side);a=frame.high if d==1 else frame.low
     levels=[]
-    for i in range(max(2,len(a)-36),len(a)-2):
-        p=float(a.iloc[i]);w=a.iloc[i-2:i+3]
+    for i in range(max(3,len(a)-36),len(a)-3):
+        p=float(a.iloc[i]);w=a.iloc[i-3:i+4]
         if (p==float(w.max()) if d==1 else p==float(w.min())) and d*(p-entry)>0:
             levels.append(p)
     return min(levels,key=lambda p:d*(p-entry)) if levels else None

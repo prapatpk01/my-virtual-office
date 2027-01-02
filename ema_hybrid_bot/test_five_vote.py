@@ -15,7 +15,7 @@ class Consensus(unittest.TestCase):
                 self.assertEqual(health.action=='EXIT',vals.count(-side)>=3)
                 for name in fv.NAMES:
                     entry=fv.decide(votes,{name:100})
-                    self.assertEqual(entry.side==side,votes[name]==side and vals.count(side)>=(3 if name=='EMA_V31B' else 4))
+                    self.assertEqual(entry.side==side,votes[name]==side and vals.count(side)>=3)
                 self.assertEqual(fv.decide(votes,{},side,'SHOCK').action,'WAIT')
 
     def test_chief_priority_all_candidate_subsets(self):
@@ -24,7 +24,7 @@ class Consensus(unittest.TestCase):
             votes=dict(zip(fv.NAMES,vals))
             for flags in product((False,True), repeat=5):
                 plans={name:100+i for i,(name,yes) in enumerate(zip(order,flags)) if yes}
-                valid=[k for k in order if k in plans and votes[k] and vals.count(votes[k]) >= (3 if k==order[0] else 4)]
+                valid=[k for k in order if k in plans and votes[k] and vals.count(votes[k]) >= 3]
                 result=fv.decide(votes,plans)
                 if valid:
                     self.assertEqual((result.action,result.selected,result.side,result.stop),

@@ -94,12 +94,13 @@ class AdaptiveV31BRouter(AdaptiveV3Router):
         if score<threshold: return wait("WAIT_SCORE")
         # Confirmed swing stop, same original risk bounds.
         sig=self._structural_signal(m15,side,VERSION)
-        if sig is None or not risk_ok(entry,float(sig.stop_loss),atr,side):
+        single=getattr(self.strategy,'live_single_v53',False) is True
+        if sig is None or (not single and not risk_ok(entry,float(sig.stop_loss),atr,side)):
             return wait("STRUCTURAL_SL_BLOCK")
         # Explicit nearby confirmed opposing swing: room through first target.
         risk=abs(entry-float(sig.stop_loss))
         obstacles=[v for _,v in (highs if sg==1 else lows) if sg*(v-entry)>0]
-        if trigger=="BREAKOUT" and obstacles and min(sg*(v-entry) for v in obstacles)<1.22*risk:
+        if not single and trigger=="BREAKOUT" and obstacles and min(sg*(v-entry) for v in obstacles)<1.22*risk:
             return wait("STRUCTURAL_ROOM_BLOCK")
         reason=f"{VERSION}|{trigger}|{rg}|SCORE={score}/{threshold}|ROC={r:.3f}|RVOL={rv if rv is not None else 'N/A'}|SL=15M_SWING"
         sig=replace(sig,trigger="MA_CROSS|V3.1B|ENGINE_TP2",reason=reason,q_1h=float(score),adx_1h=a,chop_1h=ch)

@@ -26,8 +26,7 @@ import live_single_tp as single
 from live_entry_fills import entry_display, small_drift, apply_late_history
 from live_rejected_entry import reconcile_rejected
 from bitget_real_history import parse_response
-from adaptive_v2 import risk_ok
-from adaptive_v22 import execution_quality, LIVE_COST_CAP, LIVE_MIN_NET_RR
+from live_single_tp import risk_ok, LIVE_COST_CAP, LIVE_MIN_NET_RR
 import primary_runtime as pr
 from fx_session import fx_entry_session
 
@@ -121,7 +120,7 @@ class Runner:
         except ValueError as exc:raise StartupBlock('DUAL_POLICY_INVALID') from exc
         if self.strat.strategy_version != 'V3.1B':
             raise StartupBlock('STRATEGY_VERSION_NOT_V31B')
-        self.strat.live_tp_profile=LIVE_TP
+        self.strat.live_single_v53=True
         self.symbols = pilot_symbols(transport.env) if self.pilot else configured_symbols()
         if len(self.symbols) != len(set(self.symbols)):
             raise StartupBlock('DUPLICATE_SYMBOLS')
@@ -295,7 +294,7 @@ class Runner:
         from types import SimpleNamespace
         from copy import deepcopy
         view=SimpleNamespace(strat=self.core.EMAHybridProStrategy(),active_policy=self.active_policy)
-        view.strat.live_tp_profile=LIVE_TP
+        view.strat.live_single_v53=True
         for s in self.symbols:
             try:
                 data=await pr.frames(self,s)
@@ -712,7 +711,7 @@ async def run(core):
         mode=('DEMO VALIDATION ONLY' if is_armed else 'DEMO GET ONLY') if demo else (
             ('LIVE PILOT ARMED | '+','.join(s.split('/')[0] for s in pilot_symbols())+' | repeat entries enabled | max '+str(pilot_slots(t.env))+' open | Cross | Risk $3/$5' if pilot else 'LIVE ARMED EXPERIMENTAL')
             if is_armed else 'LIVE STANDBY GET ONLY')
-        LOG.info('[EMA SYSTEM] V5.2 · Bitget · %s',mode)
+        LOG.info('[EMA SYSTEM] V5.3 · Bitget · %s',mode)
         if not demo and not is_armed and persistent and sync_requested():
             await run_sync(t,LOG)
         tg=LiveTelegram(ledger,mode,exchange=t.ex);tg.start()
@@ -729,7 +728,7 @@ async def run(core):
                         parse_response(await t.ex.privateMixGetV2MixOrderFills(dict(productType=PRODUCT,limit='1')),'fillList')
                     LOG.info('[EMA ENTRY FILL HISTORY] signed GET probe PASS (read only)')
                 except Exception as exc:LOG.warning('[EMA ENTRY FILL HISTORY] signed GET probe unavailable | %s',type(exc).__name__)
-                LOG.info('[EMA SYSTEM] V5.2 · CONFIG PASS · %s  │  '
+                LOG.info('[EMA SYSTEM] V5.3 · CONFIG PASS · %s  │  '
                          'Risk $%s / cap $%s · Cross 20x · margin ≤ $20 · max %s  │  '
                          'Cost ≤ %sR · net RR ≥ %s · NEW Single TP 1.15–1.35R (100%%) · Structural SL +0.20 ATR · legacy plans retained  │  '
                          'Scan & vote 15M · health snapshot 5M · confirmed shock M5 fast vote · system 30M or change  │  '
@@ -746,7 +745,7 @@ async def run(core):
                     tg.mode='LIVE STARTUP BLOCKED'
                     tg.error(runtime_config)
         LOG.info('[EMA PLAN] use original levels immediately | review at 5m, retry pending at 10m | preserve SL')
-        LOG.info('[EMA ENTRY POLICY] V5.2 · Chief EMA Momentum V3.2 >=3/5 · Trend Hunter V2.3 / Regime V2.0 / Fibonacci V5.3 / SMC Reversal V1.3 >=4/5 · Chief priority · Veto and execution gates unchanged')
+        LOG.info('[EMA ENTRY POLICY] V5.3 · Chief EMA Momentum V3.2 >=3/5 · Trend Hunter V2.3 / Regime V2.0 / Fibonacci V5.3 / SMC Reversal V1.3 >=3/5 · Chief priority · shock veto · single target checks')
         LOG.info('[EMA EXIT POLICY] SL / TP_SINGLE (legacy TP1 / TP2) / opposite vote >=3 of 5 only (M15 or confirmed M5 shock + fresh quote)')
         last_audit = 0.0
         readiness = {}

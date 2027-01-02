@@ -46,9 +46,9 @@ def decide(votes, plans, held=0, veto=''):
         if count(-held)>=EXIT_MIN:
             return Decision('EXIT','OPPOSITE_MAJORITY')
         return Decision('HOLD','SUPPORTED' if count(held)>=EXIT_MIN else 'WATCH')
-    # Only an executable candidate from the chief can use 3/5.
+    # Every candidate needs 3/5 and an executable plan.
     # If several candidates qualify, the chief owns the plan, never an
-    # auxiliary engine borrowing the chief's lower threshold.
+    # auxiliary engine with a competing plan.
     for name in (CHIEF,'TH_V22','REGIME','FIB','SMC'):
         side=votes[name]
         if side in (-1,1) and name in plans and count(side)>=entry_required(name):
@@ -181,7 +181,7 @@ def evaluate(pair, symbol, frames, ts, bid, ask, held=0, *, hunter_frames=None):
     sg=nv.candidate if nv.ready and valid else 0
     a=float(n.atr15) if sg else None
     anchor=float(n.stop_loss)+sg*a*float(os.getenv("MA_CROSS_SL_ATR_BUFFER","0.25")) if sg else None
-    add(NAMES[0],nv.bias if nv.ready else 0,sg,anchor,a,max_atr=2.,max_pct=.01)
+    add(NAMES[0],nv.bias if nv.ready else 0,sg,anchor,a,max_atr=single.EMA_MAX_ATR,max_pct=single.EMA_MAX_PCT)
     valid=hunter and hunter.levels and hunter.action=='ENTER' and hunter.diagnostics.get('quality_score',0)>=80
     sg=hv.candidate if hv.ready and valid else 0
     a=hunter.diagnostics.get('atr') if sg else None

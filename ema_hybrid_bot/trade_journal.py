@@ -86,7 +86,7 @@ def snapshot(decision, votes, plans, ts, quote, data, *, tf='15M', shock=None, e
 
 def entry_snapshot(decision,votes,plans,ts,quote,data,*,rr,quality,live_quote,qty,sl,planned_risk,fee,tp_r=None,sl_plan=None):
     try:
-        from adaptive_v22 import LIVE_COST_CAP, LIVE_MIN_NET_RR
+        from live_single_tp import LIVE_COST_CAP, LIVE_MIN_NET_RR
         _,bid,ask=map(float,live_quote)
         entry=ask if decision.side==1 else bid
         stop=float(sl)

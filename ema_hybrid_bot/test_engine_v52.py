@@ -17,7 +17,7 @@ class EngineUpgrade(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(list(e.VERSIONS.values()),['EMA Momentum V3.2','Trend Hunter V2.3','Hybrid Regime V2.0','Fibonacci V5.3','SMC Reversal V1.3'])
         self.assertEqual(CHIEF,'EMA_V31B')
-        self.assertEqual([entry_required(k) for k in e.VERSIONS],[3,4,4,4,4])
+        self.assertEqual([entry_required(k) for k in e.VERSIONS],[3,3,3,3,3])
 
     def test_exact_stop_and_no_bias_only(self):
         for target in e.VERSIONS:

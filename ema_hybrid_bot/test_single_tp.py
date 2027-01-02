@@ -34,8 +34,8 @@ class StructuralSingle(unittest.TestCase):
         for side,d in [('long',1),('short',-1)]:
             stop,meta=s.make_stop(100,side,100-d*.8,1,engine='FIB',tf='15M')
             meta.update(preferred_r=1.15,room=None)
-            self.assertEqual(s.choose_target(q,100,stop,side,meta)[0],1.35)
-            meta['room']=100+d*1.25
+            self.assertEqual(s.choose_target(q,100,stop,side,meta)[0],1.25)
+            meta['room']=100+d*1.20
             self.assertIsNone(s.choose_target(q,100,stop,side,meta)[0])
             self.assertEqual(s.quality(q,100,100-d*.4,side,1.35)[1],'COST_R')
             stop,meta=s.make_stop(100,side,100-d*3,1,engine='SMC',tf='5M')
@@ -74,3 +74,15 @@ class StructuralSingle(unittest.TestCase):
                     self.assertEqual(bot.data['closed'][0]['reason'],'TP_SINGLE')
                     self.assertFalse(bot.data['positions'])
                     bot.finish_lock.assert_not_called()
+
+class V53Limits(unittest.TestCase):
+    def test_live_rr_and_atr_boundaries(self):
+        self.assertEqual(s.LIVE_MIN_NET_RR,.95)
+        for side,d in [('long',1),('short',-1)]:
+            self.assertTrue(s.risk_ok(100,100-d*1.2,.5,side))
+            self.assertFalse(s.risk_ok(100,100-d*1.26,.6,side))
+            self.assertFalse(s.risk_ok(100,100-d*1.2,.45,side))
+            self.assertFalse(s.risk_ok(100,100-d*.34,.5,side))
+            q=(100,99.995,100.005)
+            self.assertEqual(s.quality(q,100,100-d*.75,side,1.35)[1],'PASS')
+            self.assertEqual(s.quality(q,100,100-d*.75,side,1.25)[1],'NET_RR_BLOCK')

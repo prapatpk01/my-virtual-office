@@ -1,8 +1,8 @@
-"""Production V5.2 council policy. Versioned engines; historical internal IDs retained."""
-VERSION = 'V5.2_ENGINES'
+"""Production V5.3 council policy. Versioned engines; historical internal IDs retained."""
+VERSION = 'V5.3_ENGINES'
 CHIEF = 'EMA_V31B'
 CHIEF_MIN = 3
-OTHER_MIN = 4
+OTHER_MIN = 3
 EXIT_MIN = 3
 
 def entry_required(engine):

@@ -52,7 +52,15 @@ def evaluate_pair(strategy,symbol,native_h1,native_m15,hunter_bars,hunter_contex
         nstrong=bool(nb and (nst.get('adx') or 0)>=22 and (nst.get('chop') or 100)<=55 and nb*((nst.get('pdi') or 0)-(nst.get('mdi') or 0))>0)
         if ns is not None:
             side=ns.side.value.lower();stop=float(ns.stop_loss)
-            if quote_ok(price,float(ns.entry_price),nst['ema13'],float(ns.atr15),stop,side,ema_distance=quote_distance_limit(nst.get('trigger'))) and execution_quality({'bid':bid,'ask':ask},price,stop,side,.0006,*getattr(strategy,'live_tp_profile',(.7,1.68)))[1]=='PASS':
+            limit=quote_distance_limit(nst.get('trigger'))
+            if getattr(strategy,'live_single_v53',False) is True:
+                # Final SL, target room, cost and RR are checked against the single plan.
+                atr=float(ns.atr15)
+                valid=(math.isfinite(atr) and atr>0 and abs(price-nst['ema13'])<=limit*atr
+                       and abs(price-float(ns.entry_price))<=.8*atr)
+            else:
+                valid=quote_ok(price,float(ns.entry_price),nst['ema13'],float(ns.atr15),stop,side,ema_distance=limit) and execution_quality({'bid':bid,'ask':ask},price,stop,side,.0006,*getattr(strategy,'live_tp_profile',(.7,1.68)))[1]=='PASS'
+            if valid:
                 nside=_sign(side)
             else: ns=None;nst={**nst,'arbitration':'QUOTE_OR_EXEC_BLOCK'}
     short=symbol.upper().split('/')[0].removesuffix('USDT');enabled=short in ('BTC','SOL','CL','XAU');step=1800 if short=='CL' else 900
