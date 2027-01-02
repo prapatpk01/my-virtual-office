@@ -1,6 +1,7 @@
 """Dedicated E2 single-grid Telegram reports and Railway telemetry."""
 from . import basket_grid_e2 as e2
 from . import grid_report_six as legacy
+from . import grid_live_gate as live_gate
 from .grid_stats import stamp,color
 from .grid_engine_stats import averages,counts
 from .grid_report_six import num,signed,percent,pf,duration,direction,chunks
@@ -36,6 +37,10 @@ def overview(b,s,now):
         f"Signal {s.get('trigger','WAIT_DATA')} · Action {b.get('entry_reason','WAIT_DATA')}",
         f"1 active basket × 5 weighted positions · {e2.SIZING_MODE.upper()} 1/1/1/2/2 USDT · TP > 1.20R (1) / 0.80R (2) / 0.65R (3) / 0.50R (4) / 0.30R (5)",
         "ADD gates -0.30/-0.40/-0.55/-0.72R · minimum delay 5/5/15/15m"]
+    quality=live_gate.review(b,now)
+    lines.extend(["",f"LIVE REVIEW 20 JAN KST · {'ELIGIBLE FOR MANUAL REVIEW' if quality['eligible'] else 'PAPER TEST'}",
+                  f"Rounds {quality['closed']}/{live_gate.MIN_ROUNDS} · PF target ≥ {live_gate.MIN_PF:.2f} · Max DD {num(quality['dd']*100 if quality['dd'] is not None else None,2)}% / 5.00%",
+                  "LIVE manual activation only · no automatic order routing"])
     if b.get("restats_pending"):lines.append("🟠 RESTATS pending · รอปิดรอบเดิม")
     if b.get("cooldown",0)>now:lines.append(f"Cooldown ถึง {stamp(b['cooldown'])} KST")
     return "\n".join(lines)

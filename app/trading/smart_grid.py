@@ -453,6 +453,8 @@ async def run(config,telegram):
     c = dict(config,btc_grid=True,max_positions=CAP,symbols=[BTC])
     paper = c["paper"]
     mode = "PAPER" if paper else "LIVE"
+    if not paper and os.getenv("SENTINEL_BASKET_PAPER","true").lower()=="true":
+        raise RuntimeError("E2 LIVE staged only; refusing legacy live fallback. Explicit review and integration required.")
     if not 0<c["leverage"]<=20 or (not paper and not enabled(c)):
         raise RuntimeError("invalid grid settings")
     conn = BitgetConnector(api_key=c["api_key"],api_secret=c["api_secret"],

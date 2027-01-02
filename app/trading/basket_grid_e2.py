@@ -6,6 +6,7 @@ from . import basket_grid as classic
 from . import basket_grid_six as legacy
 from . import grid_restats as restats
 from . import grid_weighted as weighted
+from . import grid_live_gate as live_gate
 from .basket_grid_v35 import macd
 from .basket_grid_wt import session_vwap
 from .grid_engine_stats import ensure, record_engine
@@ -250,7 +251,9 @@ class BasketGrid(classic.BasketGrid):
 
     evaluate_signal=staticmethod(evaluate)
     def process(self,b,s,p,now):
-        return advance(b,s,p,now,leverage=float(self.c["leverage"]))
+        event=advance(b,s,p,now,leverage=float(self.c["leverage"]))
+        live_gate.track(b,now)
+        return event
 
     def init_book(self):
         if self.conn.paper is not True:raise RuntimeError("PAPER only")
