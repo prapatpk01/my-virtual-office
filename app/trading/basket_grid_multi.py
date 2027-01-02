@@ -2,6 +2,7 @@
 from math import sqrt
 from . import basket_grid_wt as wt
 from .grid_patterns import detect
+from .grid_engine_stats import ensure, record_engine
 
 NAMES={"E1":"WT reversal","E2":"EMA H1+M15","E3":"SMC sweep",
        "E4":"VWAP 2σ reclaim H1+M15 RANGE","E5":"BOS retest"}
@@ -105,22 +106,17 @@ def evaluate(s,rows):
     choose(s,hits)
 
 
-def advance(b,s,p,now,engines=NAMES,*,max_legs=wt.classic.DEFAULT_MAX_LEGS):
-    b.setdefault("engines",{})
+def advance(b,s,p,now,engines=NAMES,*,max_legs=wt.classic.DEFAULT_MAX_LEGS,vwap_min_r=0.):
+    ensure(b,engines)
     a=b.get("basket")
-    event=wt.advance(b,s,p,now,max_legs=max_legs)
+    event=wt.advance(b,s,p,now,max_legs=max_legs,vwap_min_r=vwap_min_r)
     if event.startswith("OPEN_"):
         b["basket"].update(engine=s["trigger"].split("_")[0],signals=list(s["patterns"]))
     if event.startswith("CLOSE_") and a.get("engine") in engines:
         key=a["engine"]
         row=b["history"][0]
         row.update(engine=key,signals=a["signals"])
-        r=b.setdefault("engines",{}).setdefault(key,dict(n=0,w=0,gain=0.,loss=0.))
-        net=row["net"]
-        r["n"]+=1
-        r["w"]+=int(net>0)
-        r["gain"]+=max(net,0)
-        r["loss"]+=max(-net,0)
+        record_engine(b,key,row)
     return event
 
 

@@ -1,6 +1,7 @@
 """Presentation only: Sentinel 6E PAPER dashboard and Railway event log."""
 from .grid_stats import stamp, color
 from .basket_grid import COST, leg_values, DEFAULT_MAX_LEGS, SIX_MAX_LEGS
+from .grid_engine_stats import averages, counts, classic_row, CAP6_START
 
 TITLE = "SENTINEL GRID · V3.2 SIX · PAPER"
 ENGINES = {
@@ -22,6 +23,7 @@ DECISIONS = {
     "ADD_PAUSED": "เงื่อนไขเติมไม้ไม่ผ่าน", "SKIP_GAP": "ราคาเลยช่วง Grid ที่อนุญาต",
     "DATA_WAIT": "รอข้อมูลตลาด", "WAIT_DATA": "รอข้อมูลตลาด", "ADD": "เติมไม้ตามระดับ Grid",
     "PARTIAL_TP": "ทยอยปิดไม้กำไร", "CLOSE_TP": "ปิดรอบ TP", "CLOSE_SL": "ปิดรอบ SL",
+    "CLOSE_STRUCTURE": "ปิดเมื่อโครงสร้างไม่สนับสนุน",
 }
 EXIT_NAMES = {
     "LEG_TARGET": "Net > 0.45R รายไม้", "VWAP_RETURN": "กลับถึง VWAP และสุทธิเป็นบวก",
@@ -81,6 +83,8 @@ def decision(event, s, b):
     if event.startswith("OPEN_"):
         return "เปิดรอบจาก " + event[5:]
     if event == "ADD_PAUSED":
+        if a.get("e2_deep_m15_veto") and len(a.get("fills",[]))>=2 and s.get("quarter")==("SHORT" if a["d"]==1 else "LONG"):
+            return "E2: M15 สวนทาง · งดเติมไม้ที่ 3–6"
         if a.get("engine") == "E5" and a.get("breakout_level") is not None:
             c = s.get("m5_close")
             if c is None or a["d"]*(c-a["breakout_level"]) <= 0:
@@ -130,6 +134,10 @@ def overview(b, s, now):
         f"ต้นทุนจำลองรอบปิด {num(r.get('fees',0),4)} USDT (หักแล้ว)",
         f"TP {r.get('TP',0)} · SL {r.get('SL',0)} · Migration {r.get('MIGRATION',0)}",
     ]
+    current=cap6_total(b)
+    if current["n"]:
+        lines.extend(["", "📌 6 ไม้ · อิง History ที่ยังอยู่ + รอบใหม่",
+                      f"Closed {current['n']} · WR {percent(current['w'],current['n'])} · PF {pf(current['gain'],current['loss'])} · Net {signed(current['gain']-current['loss'])}"])
     other = n-r.get("TP",0)-r.get("SL",0)-r.get("MIGRATION",0)
     if other > 0:
         lines.append(f"Other exits {other}")
@@ -147,30 +155,79 @@ def overview(b, s, now):
     return "\n".join(lines)
 
 
-def engines(b, s=None):
+def engine_lines(row, prefix="   "):
+    n,w,l,f,u = counts(row)
+    g,loss = row.get("gain",0.),row.get("loss",0.)
+    aw,al = averages(row)
+    lines=[f"{prefix}{color(g-loss)} N {n} · WR {percent(w,n)} · PF {pf(g,loss)} · Net {signed(g-loss)}",
+           f"{prefix}W {w} · L {l} · BE {f}"+(f" · ไม่ทราบ {u}" if u else ""),
+           f"{prefix}Avg Win {signed(aw)} · Avg Loss {signed(al)} USDT",
+           f"{prefix}Expectancy {signed((g-loss)/n if n else None)} / รอบ"]
+    if u:
+        lines.append(prefix+"Avg Loss ไม่คำนวณเมื่อจำนวนรอบขาดทุนเก่ายังไม่ครบ")
+    return lines
+
+
+def cap6_total(b):
+    rows=b.get("cap6_stats",{}).values()
+    keys=("n","w","l","flat","unknown_nonwins","gain","loss")
+    return {k:sum(r.get(k,0) for r in rows) for k in keys}
+
+
+def engines(b, s=None, *, cap6_only=False):
     hits = engine_hits(s)
     a = b.get("basket") or {}
-    lines = ["⚙️ ENGINE PERFORMANCE · E1–E6", "รอบ Classic ที่ระบุ Engine ได้ · สุทธิ USDT"]
+    title="⚙️ ENGINE PERFORMANCE · E1–E6"
+    scope="ระบบ 6 ไม้ · จาก History ที่ยังเก็บไว้ + รอบใหม่" if cap6_only else "รอบ Classic ที่ระบุ Engine ได้ · สุทธิ USDT"
+    lines=[title,scope]
     for k,name in ENGINES.items():
-        row = b.get("engines",{}).get(k,{})
-        n,w,g,l = [row.get(x,0) for x in ("n","w","gain","loss")]
+        row = b.get("cap6_stats" if cap6_only else "engines",{}).get(k,{})
         active = " · ACTIVE" if a.get("engine")==k else ""
-        hit = hits[k]
-        shown = direction(hit) if hit in ("LONG","SHORT") else hit
-        lines.extend([f"{k} {name}{active} · Signal {shown}",
-                      f"   {color(g-l)} N {n} · WR {percent(w,n)} · PF {pf(g,l)} · Net {signed(g-l)}",
-                      f"   Expectancy {signed((g-l)/n if n else None)} / รอบ"])
-    total = sum(b.get("engines",{}).get(k,{}).get("n",0) for k in ENGINES)
-    legacy = b.get("eight_stats", {})
-    legacy_n = sum(row.get("n",0) for row in legacy.values())
-    legacy_net = sum(row.get("gain",0)-row.get("loss",0) for row in legacy.values())
+        hit=hits[k]
+        shown=direction(hit) if hit in ("LONG","SHORT") else hit
+        lines.append(f"{k} {name}{active} · Signal {shown}")
+        lines.extend(engine_lines(row))
+        if not cap6_only:
+            current=b.get("cap6_stats",{}).get(k,{})
+            if current.get("n",0) and current.get("n",0)!=row.get("n",0):
+                lines.append(f"   6 ไม้: N {current['n']} · WR {percent(current['w'],current['n'])} · Net {signed(current['gain']-current['loss'])}")
+    if cap6_only:
+        lines.extend(["",f"ตั้งแต่รุ่น 6 ไม้ {stamp(CAP6_START)} KST · ข้อมูลก่อนอัปเดตอิง History ที่เหลือ"])
+        return "\n".join(lines)
+    total=sum(b.get("engines",{}).get(k,{}).get("n",0) for k in ENGINES)
+    legacy=b.get("eight_stats",{})
+    legacy_n=sum(row.get("n",0) for row in legacy.values())
+    legacy_net=sum(row.get("gain",0)-row.get("loss",0) for row in legacy.values())
     if legacy_n:
         lines.append(f"Legacy 8E (แยก) · {legacy_n} ไม้ · Net {signed(legacy_net)}")
-    other = b.get("closed",0)-total-legacy_n
+    other=b.get("closed",0)-total-legacy_n
     if other>0:
         lines.append(f"ประวัติเก่าไม่ระบุ Engine {other} รายการ")
     lines.append("Overview รวมประวัติเดิม; Engine ใช้เฉพาะรอบที่ระบุเจ้าของได้")
+    lines.append("ดูราย Engine: /e1 – /e6 · เฉพาะระบบ 6 ไม้: /engines6")
     return "\n".join(lines)
+
+
+def engine_detail(b,key,s=None):
+    row=b.get("engines",{}).get(key,{})
+    curr=b.get("cap6_stats",{}).get(key,{})
+    lines=[TITLE,f"⚙️ {key} · {ENGINES[key]}",DIV,"Classic · รอบทั้งหมดที่บันทึก Engine"]
+    lines.extend(engine_lines(row,prefix=""))
+    lines.append("ระบบ 6 ไม้ (History ที่เก็บไว้ + รอบใหม่)")
+    lines.extend(engine_lines(curr,prefix=""))
+    lines.extend(["",history(b,engine=key)])
+    return "\n".join(lines)
+
+
+def engine_log(b):
+    parts=[]
+    for k in ENGINES:
+        r=b.get("engines",{}).get(k,{})
+        n,w,l,f,u=counts(r);aw,al=averages(r)
+        current=b.get("cap6_stats",{}).get(k,{})
+        g,loss=r.get("gain",0.),r.get("loss",0.)
+        parts.append(f"{k} N={n} W={w} L={l} BE={f} unknown={u} WR={percent(w,n)} PF={pf(g,loss)} net={signed(g-loss)} avg_win={signed(aw)} avg_loss={signed(al)} cap6_n={current.get('n',0)} cap6_net={signed(current.get('gain',0)-current.get('loss',0))}")
+    return "ENGINE_METRICS | "+" | ".join(parts)
 
 
 def positions(b, now):
@@ -194,10 +251,11 @@ def positions(b, now):
     sl_net = sum(leg_values(a,e,stop)[0] for e in fills)
     realized = a.get("realized",0.)
     times = a.get("times") or []
+    vwap_rule=f"VWAP เมื่อสุทธิ > {a['vwap_min_r']:.2f}R" if a.get("vwap_min_r") else "VWAP เมื่อมีกำไร"
     lines.extend([f"{direction(side)} · {n}/{cap} ไม้ · {a.get('engine') or 'LEGACY'}",
                   f"Setup {a.get('setup') or '—'} · {b.get('entry_reason','—')}",
                   f"Opened {stamp(a.get('opened'))} KST · อายุ {duration(a.get('opened'),now)}",
-                  "Exit · รายไม้สุทธิ > 0.45R / VWAP เมื่อมีกำไร" if n<=2 else "Exit · ปิดพร้อมกันเมื่อสุทธิไม้เปิด > 0"])
+                  f"Exit · รายไม้สุทธิ > 0.45R / {vwap_rule}" if n<=2 else "Exit · ปิดพร้อมกันเมื่อสุทธิไม้เปิด > 0"])
     for i,(e,(net,risk,tp)) in enumerate(zip(fills,totals),1):
         t=times[i-1] if i<=len(times) else None
         lines.extend(["", f"POSITION #{i} · {direction(side)} · {color(net)} {'PROFIT' if net>0 else 'LOSS' if net<0 else 'FLAT'}",
@@ -222,16 +280,25 @@ def positions(b, now):
         lines.append(f"Grid เต็ม {cap}/{cap}")
     if a.get("breakout_level") is not None:
         lines.append(f"E5 breakout reference {num(a['breakout_level'])}")
+    if a.get("e2_deep_m15_veto"):
+        lines.append("E2 · ไม้ 3–6 งดเติมเมื่อ M15 สวนทางเท่านั้น")
     vwap = b.get("wt_vwap")
     if n<=2 and a.get("wt") and vwap is not None and d*(vwap-fills[0])>0:
-        lines.append(f"VWAP exit reference {num(vwap)} (รายไม้ต้องมีกำไรสุทธิ)")
+        lines.append(f"VWAP exit reference {num(vwap)} ({vwap_rule})")
     lines.append("PnL หลังต้นทุนจำลอง · ไม่ใช่ Fill จริงจาก Exchange")
     return "\n".join(lines)
 
 
-def history(b):
-    rows=b.get("history",[])[:10]
-    lines=[f"🧾 HISTORY · {len(rows)}/10 ล่าสุด · KST · USDT", DIV]
+def history(b,engine=None):
+    if engine:
+        rows=b.get("engine_history",{}).get(engine)
+        if rows is None:
+            rows=[r for r in b.get("history",[]) if classic_row(r,engine)]
+        rows=rows[:10]
+    else:
+        rows=b.get("history",[])[:10]
+    title=f"🧾 HISTORY{(' · '+engine) if engine else ''} · {len(rows)}/10 ล่าสุด · KST · USDT"
+    lines=[title,DIV]
     for i,r in enumerate(rows,1):
         net=r.get("net")
         engine=r.get("engine") or "LEGACY"
@@ -248,13 +315,13 @@ def history(b):
                       f"   Cost {num(r.get('fee'),4)} · Hold {duration(r.get('opened'),r.get('closed'))}",
                       f"   Setup {r.get('setup') or '—'}"])
         if detail:
-            lines.append(f"   Exit: {detail}")
+            lines.append(f"   Exit: {detail}"+(f" > {r['vwap_min_r']:.2f}R" if r.get("exit_detail")=="VWAP_RETURN" and r.get("vwap_min_r") else ""))
         if r.get("partials"):
             lines.append(f"   รวม partial {r['partials']} ครั้ง {signed(r.get('partial_net'))}")
         lines.append("")
     if not rows:
         lines.append("ยังไม่มีรอบปิด")
-    lines.append("Avg/Qty ณ ปิดรอบ · Net รวม partial แล้ว · 8E = ไม้ระบบเดิม")
+    lines.append("Avg/Qty ณ ปิดรอบ · Net รวม partial แล้ว · "+("History ย้อนหลังจากรายการที่ยังเก็บไว้" if engine else "8E = ไม้ระบบเดิม"))
     return "\n".join(lines)
 
 
@@ -319,11 +386,16 @@ def trade_log(b,event):
     a=b.get("basket") or {}
     if event.startswith("CLOSE_"):
         r=b["history"][0]
+        metrics=b.get("engines",{}).get(r.get("engine"),{})
+        n,w,l,f,u=counts(metrics)
+        aw,al=averages(metrics)
+        g,loss=metrics.get("gain",0.),metrics.get("loss",0.)
         return (f"TRADE | {stamp(b.get('sample'))} KST | {event} | {r.get('engine','LEGACY')} {r['side'].upper()} ×{r.get('count','—')} | "
                 f"setup={r.get('setup','—')} reason={r.get('exit_detail',r['reason'])} | "
                 f"avg={num(r['entry'])} exit={num(r['exit'])} qty={r['qty']:.4f} | "
                 f"net={signed(r['net'])} cost={num(r['fee'],4)} partial={signed(r.get('partial_net',0))} | "
-                f"hold={duration(r.get('opened'),r.get('closed'))} balance={b['cash']:.4f}")
+                f"hold={duration(r.get('opened'),r.get('closed'))} balance={b['cash']:.4f} | "
+                f"engine_N={n} WR={percent(w,n)} PF={pf(g,loss)} engine_net={signed(g-loss)} avg_win={signed(aw)} avg_loss={signed(al)}")
     n=len(a["fills"])
     cap=basket_cap(b)
     side="LONG" if a["d"]==1 else "SHORT"

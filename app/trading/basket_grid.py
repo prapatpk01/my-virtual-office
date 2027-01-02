@@ -96,7 +96,7 @@ def mark(b,p):
     return v,net,fees
 
 
-def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS):
+def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS,vwap_min_r=0.):
     bar=s["bar"]
     b.update(last=p,sample=now)
     if b.get("basket"):
@@ -116,7 +116,7 @@ def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS):
             winners=[]
             for entry in a["fills"]:
                 gain,risk,_=leg_values(a,entry,p)
-                if gain>TARGET_R*risk+1e-12 or (vwap is not None and d*(p-vwap)>=0 and gain>1e-12):
+                if gain>TARGET_R*risk+1e-12 or (vwap is not None and d*(p-vwap)>=0 and gain>max(1e-12,vwap_min_r*risk)):
                     winners.append((entry,gain,"LEG_TARGET" if gain>TARGET_R*risk+1e-12 else "VWAP_RETURN"))
             if len(winners)==v["count"]:
                 reason="TP"
@@ -141,7 +141,7 @@ def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS):
             b.setdefault("results",dict(w=0,l=0,flat=0,gains=0.,losses=0.,fees=0.,TP=0,SL=0,STRUCTURE=0))
             b["results"].setdefault("RSI",0)
             record(b,"basket"+str(v["count"]),v,now,reason,p,net,fees)
-            b["history"][0].update(opened=a.get("opened"),setup=a.get("setup"),count=v["count"],partials=a.get("partials",0),partial_net=a.get("realized",0),exit_detail=exit_detail)
+            b["history"][0].update(opened=a.get("opened"),setup=a.get("setup"),count=v["count"],partials=a.get("partials",0),partial_net=a.get("realized",0),exit_detail=exit_detail,max_legs=a.get("max_legs",DEFAULT_MAX_LEGS),vwap_min_r=vwap_min_r)
             b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
             return "CLOSE_"+reason
         n=len(a["fills"])

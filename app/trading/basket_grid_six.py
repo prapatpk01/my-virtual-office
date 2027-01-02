@@ -3,13 +3,14 @@ from . import basket_grid_multi as five
 from . import basket_grid_eight as eight
 from . import grid_report_six as report
 from .basket_grid import SIX_MAX_LEGS
+from .grid_engine_stats import ensure
 from .smart_grid import BTC, Grid, positive
 
 NAMES=dict(five.NAMES,E6="Volatility squeeze")
 RULE=(five.RULE.replace("V3.2 MULTI","V3.2 SIX").replace(" | one signal"," · E6 Volatility squeeze | one signal")
       .replace("5 equal legs",f"{SIX_MAX_LEGS} equal legs").replace("3-5 net",f"3-{SIX_MAX_LEGS} net"))
 
-RULE += " | E5 adds require closed M5 holding original breakout"
+RULE += " | E5 adds require closed M5 holding original breakout | E2 VWAP net >0.10R; adds 3–6 paused only on opposite M15"
 
 
 def squeeze(rows):
@@ -53,9 +54,17 @@ def advance(b,s,p,now):
         close=s.get("m5_close")
         if close is None or basket["d"]*(close-basket["breakout_level"])<=0:
             view=dict(s,detail="VOLATILITY_GUARD")  # Classic manager blocks adds only.
-    event=five.advance(b,view,p,now,NAMES,max_legs=SIX_MAX_LEGS)
+    if basket and basket.get("e2_deep_m15_veto") and len(basket["fills"])>=2:
+        opposite="SHORT" if basket["d"]==1 else "LONG"
+        if s.get("quarter")==opposite:
+            view=dict(s,detail="VOLATILITY_GUARD")
+    event=five.advance(b,view,p,now,NAMES,max_legs=SIX_MAX_LEGS,
+                       vwap_min_r=basket.get("vwap_min_r",0.) if basket else 0.)
     if event.startswith("OPEN_E5_"):
         b["basket"]["breakout_level"]=s.get("breakout_level")
+    if event.startswith("OPEN_E2_"):
+        # New E2 rounds only; a basket already open during deploy keeps its exit plan.
+        b["basket"].update(vwap_min_r=.1,e2_deep_m15_veto=True)
     return event
 
 
@@ -88,6 +97,7 @@ class BasketGrid(five.BasketGrid):
             self.book.pop("eight",None)
             super().init_book()
         self.book["six"]=True
+        ensure(self.book,NAMES)
         self.save()
 
     def format_scan(self,b,s,p,event):

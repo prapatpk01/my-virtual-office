@@ -509,6 +509,12 @@ async def run(config,telegram):
                         reports=report.pages(b,sig,now)
                     elif cmd in ("/engines","/setups"):
                         reports=[report.TITLE+"\n"+report.engines(b,sig)]
+                    elif cmd=="/engines6":
+                        reports=[report.TITLE+"\n"+report.engines(b,sig,cap6_only=True)]
+                    elif cmd=="/engine" or cmd[1:].upper() in report.ENGINES:
+                        parts=text.split()
+                        key=parts[1].upper() if cmd=="/engine" and len(parts)>1 else cmd[1:].upper()
+                        reports=[report.engine_detail(b,key,sig)] if key in report.ENGINES else ["ใช้ /engine E2 หรือ /e1 – /e6"]
                     elif cmd=="/overview":
                         reports=[report.overview(b,sig,now)]
                     elif cmd=="/positions":
@@ -540,7 +546,7 @@ async def run(config,telegram):
                     if cmd in ("/help","/logic"):
                         msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /history /positions /balance"
                         if basket:
-                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /status" if six_mode else "")
+                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /engines6 /engine E2 /e1…/e6 /status" if six_mode else "")
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
@@ -548,7 +554,8 @@ async def run(config,telegram):
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
         if six_mode:
-            await notify(f"START | BTCUSDT · Bitget | M5 closed · E1–E6 | 1 basket × {report.SIX_MAX_LEGS} legs | risk 0.3% | scan 60s idle / 15s active · log 5m | /stats /engines /positions /history")
+            await notify(f"START | BTCUSDT · Bitget | M5 closed · E1–E6 | 1 basket × {report.SIX_MAX_LEGS} legs | risk 0.3% | scan 60s idle / 15s active · log 5m | E2 VWAP >0.10R; M15 opposite pauses legs 3–6 | /stats /engines /engines6 /engine E2 /positions /history")
+            log.info("%s%s",prefix,report.engine_log(grid.book))
         else:
             await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
         last = None

@@ -56,13 +56,13 @@ def evaluate(s,rows):
                     return
 
 
-def advance(b,s,p,now,*,max_legs=classic.DEFAULT_MAX_LEGS):
+def advance(b,s,p,now,*,max_legs=classic.DEFAULT_MAX_LEGS,vwap_min_r=0.):
     b["wt_mode"]=True
     a=b.get("basket")
     target=s.get("vwap") if a and a.get("wt") else None
     if target is not None and a["d"]*(target-a["fills"][0])<=0:
         target=None
-    event=classic.advance(b,s,p,now,vwap=target,max_legs=max_legs)
+    event=classic.advance(b,s,p,now,vwap=target,max_legs=max_legs,vwap_min_r=vwap_min_r)
     if event.startswith("OPEN_"):
         b["basket"]["wt"]=True
     b["wt_vwap"]=s.get("vwap")
