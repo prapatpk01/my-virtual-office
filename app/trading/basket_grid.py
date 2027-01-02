@@ -96,7 +96,7 @@ def mark(b,p):
     return v,net,fees
 
 
-def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS,vwap_min_r=0.):
+def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS,vwap_min_r=0.,grid_plan=None):
     bar=s["bar"]
     b.update(last=p,sample=now)
     if b.get("basket"):
@@ -142,6 +142,8 @@ def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS,vwap_min_r=0.):
             b["results"].setdefault("RSI",0)
             record(b,"basket"+str(v["count"]),v,now,reason,p,net,fees)
             b["history"][0].update(opened=a.get("opened"),setup=a.get("setup"),count=v["count"],partials=a.get("partials",0),partial_net=a.get("realized",0),exit_detail=exit_detail,max_legs=a.get("max_legs",DEFAULT_MAX_LEGS),vwap_min_r=vwap_min_r)
+            if a.get("grid_plan"):
+                b["history"][0]["grid_plan"]=dict(a["grid_plan"])
             b.update(legs={},basket=None,floating=0,used=bar,cooldown=now+3600 if reason=="SL" else 0)
             return "CLOSE_"+reason
         n=len(a["fills"])
@@ -166,7 +168,7 @@ def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS,vwap_min_r=0.):
     if entry_side(s)=="PAUSE":
         return s["trigger"]
     d=1 if entry_side(s)=="LONG" else -1
-    base_step=max(.004*p,.85*s["atr"])
+    base_step=grid_plan["base_step"] if grid_plan is not None else max(.004*p,.85*s["atr"])
     # Fit the sixth leg inside the existing planned SL distance (5 original steps),
     # rather than widening risk or sizing six legs using the five-leg budget.
     step=base_step if max_legs==DEFAULT_MAX_LEGS else base_step*DEFAULT_MAX_LEGS/max_legs
@@ -180,6 +182,8 @@ def advance(b,s,p,now,*,vwap=None,max_legs=DEFAULT_MAX_LEGS,vwap_min_r=0.):
     b.update(used=bar,anchor=p,step=step,basket=dict(d=d,unit=unit,fills=[p],times=[now],opened=now,setup=s["trigger"],stop=stop,risk=risk))
     if max_legs!=DEFAULT_MAX_LEGS:
         b["basket"]["max_legs"]=max_legs
+    if grid_plan is not None:
+        b["basket"]["grid_plan"]=dict(grid_plan)
     mark(b,p)
     return "OPEN_"+s["trigger"]
 

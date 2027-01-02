@@ -1,16 +1,20 @@
 """Classic E1-E5 basket with one additional volatility squeeze entry."""
+import asyncio
+import time
 from . import basket_grid_multi as five
 from . import basket_grid_eight as eight
 from . import grid_report_six as report
 from .basket_grid import SIX_MAX_LEGS
 from .grid_engine_stats import ensure
+from . import grid_restats as restats
+from . import grid_hybrid as hybrid
 from .smart_grid import BTC, Grid, positive
 
 NAMES=dict(five.NAMES,E6="Volatility squeeze")
 RULE=(five.RULE.replace("V3.2 MULTI","V3.2 SIX").replace(" | one signal"," · E6 Volatility squeeze | one signal")
       .replace("5 equal legs",f"{SIX_MAX_LEGS} equal legs").replace("3-5 net",f"3-{SIX_MAX_LEGS} net"))
 
-RULE += " | E5 adds require closed M5 holding original breakout | E2 VWAP net >0.10R; adds 3–6 paused only on opposite M15"
+RULE += " | DYNAMIC HYBRID: E6 M15 aligned; E5 no opposite M15 and retest volume >= avg20 | E5 adds require closed M5 holding original breakout | E2 VWAP net >0.10R; adds 3–6 paused only on opposite M15"
 
 
 def squeeze(rows):
@@ -46,7 +50,7 @@ def evaluate(s,rows):
         s["breakout_level"]=five.breakout_level(rows,direction,s["atr"])
 
 
-def advance(b,s,p,now):
+def advance(b,s,p,now,*,grid_plan=None):
     b["six"]=True
     basket=b.get("basket")
     view=s
@@ -59,13 +63,23 @@ def advance(b,s,p,now):
         if s.get("quarter")==opposite:
             view=dict(s,detail="VOLATILITY_GUARD")
     event=five.advance(b,view,p,now,NAMES,max_legs=SIX_MAX_LEGS,
-                       vwap_min_r=basket.get("vwap_min_r",0.) if basket else 0.)
+                       vwap_min_r=basket.get("vwap_min_r",0.) if basket else 0.,grid_plan=grid_plan)
     if event.startswith("OPEN_E5_"):
         b["basket"]["breakout_level"]=s.get("breakout_level")
     if event.startswith("OPEN_E2_"):
         # New E2 rounds only; a basket already open during deploy keeps its exit plan.
         b["basket"].update(vwap_min_r=.1,e2_deep_m15_veto=True)
     return event
+
+
+def evaluate_hybrid(s,rows):
+    evaluate(s,rows)
+    hybrid.filter_signals(s,rows)
+
+
+def advance_hybrid(b,s,p,now):
+    plan=hybrid.entry_plan(s,p) if not b.get("basket") and s.get("trigger","").startswith("E") and s.get("atr",0)>0 else None
+    return advance(b,s,p,now,grid_plan=plan)
 
 
 def analytics(b):
@@ -84,9 +98,9 @@ def drain(b,p,now,*,close_legacy=False):
 
 
 class BasketGrid(five.BasketGrid):
-    version="3.2 SIX"
-    evaluate_signal=staticmethod(evaluate)
-    process=staticmethod(advance)
+    version="3.2 DYNAMIC HYBRID SIX"
+    evaluate_signal=staticmethod(evaluate_hybrid)
+    process=staticmethod(advance_hybrid)
 
     def init_book(self):
         if self.conn.paper is not True:
@@ -98,6 +112,13 @@ class BasketGrid(five.BasketGrid):
             super().init_book()
         self.book["six"]=True
         ensure(self.book,NAMES)
+        self.reset_notice=None
+        if self.book.get("auto_reset_epoch")!=restats.RESET_EPOCH:
+            self.book["restats_pending"]=restats.RESET_EPOCH
+            if restats.flat(self.book):
+                self.reset_notice=restats.reset(self,restats.RESET_EPOCH,time.time(),NAMES)
+            else:
+                self.reset_notice="RESTATS pending | existing PAPER basket will finish under its original plan"
         self.save()
 
     def format_scan(self,b,s,p,event):
@@ -108,7 +129,32 @@ class BasketGrid(five.BasketGrid):
     def format_trade(self,b,event):
         return report.trade_log(b,event)
 
+    def operation_lock(self):
+        if not hasattr(self,"_operation_lock"):
+            self._operation_lock=asyncio.Lock()
+        return self._operation_lock
+
+    async def request_restats(self,now):
+        async with self.operation_lock():
+            if self.conn.paper is not True:
+                raise RuntimeError("PAPER only")
+            token=self.book.get("restats_pending") or "manual"
+            if not restats.flat(self.book):
+                self.book["restats_pending"]=token
+                self.save()
+                return "RESTATS pending | รอ Basket ปัจจุบันปิดตามแผน แล้วเริ่มนับใหม่ 300 USDT อัตโนมัติ"
+            return restats.reset(self,token,now,NAMES)
+
     async def tick(self,now):
+        async with self.operation_lock():
+            if self.conn.paper is not True:
+                raise RuntimeError("PAPER only")
+            pending=self.book.get("restats_pending")
+            if pending and restats.flat(self.book):
+                await self.notify(restats.reset(self,pending,now,NAMES))
+            await self._tick(now)
+
+    async def _tick(self,now):
         if self.conn.paper is not True:
             raise RuntimeError("PAPER only")
         if self.book.get("eight"):

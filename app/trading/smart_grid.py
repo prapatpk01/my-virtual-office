@@ -92,9 +92,9 @@ def closed(rows, period, now, count=200):
     return data
 
 
-def indicators(m,q,h,now,*,bias=None):
-    m = closed(m,300000,now)
-    quarter,hour = bias if bias is not None else (dow(closed(q,900000,now)),dow(closed(h,3600000,now)))
+def indicators(m,q,h,now,*,bias=None,entry_period=300000,context_periods=(900000,3600000)):
+    m = closed(m,entry_period,now)
+    quarter,hour = bias if bias is not None else (dow(closed(q,context_periods[0],now)),dow(closed(h,context_periods[1],now)))
     micro = dow(m)
     c = [positive(r[4]) for r in m]
     tr = [max(positive(r[2]),p)-min(positive(r[3]),p) for r,p in zip(m[1:],c)]
@@ -130,7 +130,7 @@ def indicators(m,q,h,now,*,bias=None):
     first = c[-1] if trigger in ("OS_REBOUND","OB_REJECTION") else fast
     mid = first + {"LONG":1,"SHORT":-1,"PAUSE":0}[regime]*step
     return dict(bar=m[-1][0],mid=mid,step=step,prev_rsi=prev,regime=regime,rsi=rsi,trigger=trigger,
-                hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow),detail=detail)
+                hour=hour,quarter=quarter,micro=micro,atr=atr,ema=(fast,medium,slow),detail=detail,bar_ms=entry_period)
 
 
 def candidate(book, signal, price):
@@ -505,6 +505,8 @@ async def run(config,telegram):
                     b=grid.book
                     sig=getattr(grid,"report_signal",None)
                     reports=None
+                    if cmd=="/restats":
+                        return await notify(await grid.request_restats(now))
                     if cmd=="/stats":
                         reports=report.pages(b,sig,now)
                     elif cmd in ("/engines","/setups"):
@@ -546,7 +548,7 @@ async def run(config,telegram):
                     if cmd in ("/help","/logic"):
                         msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /history /positions /balance"
                         if basket:
-                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /engines6 /engine E2 /e1…/e6 /status" if six_mode else "")
+                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /engines6 /engine E2 /e1…/e6 /restats /status" if six_mode else "")
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
@@ -554,7 +556,9 @@ async def run(config,telegram):
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
         if six_mode:
-            await notify(f"START | BTCUSDT · Bitget | M5 closed · E1–E6 | 1 basket × {report.SIX_MAX_LEGS} legs | risk 0.3% | scan 60s idle / 15s active · log 5m | E2 VWAP >0.10R; M15 opposite pauses legs 3–6 | /stats /engines /engines6 /engine E2 /positions /history")
+            await notify(f"START | BTCUSDT · Bitget | V3.2 DYNAMIC HYBRID | M5 closed · E1–E6 | 1 basket × {report.SIX_MAX_LEGS} legs | risk 0.3% | scan 60s idle / 15s active · log 5m | E5 retest volume >= avg20, M15 not opposite; E6 M15 aligned | E2 VWAP >0.10R; M15 opposite pauses legs 3–6 | /stats /engines /engines6 /engine E2 /positions /history")
+            if grid.reset_notice:
+                await notify(grid.reset_notice)
             log.info("%s%s",prefix,report.engine_log(grid.book))
         else:
             await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")

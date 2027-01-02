@@ -3,7 +3,7 @@ from .grid_stats import stamp, color
 from .basket_grid import COST, leg_values, DEFAULT_MAX_LEGS, SIX_MAX_LEGS
 from .grid_engine_stats import averages, counts, classic_row, CAP6_START
 
-TITLE = "SENTINEL GRID · V3.2 SIX · PAPER"
+TITLE = "SENTINEL GRID · V3.2 DYNAMIC HYBRID 6E · PAPER"
 ENGINES = {
     "E1": "WaveTrend reversal", "E2": "EMA trend pullback", "E3": "SMC sweep",
     "E4": "VWAP 2σ reclaim", "E5": "BOS retest", "E6": "Volatility squeeze",
@@ -118,6 +118,7 @@ def overview(b, s, now):
     lines = [
         TITLE, f"📊 OVERVIEW · BTCUSDT · BITGET · KST",
         f"{status} · อัปเดต {stamp(sample)}",
+        f"Stats since {stamp(b.get('stats_since'))} KST · Initial {num(b.get('starting_cash'),2)} USDT",
         DIV,
         f"Balance       {cash:,.4f} USDT",
         f"Equity ≈      {cash+floating:,.4f} USDT",
@@ -150,6 +151,12 @@ def overview(b, s, now):
                   f"ATR14 {num(s.get('atr'))} · EMA9/21/55 " + "/".join(num(x) for x in s.get("ema", (None,None,None))),
                   f"Signal {s.get('trigger','WAIT_DATA')}",
                   f"Action {event} · {decision(event,s,b)}"])
+    if s.get("market_regime"):
+        lines.append(f"Market regime {s['market_regime']} · Dynamic selection")
+    if s.get("blocked_patterns"):
+        lines.append("Filtered: "+", ".join(s["blocked_patterns"]))
+    if b.get("restats_pending"):
+        lines.append("🟠 RESTATS pending · รอปิด Basket เดิม")
     if b.get("cooldown",0)>now:
         lines.append(f"🟠 Cooldown ถึง {stamp(b['cooldown'])} KST")
     return "\n".join(lines)
@@ -272,6 +279,10 @@ def positions(b, now):
                   f"Basket SL {num(stop)} · งบเสี่ยง {num(a['risk'],4)} USDT",
                   f"Net ไม้เปิดที่ SL ≈ {signed(sl_net)} USDT",
                   f"Grid spacing {num(b.get('step'))}"])
+    plan=a.get("grid_plan")
+    if plan:
+        lines.append(f"Entry regime {plan['regime']} · spacing driver {plan['spacing_driver']} · Entry ATR {num(plan['entry_atr'])}")
+        lines.append("Grid / SL คงที่จนจบรอบ")
     if cap!=SIX_MAX_LEGS:
         lines.append(f"รอบเดิม {cap} ไม้ · รอบใหม่ใช้ {SIX_MAX_LEGS} ไม้")
     if n<cap:
@@ -316,6 +327,8 @@ def history(b,engine=None):
                       f"   Setup {r.get('setup') or '—'}"])
         if detail:
             lines.append(f"   Exit: {detail}"+(f" > {r['vwap_min_r']:.2f}R" if r.get("exit_detail")=="VWAP_RETURN" and r.get("vwap_min_r") else ""))
+        if r.get("grid_plan"):
+            lines.append(f"   Entry regime {r['grid_plan']['regime']} · {r['grid_plan']['kind']}")
         if r.get("partials"):
             lines.append(f"   รวม partial {r['partials']} ครั้ง {signed(r.get('partial_net'))}")
         lines.append("")
@@ -368,6 +381,8 @@ def scan_log(b,s,p,event):
           f"WT={num(s.get('wt'))}/{num(s.get('wt2'))} VWAP={num(s.get('vwap'))} ATR={num(s.get('atr'))} | "
           f"{candidates} | setups={','.join(s.get('patterns',[])) or '—'} signal={s.get('trigger','WAIT_DATA')} action={event} | "
           f"reason={decision(event,s,b)} | positions={n}/{cap}")
+    if s.get("market_regime"):
+        line+=f" | regime={s['market_regime']} policy={s.get('hybrid_policy','—')} blocked={','.join(s.get('blocked_patterns',[])) or '—'}"
     if n:
         avg=sum(a["fills"])/n
         if n<=2:
@@ -375,6 +390,9 @@ def scan_log(b,s,p,event):
         else:
             target="basket_be="+num((a['d']+COST)*avg/(a['d']-COST))
         next_grid=num(a["fills"][0]-a["d"]*n*b["step"]) if n<cap else "FULL"
+        if a.get("grid_plan"):
+            plan=a["grid_plan"]
+            line+=f" entry_regime={plan['regime']} spacing={num(b.get('step'))} spacing_driver={plan['spacing_driver']}"
         line+=(f" owner={a.get('engine','LEGACY')} side={'LONG' if a['d']==1 else 'SHORT'} qty={n*a['unit']:.4f}"
                f" avg={num(avg)} {target} sl={num(a['stop'])} next_grid={next_grid}"
                f" open_net={signed(floating)} round_net={signed(floating+a.get('realized',0.))}")

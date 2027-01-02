@@ -22,10 +22,10 @@ def wave(rows):
         yield wt,sum(series[-4:])/min(i+1,4)
 
 
-def session_vwap(rows):
+def session_vwap(rows,period=300000):
     start=rows[-1][0]//86400000*86400000
     session=[x for x in rows if x[0]>=start]
-    if any(x[0]!=start+i*300000 for i,x in enumerate(session)):
+    if any(x[0]!=start+i*period for i,x in enumerate(session)):
         return None
     volume=sum(x[5] for x in session)
     return sum((x[2]+x[3]+x[4])*x[5]/3 for x in session)/volume if volume>0 else None
@@ -33,7 +33,7 @@ def session_vwap(rows):
 
 def evaluate(s,rows):
     (prev,slow),(wt,avg)=list(wave(rows))[-2:]
-    vwap=session_vwap(rows)
+    vwap=session_vwap(rows,s.get("bar_ms",300000))
     s.update(wt=wt,wt2=avg,vwap=vwap,patterns=[],trigger="WAIT_WT")
     if s["atr"]<=0 or s.get("detail")=="VOLATILITY_GUARD":
         s["trigger"]="VOLATILITY_GUARD"
@@ -56,13 +56,13 @@ def evaluate(s,rows):
                     return
 
 
-def advance(b,s,p,now,*,max_legs=classic.DEFAULT_MAX_LEGS,vwap_min_r=0.):
+def advance(b,s,p,now,*,max_legs=classic.DEFAULT_MAX_LEGS,vwap_min_r=0.,grid_plan=None):
     b["wt_mode"]=True
     a=b.get("basket")
     target=s.get("vwap") if a and a.get("wt") else None
     if target is not None and a["d"]*(target-a["fills"][0])<=0:
         target=None
-    event=classic.advance(b,s,p,now,vwap=target,max_legs=max_legs,vwap_min_r=vwap_min_r)
+    event=classic.advance(b,s,p,now,vwap=target,max_legs=max_legs,vwap_min_r=vwap_min_r,grid_plan=grid_plan)
     if event.startswith("OPEN_"):
         b["basket"]["wt"]=True
     b["wt_vwap"]=s.get("vwap")

@@ -27,7 +27,7 @@ def vwap_reclaim(rows,s,d):
     previous,last=rows[-2:]
     if previous[0]//86400000!=last[0]//86400000:
         return False
-    vwap=wt.session_vwap(rows[:-1])
+    vwap=wt.session_vwap(rows[:-1],s.get("bar_ms",300000))
     if vwap is None:
         return False
     sigma=deviation(rows[:-1],vwap)
@@ -106,10 +106,10 @@ def evaluate(s,rows):
     choose(s,hits)
 
 
-def advance(b,s,p,now,engines=NAMES,*,max_legs=wt.classic.DEFAULT_MAX_LEGS,vwap_min_r=0.):
+def advance(b,s,p,now,engines=NAMES,*,max_legs=wt.classic.DEFAULT_MAX_LEGS,vwap_min_r=0.,grid_plan=None):
     ensure(b,engines)
     a=b.get("basket")
-    event=wt.advance(b,s,p,now,max_legs=max_legs,vwap_min_r=vwap_min_r)
+    event=wt.advance(b,s,p,now,max_legs=max_legs,vwap_min_r=vwap_min_r,grid_plan=grid_plan)
     if event.startswith("OPEN_"):
         b["basket"].update(engine=s["trigger"].split("_")[0],signals=list(s["patterns"]))
     if event.startswith("CLOSE_") and a.get("engine") in engines:
