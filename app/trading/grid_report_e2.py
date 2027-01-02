@@ -1,0 +1,115 @@
+"""Dedicated E2 single-grid Telegram reports and Railway telemetry."""
+from . import basket_grid_e2 as e2
+from . import grid_report_six as legacy
+from .grid_stats import stamp,color
+from .grid_engine_stats import averages,counts
+from .grid_report_six import num,signed,percent,pf,duration,direction,chunks
+
+TITLE="SENTINEL · E2 EMA GRID V1 · PAPER"
+DIV="━━━━━━━━━━━━━━━━"
+ENGINES={"E2":"EMA Pullback + MACD + VWAP"}
+
+def perf(b):
+    r=b.get("results",{});w,l,f=(r.get(k,0) for k in ("w","l","flat"))
+    return r,w,l,f,w+l+f,r.get("gains",0.),r.get("losses",0.)
+
+def overview(b,s,now):
+    s=s or {};r,w,l,f,n,g,loss=perf(b);a=b.get("basket") or {};floating=b.get("floating",0.)
+    status="MIGRATING LEGACY · no new/add" if e2.old_round(b) else "SCANNING" if b.get("sample") and now-b["sample"]<=120 else "WAIT DATA"
+    lines=[TITLE,"📊 OVERVIEW · BTCUSDT · BITGET · KST",
+        f"{status} · {stamp(b.get('sample'))} KST",
+        f"Stats since {stamp(b.get('stats_since'))} · Initial {num(b.get('starting_cash'),2)} USDT",DIV,
+        f"Balance {b['cash']:.4f} · Equity ≈ {b['cash']+floating:.4f} USDT",
+        f"{color(g-loss)} Net closed {signed(g-loss)} · Open {signed(floating)}",
+        f"Closed {n} · W {w} / L {l} / BE {f} · WR {percent(w,n)} · PF {pf(g,loss)}",
+        f"Avg Win {signed(g/w if w else None)} · Avg Loss {signed(-loss/l if l else None)}",
+        f"Total wins {signed(g)} · Total losses {signed(-loss)}",
+        f"Expectancy {signed((g-loss)/n if n else None)} / รอบ · Cost {num(r.get('fees',0),4)}",
+        f"TP {r.get('TP',0)} · SL {r.get('SL',0)} · Migration {r.get('MIGRATION',0)}",
+        "", "📡 E2 SIGNAL · M5 CLOSED",
+        f"H1 {direction(s.get('hour'))} · M15 {direction(s.get('quarter'))}",
+        "EMA9/21/55 "+" / ".join(num(x) for x in s.get("ema",(None,None,None))),
+        f"MACD {num(s.get('macd'),2)} · Signal {num(s.get('signal_line'),2)} · Hist {signed(s.get('hist'),2)}",
+        f"VWAP {num(s.get('vwap'))} · ATR {num(s.get('atr'))}",
+        f"EMA {'✓' if s.get('ema_confirm') else '—'} · MACD {'✓' if s.get('macd_confirm') else '—'} · VWAP {'✓' if s.get('vwap_confirm') else '—'}",
+        f"Signal {s.get('trigger','WAIT_DATA')} · Action {b.get('entry_reason','WAIT_DATA')}",
+        "1 active basket × 5 equal positions · TP net > 0.65R · risk 0.3%"]
+    if b.get("restats_pending"):lines.append("🟠 RESTATS pending · รอปิดรอบเดิม")
+    if b.get("cooldown",0)>now:lines.append(f"Cooldown ถึง {stamp(b['cooldown'])} KST")
+    return "\n".join(lines)
+
+def engines(b,s=None,**kw):
+    row=b.get("engines",{}).get("E2",{})
+    return "\n".join(["⚙️ E2 PERFORMANCE · EMA Pullback + MACD + VWAP",*legacy.engine_lines(row,prefix=""),
+                      "ระบบใหม่เปิดเฉพาะ E2 · ประวัติก่อน reset อาจรวม E2 รุ่นเดิม"])
+
+def engine_detail(b,key,s=None):
+    return TITLE+"\n"+engines(b,s)+"\n\n"+history(b,engine="E2")
+
+def positions(b,now):
+    if e2.old_round(b):
+        return "🟠 LEGACY DRAIN · ไม่เปิด/เติมไม้ใหม่\n"+legacy.positions(b,now)
+    a=b.get("basket")
+    lines=["📍 POSITIONS · E2 · BTCUSDT · PAPER",f"Market {num(b.get('last'))} · {stamp(b.get('sample'))} KST",DIV]
+    if not a:return "\n".join(lines+["⚪ FLAT · 0/5","รอ EMA Pullback + MACD + VWAP"])
+    p=b["last"];n=len(a["fills"]);v=e2.values(a,p);side="LONG" if a["d"]==1 else "SHORT"
+    lines.extend([f"{direction(side)} · {n}/5 · {a['setup']}",
+                  f"Opened {stamp(a['opened'])} KST · {duration(a['opened'],now)}",
+                  "ปิดพร้อมกันทั้งหมดเมื่อ Net Basket > 0.65R"])
+    for i,level in enumerate(a["levels"]):
+        if i<n:
+            entry=a["fills"][i];net=a["unit"]*(a["d"]*(p-entry)-e2.COST*(entry+p))
+            lines.extend(["",f"POSITION #{i+1} · {direction(side)} · {color(net)} FILLED",
+                f"Entry {num(entry)} · Qty {a['unit']:.4f} BTC · {stamp(a['times'][i])} KST",
+                f"Net {signed(net)} USDT · Basket TP {num(v['tp'])} · SL {num(a['stop'])}"])
+        else:lines.extend(["",f"GRID #{i+1} · ⏳ WAITING",f"Limit {num(level)} · Qty {a['unit']:.4f} BTC"])
+    lines.extend(["",DIV,"Σ BASKET SUMMARY",
+        f"Avg Entry {num(v['avg'])} · Total Qty {v['qty']:.4f} BTC",
+        f"Notional {num(v['qty']*p,2)} USDT · Net {signed(v['net'])} USDT",
+        f"Net R {signed(v['r'],3)}R / Target > +0.65R",
+        f"Active risk {num(v['risk'],4)} · Full grid budget {num(a['risk'],4)} USDT",
+        f"Target net > {num(e2.TARGET_R*v['risk'],4)} USDT",
+        f"Basket TP ≈ {num(v['tp'])} · SL {num(a['stop'])}",
+        f"Fixed spacing {num(b['step'])} · {a['spacing_driver']}",
+        "Grid price/SL คงที่ · TP คำนวณใหม่เมื่อเติมไม้",
+        "PAPER limit simulation · PnL หลังต้นทุนจำลอง"])
+    return "\n".join(lines)
+
+def history(b,engine=None):
+    rows=b.get("engine_history",{}).get(engine,[]) if engine else b.get("history",[])
+    rows=rows[:10]
+    lines=[f"🧾 HISTORY · {len(rows)}/10 ล่าสุด · KST · USDT",DIV]
+    for i,r in enumerate(rows,1):
+        lines.extend([f"{i:02} {direction(r['side'])} ×{r.get('count','—')} · {r.get('engine','LEGACY')} · {r['reason']}",
+                      f"{color(r.get('net') or 0)} Net {signed(r.get('net'))} · {signed(r.get('net_r'),3)}R · {stamp(r['closed'])}",
+                      f"Avg {num(r['entry'])} → {num(r.get('exit'))} · Qty {num(r['qty'],4)} BTC",
+                      f"Cost {num(r.get('fee'),4)} · {r.get('exit_detail','—')} · {duration(r.get('opened'),r['closed'])}"])
+    if not rows:lines.append("ยังไม่มีรอบปิด")
+    return "\n".join(lines)
+
+def pages(b,s,now):
+    return [overview(b,s,now)+"\n\n"+engines(b,s),TITLE+"\n"+positions(b,now),TITLE+"\n"+history(b)]
+
+def engine_log(b):
+    row=b.get("engines",{}).get("E2",{});n,w,l,f,u=counts(row);aw,al=averages(row);g,loss=row.get("gain",0.),row.get("loss",0.)
+    return f"ENGINE_METRICS | E2 N={n} W={w} L={l} BE={f} WR={percent(w,n)} PF={pf(g,loss)} net={signed(g-loss)} avg_win={signed(aw)} avg_loss={signed(al)}"
+
+def scan_log(b,s,p,event):
+    a=b.get("basket");n=len(a["fills"]) if a else 0
+    r,w,l,f,count,g,loss=perf(b)
+    msg=(f"SCAN | E2 SINGLE GRID | BTCUSDT | M5 close={legacy.bar_time(s)} KST | px={p:.1f} | "
+         f"H1={s.get('hour','—')} M15={s.get('quarter','—')} EMA={s.get('ema_confirm',False)} "
+         f"MACD={num(s.get('macd'),2)}/{num(s.get('signal_line'),2)} hist={signed(s.get('hist'),2)} VWAP={num(s.get('vwap'))} "
+         f"signal={s.get('trigger','WAIT_DATA')} action={event} | positions={n}/5")
+    if a:
+        v=e2.values(a,p)
+        msg+=f" | avg={num(v['avg'])} qty={v['qty']:.4f} grid={','.join(num(x) for x in a['levels'])} next={num(a['levels'][n]) if n<5 else 'FULL'} TP={num(v['tp'])} SL={num(a['stop'])} net={signed(v['net'])} R={signed(v['r'],3)}/0.65"
+    return msg+f" | balance={b['cash']:.4f} equity={b['cash']+b.get('floating',0):.4f} closed={count} WR={percent(w,count)} PF={pf(g,loss)} net_closed={signed(g-loss)}"
+
+def trade_log(b,event):
+    if event.startswith("CLOSE_"):
+        r=b["history"][0]
+        return (f"TRADE | E2 {event} | {r['side'].upper()} ×{r['count']} | avg={num(r['entry'])} exit={num(r['exit'])} "
+                f"net={signed(r['net'])} R={signed(r.get('net_r'),3)} cost={num(r['fee'],4)} | reason={r['exit_detail']} | "+engine_log(b))
+    a=b["basket"];v=e2.values(a,b["last"])
+    return f"TRADE | E2 {event} | {'LONG' if a['d']==1 else 'SHORT'} {len(a['fills'])}/5 | avg={num(v['avg'])} TP={num(v['tp'])} SL={num(a['stop'])} | Grid {', '.join(num(x) for x in a['levels'])} | net={signed(v['net'])} R={signed(v['r'],3)}/0.65"

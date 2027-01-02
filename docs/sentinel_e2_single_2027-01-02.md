@@ -1,0 +1,11 @@
+# Sentinel E2 Single Grid V1 (PAPER)
+Requested replacement of 6E. New entries only E2, H1 and M15 same Dow direction, closed M5 EMA9/21/55 stack with EMA9 pullback or EMA21 reclaim, MACD 12/26/9 histogram moving toward the intended direction, price on intended side of UTC session VWAP. MACD recovery may precede signal crossover; requiring crossover direction on every entry performed worse. No RSI, strategy voting, E1/E3/E4/E5/E6 entries, individual TP or VWAP exit.
+
+One basket, five fixed equal-quantity limit levels starting at ticker price on entry, spacing max(0.005 * entry price, 0.85 * entry ATR14), common stop five spacings from entry. At a sampled touch PAPER limit fills at specified level; multiple crossed levels filled once each, stop checked before additions. Stop risk budget 0.3% of PAPER cash including estimated costs across the full planned five levels. No stops or entry grids recentered. Basket net R = total open net PnL after simulated cost / sum of current filled legs' initial stop risk including costs. Close all when net R strictly exceeds 0.65. Stop can gap through; risk budget is planned, not guaranteed. After closure wait for fresh M5 bar; 1h cooldown only after SL as prior. No actual Bitget orders.
+
+## Evidence
+19,801 consecutive Bitget BTCUSDT futures 5m candles; 2,412 warmup, three independent ~20-day replay periods, each $300. Same source and dates as previous Dynamic Hybrid replay. Entry and management sampled only at 5m open; live PAPER polls 15s while active. Costs modeled per existing fee and extra execution cost, no funding or actual fill evidence; results not out-of-sample. Tested candidate selection:
+- Confirmed MACD direction + 0.4% floor: N54 WR63.0% PF0.705 closed -4.5834 USDT.
+- MACD recovery + 0.4% floor: N64 WR67.2% PF0.926 closed -1.2080 USDT.
+- MACD recovery + 0.5% floor (selected): N57 WR71.9% PF1.129 closed +1.4904 USDT, including open net +1.3826; max sampled within-period DD 1.178%; periods +0.9091, -2.4626, +3.0438. This is modest and one interval lost; not robust proof or a profit guarantee.
+- Narrower grid, stricter VWAP/no-chase, pullback-only, 2-histogram direction variants underperformed. See JSON and replay scripts.

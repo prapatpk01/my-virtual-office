@@ -22,7 +22,7 @@ def _draw(path, rows, v, s, mode, key, step):
     def label(x,y,t,size,color=ink):
         fig.text(x,y,t,fontsize=size,color=color,weight="bold")
     side=v["side"].upper()
-    label(.05,.947,"SENTINEL   /   SMART GRID",16,blue)
+    label(.05,.947,"SENTINEL   /   E2 EMA GRID" if v.get("entry_model") else "SENTINEL   /   SMART GRID",16,blue)
     label(.73,.947,"BITGET   "+mode,14,muted)
     label(.05,.875,"BTCUSDT   5m",29)
     label(.55,.875,side+"   /   GRID "+key[-1],23,up if side=="LONG" else down)
@@ -49,13 +49,12 @@ def _draw(path, rows, v, s, mode, key, step):
         label(.05+i*.158,.777,"EMA "+str(period),12,color)
     label(.55,.777,f"ATR14  {s['atr']:.1f}    STEP  {step:.1f}",12,muted)
     levels=[("TP",v["tp"],up),("ENTRY",v["entry"],blue),("SL",v["sl"],down)]
-    lo=min([r[3] for r in data]+[p for _,p,_ in levels])
-    hi=max([r[2] for r in data]+[p for _,p,_ in levels])
+    lo=min([r[3] for r in data]+[p for _,p,_ in levels]+v.get("grid_levels",[]))
+    hi=max([r[2] for r in data]+[p for _,p,_ in levels]+v.get("grid_levels",[]))
     pad=(hi-lo)*.12
     ax.set_ylim(lo-pad,hi+pad)
     cap=v.get("max_legs",5)
-    for i in range(-cap,cap+1):
-        price=v["level"]+i*step
+    for price in v.get("grid_levels") or [v["level"]+i*step for i in range(-cap,cap+1)]:
         if lo<=price<=hi:
             ax.axhline(price,color="#48627e",ls=":",lw=1,zorder=0)
     for i,(title,p,color) in enumerate(sorted(levels,key=lambda r:r[1])):
@@ -85,6 +84,9 @@ def _draw(path, rows, v, s, mode, key, step):
         rs.plot(signal,color="#ffbf66",lw=2)
         label(.05,.258,f"MACD 12/26/9   {line[-1]:.2f}",13,blue)
         label(.44,.258,f"Signal  {signal[-1]:.2f}",13,"#ffbf66")
+        if s.get("vwap") is not None:
+            ax.axhline(s["vwap"],color=muted,ls=":",lw=1.5)
+            label(.66,.258,f"VWAP {s['vwap']:,.1f}",11,muted)
     else:
         changes=[b-a for a,b in zip(c,c[1:])]
         values=[rsi4(changes[:j]) for j in range(start,len(c))]

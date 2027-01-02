@@ -466,8 +466,8 @@ async def run(config,telegram):
     elif v33:
         from .basket_grid_v33 import BasketGrid, RULE
     elif basket:
-        from .basket_grid_six import BasketGrid, RULE, analytics
-    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL E1–E6 ") if basket else "SENTINEL SMART GRID ")+mode+" | "
+        from .basket_grid_e2 import BasketGrid, RULE
+    prefix = (("SENTINEL BASKET V3.5 " if v35 else "SENTINEL BASKET V3.4.1 " if v34 else "SENTINEL BASKET V3.3 " if v33 else "SENTINEL E2 SINGLE GRID ") if basket else "SENTINEL SMART GRID ")+mode+" | "
     async def notify(message):
         log.info("%s%s",prefix,message)
         if telegram:
@@ -494,13 +494,13 @@ async def run(config,telegram):
             grid=BasketGrid(c,conn,[],notify,"/data/btc_basket_v35_PAPER.json" if v35 else "/data/btc_basket_v34_PAPER.json" if v34 else "/data/btc_basket_v33_PAPER.json" if v33 else "/data/btc_basket_v2_PAPER.json")
         grid.init_book()
         grid.telegram = telegram
-        six_mode = basket and not (v33 or v34 or v35)
-        if six_mode:
-            from . import grid_report_six as report
+        single_mode = basket and not (v33 or v34 or v35)
+        if single_mode:
+            from . import grid_report_e2 as report
         if telegram:
             async def status(text):
                 cmd = text.split()[0].split("@")[0].lower()
-                if six_mode:
+                if single_mode:
                     now=time.time()
                     b=grid.book
                     sig=getattr(grid,"report_signal",None)
@@ -512,11 +512,11 @@ async def run(config,telegram):
                     elif cmd in ("/engines","/setups"):
                         reports=[report.TITLE+"\n"+report.engines(b,sig)]
                     elif cmd=="/engines6":
-                        reports=[report.TITLE+"\n"+report.engines(b,sig,cap6_only=True)]
+                        reports=[report.TITLE+"\nระบบ 6E ยกเลิกแล้ว · ใช้ /engines สำหรับ E2"]
                     elif cmd=="/engine" or cmd[1:].upper() in report.ENGINES:
                         parts=text.split()
                         key=parts[1].upper() if cmd=="/engine" and len(parts)>1 else cmd[1:].upper()
-                        reports=[report.engine_detail(b,key,sig)] if key in report.ENGINES else ["ใช้ /engine E2 หรือ /e1 – /e6"]
+                        reports=[report.engine_detail(b,key,sig)] if key in report.ENGINES else ["ใช้ /engine E2 หรือ /e2"]
                     elif cmd=="/overview":
                         reports=[report.overview(b,sig,now)]
                     elif cmd=="/positions":
@@ -532,8 +532,6 @@ async def run(config,telegram):
                             for part in report.chunks(page):
                                 await telegram._send(part,parse_mode="")
                         return
-                if basket and not (v33 or v34 or v35) and cmd in ("/engines","/setups"):
-                    return await notify(analytics(grid.book))
                 if basket and (v35 or v34) and cmd=="/setups":
                     return await notify(analytics(grid.book))
                 if basket and cmd=="/positions":
@@ -548,15 +546,15 @@ async def run(config,telegram):
                     if cmd in ("/help","/logic"):
                         msg = "BTC only | Dow H1/M15 | M5 HH/HL or LH/LL + EMA9/21/55 RSI4 ATR14 | OS<=30 rebound / OB>=70 rejection + candle | hedge 5 total | " + RULES + " | /stats /history /positions /balance"
                         if basket:
-                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /engines6 /engine E2 /e1…/e6 /restats /status" if six_mode else "")
+                            msg=RULE+" | /stats /history /positions /balance"+(" /overview /engines /e2 /restats /status" if single_mode else "")
                     elif cmd=="/balance" and not paper:
                         account = await grid.api("account/account",BTC,marginCoin="USDT")
                         msg = f"USDT equity={account['accountEquity']} free={account['available']}"
                     await notify(msg)
             telegram._handle_command = status
             telegram.start_polling(asyncio.get_running_loop())
-        if six_mode:
-            await notify(f"START | BTCUSDT · Bitget | V3.2 DYNAMIC HYBRID | M5 closed · E1–E6 | 1 basket × {report.SIX_MAX_LEGS} legs | risk 0.3% | scan 60s idle / 15s active · log 5m | E5 retest volume >= avg20, M15 not opposite; E6 M15 aligned | E2 VWAP >0.10R; M15 opposite pauses legs 3–6 | /stats /engines /engines6 /engine E2 /positions /history")
+        if single_mode:
+            await notify("START | BTCUSDT · Bitget | "+RULE+" | scan 60s idle / 15s active · log 5m | /stats /engines /e2 /positions /history /restats")
             if grid.reset_notice:
                 await notify(grid.reset_notice)
             log.info("%s%s",prefix,report.engine_log(grid.book))
@@ -564,7 +562,7 @@ async def run(config,telegram):
             await notify(RULE if basket else f"Bitget BTCUSDT only | hedge | cross {c['leverage']}x | max 5 total | {RULES} | idle 60s active 15s log 15m | M5 signal chart | stats 10")
         last = None
         failed = False
-        log_period=300 if six_mode else 900
+        log_period=300 if single_mode else 900
         while True:
             try:
                 started = time.time()
